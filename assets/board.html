@@ -1,0 +1,312 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Signoff Board</title>
+<style>
+:root { color-scheme: light dark; font: 14px/1.5 system-ui, sans-serif; --paper: #faf9f5; --card: #fff; --ink: #202b27; --secondary: #52615a; --line: #dce2db; --accent: #24594a; --tint: #eaf2ed; --danger: #a13724; }
+@media (prefers-color-scheme: dark) { :root { --paper:#19211e; --card:#232e29; --ink:#edf4ef; --secondary:#b3c4b9; --line:#42534a; --accent:#a6dbc1; --tint:#293c33; --danger:#ffa08d; } }
+* { box-sizing: border-box; }
+body { margin: 0; padding: 18px; color: var(--ink); background: var(--paper); }
+header, .actions { display:flex; flex-wrap:wrap; align-items:center; gap:10px; }
+header { justify-content:space-between; border-bottom:1px solid var(--line); padding-bottom:14px; margin-bottom:14px; }
+h1, h2, h3, p { margin:0; }
+h1 { font-size:22px; letter-spacing:-.04em; }
+h2 { font-size:18px; }
+h3 { font-size:13px; }
+button, input, textarea { font:inherit; color:inherit; }
+button { border:1px solid var(--line); background:var(--card); border-radius:7px; padding:6px 10px; cursor:pointer; }
+button:hover { border-color:var(--accent); }
+button:disabled { opacity:.55; cursor:wait; }
+button.primary { color:var(--accent); border-color:var(--accent); background:var(--tint); font-weight:650; }
+button.danger { color:var(--danger); }
+#lanes { display:grid; grid-template-columns:repeat(auto-fit,minmax(min(100%, 168px),1fr)); gap:10px; align-items:start; }
+.lane { border:1px solid var(--line); border-radius:9px; padding:10px; display:grid; gap:8px; min-width:0; }
+.lane h3 { padding-bottom:4px; border-bottom:2px solid var(--accent); }
+.card { text-align:left; overflow-wrap:anywhere; min-width:0; }
+.card span, .muted { color:var(--secondary); }
+.card span { display:block; font-size:12px; }
+#status { color:var(--danger); margin-bottom:10px; }
+#status:empty { display:none; }
+#inspector { border:1px solid var(--line); border-radius:9px; background:var(--card); margin-top:14px; padding:14px; overflow-wrap:anywhere; }
+#inspector > * + * { margin-top:10px; }
+#inspector ol, #inspector ul { margin-block:6px; padding-left:22px; }
+.description, .note { white-space:pre-wrap; }
+.event { border-top:1px solid var(--line); padding:8px 0; }
+dialog { width:min(460px, calc(100% - 24px)); max-height:calc(100% - 24px); overflow:auto; color:var(--ink); background:var(--card); border:1px solid var(--line); border-radius:10px; }
+dialog::backdrop { background:#1119; }
+form, label { display:grid; gap:6px; }
+form { gap:10px; }
+input, textarea { width:100%; border:1px solid var(--line); border-radius:5px; background:var(--paper); padding:7px; }
+textarea { min-height:64px; resize:vertical; }
+[hidden] { display:none !important; }
+</style>
+<header>
+  <h1>Signoff Board</h1>
+  <div class="actions"><button id="refresh">Refresh</button><button id="new-task" class="primary">New task</button></div>
+</header>
+<p id="status" role="alert"></p>
+<main id="lanes" aria-label="Task lanes"></main>
+<section id="inspector" aria-label="Task details" hidden></section>
+<dialog id="create-dialog">
+  <form id="create-form">
+    <h2>New task</h2>
+    <label>Title<input name="title" maxlength="160" required></label>
+    <label>Description<textarea name="description" maxlength="16000"></textarea></label>
+    <label>Acceptance criteria, one per line<textarea name="criteria" required></textarea></label>
+    <p id="form-error" role="alert"></p>
+    <div class="actions"><button type="button" id="cancel-create">Cancel</button><button type="submit" class="primary">Create task</button></div>
+  </form>
+</dialog>
+<script type="module">
+const lanes = [
+  ["ready", "Ready"], ["in_progress", "In Progress"],
+  ["in_review", "Human Review"], ["done", "Done"],
+];
+const byId = id => document.getElementById(id);
+const element = (tag, value = "", css = "") => {
+  const node = document.createElement(tag);
+  if (value) node.textContent = value;
+  if (css) node.className = css;
+  return node;
+};
+const button = (text, click, css = "") => {
+  const node = element("button", text, css);
+  node.type = "button";
+  node.addEventListener("click", click);
+  return node;
+};
+const shell = byId("lanes");
+const inspector = byId("inspector");
+const status = byId("status");
+let selected = null;
+let detailGeneration = 0;
+let loading = false;
+let hostOrigin = null;
+let requestId = 0;
+const pending = new Map();
+
+function post(message) {
+  window.parent.postMessage({jsonrpc: "2.0", ...message}, hostOrigin ?? "*");
+}
+
+function request(method, params) {
+  const id = ++requestId;
+  return new Promise((resolve, reject) => {
+    const timeout = setTimeout(() => {
+      pending.delete(id);
+      reject(new Error("The MCP App host did not respond."));
+    }, 10000);
+    pending.set(id, {resolve, reject, timeout});
+    post({id, method, params});
+  });
+}
+
+window.addEventListener("message", event => {
+  const response = event.data;
+  if (event.source !== window.parent || (hostOrigin !== null && event.origin !== hostOrigin)
+      || response?.jsonrpc !== "2.0") return;
+  if (response.method === "ui/resource-teardown" && "id" in response) {
+    post({id: response.id, result: {}});
+    return;
+  }
+  const call = pending.get(response.id);
+  if (!call || (!("result" in response) && !("error" in response))) return;
+  if (hostOrigin === null && event.origin !== "null") hostOrigin = event.origin;
+  pending.delete(response.id);
+  clearTimeout(call.timeout);
+  if (response.error) call.reject(new Error(response.error.message));
+  else call.resolve(response.result);
+});
+
+const connected = request("ui/initialize", {
+  appInfo: {name: "Signoff Board", version: "0.1.0"},
+  appCapabilities: {},
+  protocolVersion: "2026-01-26",
+}).then(() => {
+  post({method: "ui/notifications/initialized"});
+  let previousHeight = 0;
+  new ResizeObserver(() => {
+    const height = Math.ceil(document.body.getBoundingClientRect().height);
+    if (height !== previousHeight) {
+      previousHeight = height;
+      post({method: "ui/notifications/size-changed", params: {height}});
+    }
+  }).observe(document.body);
+});
+
+async function tool(name, args) {
+  await connected;
+  const result = await request("tools/call", {name, arguments: args});
+  if (result.isError) throw new Error(result.content?.find(item => item.type === "text")?.text ?? "Tool failed.");
+  return result.structuredContent;
+}
+
+function showError(error) { status.textContent = error.message; }
+
+function renderCards(container, page, key, previous = false) {
+  if (!previous) container.replaceChildren();
+  if (!page.items.length && !previous)
+    container.append(element("p", "No tasks", "muted"));
+  for (const task of page.items) {
+    const card = button("", () => openTask(task.id), "card");
+    card.append(element("strong", task.title), element("span", [`#${task.id}`, task.agent].filter(Boolean).join(" · ")));
+    container.append(card);
+  }
+  if (page.next_before_id) {
+    const more = button("Older tasks", async () => {
+      more.disabled = true;
+      try {
+        const next = await tool("list_tasks", {status:key, before_id:page.next_before_id});
+        if (!more.isConnected) return;
+        more.remove();
+        renderCards(container, next, key, true);
+      } catch (error) { showError(error); more.disabled = false; }
+    });
+    container.append(more);
+  }
+}
+
+async function refresh() {
+  if (loading) return;
+  loading = true;
+  status.textContent = "";
+  try {
+    const snapshot = await tool("ui_board_snapshot", {});
+    const pages = new Map(snapshot.lanes.map(lane => [lane.status, lane.page]));
+    shell.replaceChildren(...lanes.map(([key, label]) => {
+      const lane = element("section", "", "lane");
+      const cards = element("div", "", "lane-cards");
+      cards.style.display = "contents";
+      lane.append(element("h3", label), cards);
+      renderCards(cards, pages.get(key), key);
+      return lane;
+    }));
+  } catch (error) { showError(error); }
+  finally { loading = false; }
+}
+
+function renderEvents(container, page, id, generation) {
+  for (const event of page.items) {
+    const item = element("div", "", "event");
+    const label = event.kind === "agent_verification"
+      ? `Agent verification · ${event.verification?.checks.every(check => check.passed) ? "Passed" : "Failed"}`
+      : event.kind.replaceAll("_", " ");
+    item.append(element("strong", label), element("p", `${event.actor} · ${event.created_at}`, "muted"));
+    if (event.note) item.append(element("p", event.note, "note"));
+    if (event.verification) item.append(verificationDetails(event.verification));
+    container.append(item);
+  }
+  if (page.next_before_id) {
+    const more = button("Older activity", async () => {
+      more.disabled = true;
+      try {
+        const detail = await tool("get_task", {task_id:id, before_event_id:page.next_before_id});
+        if (generation !== detailGeneration) return;
+        more.remove();
+        renderEvents(container, detail.events, id, generation);
+      } catch (error) { showError(error); more.disabled = false; }
+    });
+    container.append(more);
+  }
+}
+
+function verificationDetails(result) {
+  const box = element("div");
+  const list = element("ol");
+  for (const check of result.checks)
+    list.append(element("li", `${check.passed ? "Pass" : "Fail"} · ${check.evidence}`, "note"));
+  box.append(list);
+  if (result.references.length) box.append(element("p", result.references.join("\n"), "note muted"));
+  return box;
+}
+
+async function openTask(id) {
+  selected = id;
+  const generation = ++detailGeneration;
+  try {
+    const detail = await tool("get_task", {task_id:id});
+    if (generation !== detailGeneration) return;
+    const {task, latest_verification: latest} = detail;
+    const heading = element("div", "", "actions");
+    heading.append(element("h2", task.title), button("Close", () => {
+      selected = null;
+      detailGeneration++;
+      inspector.hidden = true;
+      inspector.replaceChildren();
+    }));
+    inspector.replaceChildren(heading, element("p", `#${id} · ${lanes.find(([key]) => key === task.status)[1]}`, "muted"));
+    if (task.description) inspector.append(element("p", task.description, "description"));
+    const criteria = element("ol");
+    for (const criterion of task.criteria) criteria.append(element("li", criterion));
+    inspector.append(element("h3", "Acceptance criteria"), criteria);
+    if (latest?.verification) {
+      inspector.append(
+        element("h3", `Latest verification · ${latest.verification.checks.every(check => check.passed) ? "Passed" : "Failed"}`),
+        element("p", latest.note, "note"),
+        verificationDetails(latest.verification),
+      );
+    }
+    if (task.status === "in_review" && latest) inspector.append(reviewForm(id, latest.id));
+    const events = element("div");
+    renderEvents(events, detail.events, id, generation);
+    inspector.append(element("h3", "Activity"), events);
+    inspector.hidden = false;
+  } catch (error) { showError(error); }
+}
+
+function reviewForm(id, verificationId) {
+  const form = element("form");
+  const note = element("textarea");
+  note.maxLength = 8000;
+  const label = element("label", "Review note (required for return)");
+  label.append(note);
+  const actions = element("div", "", "actions");
+  for (const [text, decision, css] of [["Approve", "approve", "primary"], ["Return", "return", "danger"]]) {
+    const submit = button(text, async () => {
+      if (decision === "return" && !note.value.trim()) { note.focus(); showError(new Error("Enter a return reason.")); return; }
+      for (const control of actions.children) control.disabled = true;
+      try {
+        await tool("ui_review_task", {task_id:id, verification_id:verificationId, decision, note:note.value});
+        await refresh();
+        if (selected === id) await openTask(id);
+      } catch (error) { showError(error); }
+      finally { for (const control of actions.children) control.disabled = false; }
+    }, css);
+    actions.append(submit);
+  }
+  form.append(label, actions);
+  form.addEventListener("submit", event => event.preventDefault());
+  return form;
+}
+
+const dialog = byId("create-dialog");
+const createForm = byId("create-form");
+byId("new-task").addEventListener("click", () => { byId("form-error").textContent = ""; dialog.showModal(); });
+byId("cancel-create").addEventListener("click", () => dialog.close());
+byId("refresh").addEventListener("click", async () => {
+  const id = selected;
+  await refresh();
+  if (id !== null && selected === id) await openTask(id);
+});
+createForm.addEventListener("submit", async event => {
+  event.preventDefault();
+  const data = new FormData(createForm);
+  const submit = createForm.querySelector("[type=submit]");
+  submit.disabled = true;
+  byId("form-error").textContent = "";
+  try {
+    const task = await tool("ui_create_task", {
+      title: data.get("title"), description:data.get("description"),
+      criteria:data.get("criteria").split(/\r?\n/).map(value => value.trim()).filter(Boolean),
+    });
+    dialog.close();
+    createForm.reset();
+    await refresh();
+    await openTask(task.id);
+  } catch (error) { byId("form-error").textContent = error.message; }
+  finally { submit.disabled = false; }
+});
+refresh();
+</script>
+</html>

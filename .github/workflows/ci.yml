@@ -1,0 +1,27 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    runs-on: macos-15
+    steps:
+      - uses: actions/checkout@v5
+      - name: Install Rust
+        run: rustup toolchain install stable --profile minimal --component rustfmt,clippy
+      - name: Check formatting and lint
+        run: |
+          cargo +stable fmt --all -- --check
+          cargo +stable clippy --locked --all-targets -- -D warnings
+      - name: Test workflow
+        run: cargo +stable test --locked
+      - name: Test MCP over stdio
+        run: |
+          cargo +stable build --locked --bin signoff-mcp
+          python3 scripts/smoke_mcp.py target/debug/signoff-mcp
