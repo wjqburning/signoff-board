@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Exercise the installed stdio entrypoint with a scratch database."""
 import base64
+from contextlib import closing
 import json
 import os
 import pathlib
@@ -159,7 +160,7 @@ def smoke(binary, directory, *, live_ui=False):
             assert call("ui_backup", {"action": {"kind": "list"}})["automatic"]
             saved = call("ui_backup", {"action": {"kind": "create"}})
             preview = call("ui_backup", {"action": {"kind": "preview", "id": saved["id"]}})
-            with sqlite3.connect(database) as db:
+            with closing(sqlite3.connect(database)) as db:
                 task_count = db.execute("SELECT count(*) FROM tasks").fetchone()[0]
             assert preview["token"] and preview["counts"]["tasks"] == task_count
             call("ui_backup", {"action": {"kind": "restore", "token": "invalid"}}, error=True)
@@ -445,7 +446,7 @@ def smoke(binary, directory, *, live_ui=False):
             call("link_codex_session", link, error=True)
             # The launch URL and its matching token are exercised in Rust. Seed the
             # token here to test the MCP callback without opening a real user draft.
-            with sqlite3.connect(database) as connection:
+            with closing(sqlite3.connect(database)) as connection, connection:
                 connection.execute("UPDATE tasks SET codex_launch_id = ? WHERE id = ?",
                                    (link["launch_id"], imported["id"]))
             before_link = call("ui_board_revision", {})

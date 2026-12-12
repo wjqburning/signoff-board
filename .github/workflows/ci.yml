@@ -5,34 +5,33 @@ on:
     branches: ['**']
     tags: ['v[0-9]+.[0-9]+.[0-9]+']
   pull_request:
+  workflow_dispatch:
 
 permissions:
   contents: read
 
+env:
+  RUSTUP_TOOLCHAIN: stable
+
+defaults:
+  run:
+    shell: bash
+
 jobs:
-  macos:
-    if: github.event.deleted != true
-    runs-on: macos-15
-    env:
-      RUSTUP_TOOLCHAIN: stable
+  test:
+    if: github.event.deleted != true && github.event_name != 'workflow_dispatch'
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, windows-2025, ubuntu-22.04]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v5
         with:
           persist-credentials: false
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 24.21.0
-          cache: npm
-          cache-dependency-path: frontend/package-lock.json
-      - name: Install Rust
-        run: rustup toolchain install stable --profile minimal --component rustfmt,clippy
-      - run: npm --prefix frontend ci
+      - uses: ./.github/actions/setup
       - name: Build the shared UI
-        if: github.ref_type != 'tag'
         run: npm --prefix frontend run build
-      - name: Build the shared UI and macOS app
-        if: github.ref_type == 'tag'
-        run: npm --prefix frontend run bundle
       - name: Check formatting and lint
         run: |
           cargo fmt --all -- --check
@@ -42,29 +41,79 @@ jobs:
       - name: Test MCP over stdio
         run: |
           cargo build --locked --bin signoff-mcp
-          python3 scripts/smoke_mcp.py target/debug/signoff-mcp
-      - name: Test the bundled MCP and build the DMG
-        if: github.ref_type == 'tag'
-        run: |
-          python3 scripts/smoke_mcp.py "dist/Signoff Board.app/Contents/MacOS/signoff-mcp"
-          scripts/package-dmg.sh "$GITHUB_REF_NAME"
-      - uses: actions/upload-artifact@v4
-        if: github.ref_type == 'tag'
+          python scripts/smoke_mcp.py target/debug/signoff-mcp
+
+  package:
+    if: github.event.deleted != true && (github.ref_type == 'tag' || github.event_name == 'workflow_dispatch')
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-15, macos-15-intel, windows-2025, ubuntu-22.04]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v5
         with:
-          name: macos-dmg
-          path: dist/*.dmg
+          persist-credentials: false
+      - uses: ./.github/actions/setup
+      - name: Check release version
+        run: |
+          version=$(cargo metadata --locked --no-deps --format-version 1 | jq -r '.packages[0].version' | tr -d '\r')
+          if [[ "$GITHUB_REF_TYPE" == tag && "$GITHUB_REF_NAME" != "v$version" ]]; then
+            echo "Expected tag v$version, got $GITHUB_REF_NAME" >&2
+            exit 1
+          fi
+          echo "TAG=v$version" >> "$GITHUB_ENV"
+      - name: Bundle desktop and MCP
+        run: npm --prefix frontend run bundle
+      - name: Verify macOS app and create DMG
+        if: runner.os == 'macOS'
+        run: |
+          python scripts/smoke_mcp.py "dist/Signoff Board.app/Contents/MacOS/signoff-mcp"
+          scripts/package-dmg.sh "$TAG"
+      - name: Install and verify Windows setup
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $setup = "dist/Signoff-Board-$env:TAG-windows-x64.exe"
+          Copy-Item target/*/release/bundle/nsis/*-setup.exe $setup
+          $app = Join-Path $env:RUNNER_TEMP 'Signoff Board'
+          $result = Start-Process -FilePath $setup -ArgumentList "/S /D=$app" -Wait -PassThru
+          if ($result.ExitCode -ne 0) { throw "Installer failed ($($result.ExitCode))" }
+          if (!(Test-Path "$app/signoff-board.exe")) { throw "Missing desktop executable" }
+          python scripts/smoke_mcp.py "$app/signoff-mcp.exe"
+      - name: Verify Debian, RPM and AppImage packages
+        if: runner.os == 'Linux'
+        run: |
+          base="dist/Signoff-Board-$TAG-linux-x64"
+          cp target/*/release/bundle/deb/*.deb "$base.deb"
+          cp target/*/release/bundle/rpm/*.rpm "$base.rpm"
+          cp target/*/release/bundle/appimage/*.AppImage "$base.AppImage"
+          dpkg-deb -x "$base.deb" "$RUNNER_TEMP/deb"
+          mkdir "$RUNNER_TEMP/rpm"
+          rpm2cpio "$base.rpm" | (cd "$RUNNER_TEMP/rpm" && cpio -id)
+          "$base.AppImage" --appimage-extract >/dev/null
+          for root in "$RUNNER_TEMP/deb" "$RUNNER_TEMP/rpm" squashfs-root; do
+            test -x "$root/usr/bin/signoff-board"
+            python scripts/smoke_mcp.py "$root/usr/bin/signoff-mcp"
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: installers-${{ matrix.os }}
+          path: dist/Signoff-Board-*
           if-no-files-found: error
+          retention-days: 1
 
   publish:
-    needs: macos
+    needs: [test, package]
     if: github.event_name == 'push' && github.ref_type == 'tag'
-    runs-on: macos-15
+    runs-on: ubuntu-24.04
     permissions:
       contents: write
     steps:
       - uses: actions/download-artifact@v4
         with:
-          name: macos-dmg
+          pattern: installers-*
+          merge-multiple: true
       - name: Publish GitHub Release
         env:
           GH_TOKEN: ${{ github.token }}
@@ -75,6 +124,10 @@ jobs:
             echo "The tag no longer points to the tested commit." >&2
             exit 1
           fi
-          gh release create "$GITHUB_REF_NAME" ./*.dmg \
+          files=(Signoff-Board-"$GITHUB_REF_NAME"-{macos-arm64.dmg,macos-x64.dmg,windows-x64.exe,linux-x64.deb,linux-x64.rpm,linux-x64.AppImage})
+          for file in "${files[@]}"; do
+            if [[ ! -s "$file" ]]; then echo "Missing $file" >&2; exit 1; fi
+          done
+          gh release create "$GITHUB_REF_NAME" "${files[@]}" \
             --verify-tag --generate-notes --title "Signoff Board $GITHUB_REF_NAME" \
-            --notes "For Apple Silicon Macs. Open the DMG and drag Signoff Board to Applications. This build is ad-hoc signed and has not been notarized by Apple."
+            --notes "Choose macOS arm64 for Apple Silicon or x64 for Intel. Windows and Linux packages target x64. The macOS apps are ad-hoc signed without Apple notarization. The Windows installer is unsigned."

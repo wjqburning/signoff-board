@@ -16,11 +16,17 @@ chmod 755 "$stage"
 bundle="$stage/Signoff Board.app"
 ditto "$app" "$bundle"
 codesign --verify --deep --strict "$bundle"
+machine=$(uname -m)
+case "$machine" in
+  arm64) arch=arm64 ;;
+  x86_64) arch=x64 ;;
+  *) echo "Unsupported Mac architecture: $machine" >&2; exit 1 ;;
+esac
 for binary in signoff-board signoff-mcp; do
-  lipo -verify_arch arm64 "$bundle/Contents/MacOS/$binary"
+  lipo -verify_arch "$machine" "$bundle/Contents/MacOS/$binary"
 done
 ln -s /Applications "$stage/Applications"
 
-image="dist/Signoff-Board-$tag-macos-arm64.dmg"
+image="dist/Signoff-Board-$tag-macos-$arch.dmg"
 hdiutil create -volname "Signoff Board" -srcfolder "$stage" -fs HFS+ -format UDZO "$image"
 hdiutil verify "$image"

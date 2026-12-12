@@ -8,7 +8,7 @@ const root = fileURLToPath(new URL("../", import.meta.url));
 const windows = process.platform === "win32";
 const mac = process.platform === "darwin";
 const suffix = windows ? ".exe" : "";
-const bundles = { darwin: "app", win32: "nsis", linux: "deb" }[process.platform];
+const bundles = { darwin: "app", win32: "nsis", linux: "deb,rpm,appimage" }[process.platform];
 if (!bundles) throw new Error("Build desktop packages on macOS, Windows, or Linux.");
 const args = process.argv.slice(2);
 const debug = args.length === 1 && args[0] === "--debug";

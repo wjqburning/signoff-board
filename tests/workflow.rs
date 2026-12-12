@@ -2375,10 +2375,12 @@ fn migration_and_edits_preserve_each_rounds_criteria() {
         description: "  Markdown kept\n".into(),
         criteria: vec!["Old B".into(), "New C".into()],
     };
+    let repository = directory.path().join("work repo");
+    let repository = repository.to_str().unwrap();
     let project = store
         .create_project(ProjectDraft {
             name: "Boards".into(),
-            repository: Some("/tmp/work repo".into()),
+            repository: Some(repository.into()),
             default_branch: Some("main".into()),
             notes: "Run cargo test".into(),
         })
@@ -2402,7 +2404,7 @@ fn migration_and_edits_preserve_each_rounds_criteria() {
     assert_eq!(revised.project.as_ref().unwrap().id, project.id);
     assert_eq!(
         revised.project.as_ref().unwrap().repository.as_deref(),
-        Some("/tmp/work repo")
+        Some(repository)
     );
     assert_eq!(revised.description, draft.description);
     assert!(matches!(
@@ -2961,12 +2963,13 @@ fn v7_migration_extracts_projects_and_project_crud_stays_consistent() {
     ));
 
     // Updating a project immediately reflects on all linked tasks.
+    let repository = directory.path().join("signoff-app");
     let updated = store
         .update_project(
             t3.project.as_ref().unwrap().id,
             ProjectDraft {
                 name: "Signoff App".into(),
-                repository: Some("/Users/dev/signoff-app".into()),
+                repository: Some(repository.to_str().unwrap().into()),
                 default_branch: Some("main".into()),
                 notes: "Run cargo test".into(),
             },
