@@ -1,147 +1,151 @@
-# Signoff Board 功能清单
+# Signoff Board feature checklist
 
-面向个人使用。任务交给 Codex 或其他 MCP Agent，Agent 逐条核对验收条件并写回证据，最后由人通过或退回。Tauri 独立应用和 Codex 侧栏共用同一套 React 看板。
+**English** · [简体中文](TODO.zh-CN.md)
 
-## 已实现
+[Back to home](README.md) · [User guide](docs/guide.md)
 
-- [x] 五列看板（待规划、待领取、进行中、待人工验收、已完成），新建任务时可填写描述和验收条件。
-- [x] Agent 通过 MCP 读取并领取任务、更新进度、按验收条件提交通过或失败及证据。并发领单只有一个 Agent 成功，重试同一次写入可复用请求 ID。
-- [x] 全部检查通过后进入人工验收。人工可通过或填写原因退回，后续 Agent 可以重新领单，历史记录和证据保留。
-- [x] 任务描述、进度和验收结果支持 Markdown 列表、代码块和链接。
-- [x] 桌面应用和 Codex 侧栏读写同一个本地 SQLite 数据库。开发模式下 Vite 重新构建后，两端均可点击 Refresh 加载改动。
+Signoff Board is a personal task manager. You can delegate tasks to Codex or another MCP agent, review the evidence for each acceptance criterion, then approve the work or return it for changes. The Tauri desktop app and Codex sidebar share one React interface.
 
-## 第一批：把验收结果看清楚
+## Core features
 
-- [x] 每条验收条件与该项的通过／失败、证据放在一起。打开任务即可知道哪一项出了问题。
-- [x] 在待验收卡片上显示 Agent 和提交验收时间，方便从看板找到等得最久的任务。
-- [x] 退回的任务展示最近一次退回原因，并能按验收条件查看各轮结果和证据。
-- [x] 把报告、截图、PR 等现有链接集中放到验收详情的证据区，保留证据正文内的链接。
+- [x] Five board lanes cover Planning, Ready, In Progress, Human Review and Done. New tasks can include a description and acceptance criteria.
+- [x] Agents can read and claim work through MCP, report progress and submit a pass or fail with evidence for each criterion. Only one concurrent claim succeeds. Retrying the same write can reuse the request ID.
+- [x] Passing all checks sends the task to human review. A reviewer can approve it or return it with feedback. Another agent can claim it with the history and evidence intact.
+- [x] Task descriptions, progress and verification results support Markdown lists, code blocks and links.
+- [x] Both clients use the same local SQLite database. In development, use Refresh in either client after Vite rebuilds the UI.
 
-## 第二批：补齐日常任务管理
+## First batch — reviewing results
 
-- [x] 任务可关联项目或本地仓库，并可选填分支、PR 和 Codex 会话入口。打开任务时能看出它在哪个仓库做、结果在哪里。
-- [x] 支持按标题搜索，按项目、状态和 Agent 筛选。在多项目之间切换时保留各自的任务历史。
-- [x] 支持反复编辑未归档任务和所有状态的缺陷，在详情页按时间查看字段修改前后的内容。
-- [x] 每轮验收保留标题、描述与验收条件快照。待人工验收时修改条件会退回待领取，已完成任务保留完成状态。
-- [x] Agent 领取期间修改需求时，通过 MCP 提醒核对最新内容，拦截基于旧要求的验收提交。
-- [x] Agent 中断或误领时，人可以释放该次领取并记录原因。任务重新可领，旧领取的后续写入会被拒绝。
-- [x] Codex 侧栏自动看到 Agent 写回的进度和状态。刷新时保留已打开的任务、翻页位置和未提交的验收备注。
-- [x] 支持归档已完成任务并查看归档记录，从日常看板收起旧卡片，保留历史和证据。
+- [x] Show the result and evidence next to each criterion so failed checks are easy to identify.
+- [x] Show the agent and submission time on review cards to help identify the longest waits.
+- [x] Show the latest return reason and let reviewers compare evidence by criterion across verification rounds.
+- [x] Collect report, screenshot and pull request links in the evidence section while preserving inline links.
 
-## 来源与 Codex 会话
+## Second batch — everyday task management
 
-- [x] 从 Codex 会话、GitHub Issue 或 PR 创建任务，并保留来源。
-- [x] 从待领取任务启动 Codex 工作会话，并把会话关联回任务。
-- [x] 从退回任务继续原 Codex 会话，读取退回原因并保留各轮验收证据。
-- [x] 设置面板支持简体中文、英文和跟随系统。
+- [x] Link tasks to a project or local repository, with optional branch, pull request and Codex conversation links.
+- [x] Search titles and filter by project, status or agent. Keep task histories when switching projects.
+- [x] Edit unarchived tasks and defects in any status repeatedly. Show each field's previous and new values in a timeline.
+- [x] Capture the title, description and criteria for each verification. Changing criteria during Human Review returns a task to Ready. Completed tasks stay Done.
+- [x] Notify the agent through MCP when requirements change during a claim and reject verification against outdated requirements.
+- [x] Release an interrupted or mistaken claim with a reason. Allow a new claim and reject further writes under the old one.
+- [x] Refresh progress and status automatically in the Codex sidebar. Preserve the open task, pagination and unsent review notes.
+- [x] Archive completed tasks and view their history and evidence outside the daily board.
 
-## 个人任务管理
+## Sources and Codex conversations
 
-- [x] 新建任务默认进入待规划，只填标题即可保存，补齐验收条件后可设为待领取。
-- [x] 任务支持高、普通、低优先级，待领取按优先级排序。
-- [x] 待规划和待领取任务可手动开始，自己做的任务可标记完成，两次操作都记录在历史里。
-- [x] 从任务详情创建子任务，可点回父任务。设置前置任务后，卡片显示等待对象，全部完成后自动解锁。
-- [x] 任务支持可选截止日期，「今天」视图分开显示今天到期和逾期的未完成任务。
-- [x] 「本周」视图按截止日期分组显示周一至周日的未完成任务。
-- [x] 「月历」显示每天到期的未完成任务数量，可翻月和点日期查看任务。
-- [x] 人工和 Agent 可记录缺陷。人工确认后可转成待规划任务，并从任务查看原始缺陷。
+- [x] Create tasks from Codex conversations, GitHub issues or pull requests and retain the original links.
+- [x] Start a Codex conversation from a Ready task and link the conversation back to the task.
+- [x] Continue the original conversation after a return, read the feedback and keep evidence from each round.
+- [x] Offer Simplified Chinese, English and system language settings.
 
-## 功能优化
+## Personal task management
 
-### 开发进度
+- [x] Start new tasks in Planning with only a title. Add criteria to make them Ready.
+- [x] Support high, normal and low priorities and sort the Ready lane by priority.
+- [x] Start tasks in Planning or Ready yourself and mark personal work complete. Record both events.
+- [x] Create subtasks from a parent and navigate back to it. Show blocking prerequisites and unlock work when they are all done.
+- [x] Set optional deadlines and show overdue and due-today tasks separately in Today.
+- [x] Group unfinished tasks due this week by date, Monday through Sunday.
+- [x] Show daily counts in a monthly calendar with month navigation and selectable dates.
+- [x] Accept defect reports from people and agents. A person can convert a report to a Planning task with a link to the original defect.
 
-01–20 已完成开发。勾选表示开发完成，实机覆盖范围见文末验收记录。
+## Improvements
 
-以下按模块归类，括号内的数字为原开发顺序。
+### Development progress
 
-- **01–05** 先改善大量记录的浏览和处理，减少重复操作和草稿丢失。
-- **06–10** 补齐任务分类和缺陷复查，再扩大 Agent 上报量。
-- **11–15** 缩短从项目进入开发、委派和验收的路径。
-- **16–20** 按项目积累和重复工作的实际频率安排。
+Items 01–20 are implemented. Checkmarks indicate development completion. See the test notes below for actual coverage.
 
-### 已完成的八项优化（桌面端）
+Items are grouped by feature. Numbers in parentheses indicate the original development order.
 
-2026-12-12 已完成 macOS Apple Silicon 构建和桌面端主要流程验收。以下勾选按本轮桌面范围记录，Codex 侧栏实机验收暂缓。
+- **01–05** Make large collections easier to browse and process, reduce repeated actions and preserve drafts.
+- **06–10** Add task organization and defect review before expanding agent reporting.
+- **11–15** Make it easier to start work, delegate and review from a project.
+- **16–20** Support long-running projects and recurring work.
 
-- 隔离库中完成 Agent 领取、提交、人工退回、再次提交和通过，核对了两轮证据与退回意见。
-- macOS 已接收今天到期、待人工验收和新缺陷三类通知请求，未确认横幅是否可见。
-- 已验证备份导出、导入、恢复和安全副本回退，逐项核对业务数据和附件内容。自动备份周期和保留策略由自动化测试覆盖。
+### Eight completed desktop improvements
 
-1. 完善缺陷处置、严重程度、修复验证和关闭流程。
-2. 增加项目概览和项目内筛选。
-3. 支持截图和附件。
-4. 增加今日计划，区分计划执行日期与截止日期。
-5. 增加个人工作台。
-6. 增加全局搜索和卡片快捷操作。
-7. 集中展示 Agent 工作状态，接入 macOS 通知。
-8. 支持数据自动备份与恢复。
+On 2026-12-12 the macOS Apple Silicon build passed the main desktop workflow checks. The checks below cover the desktop app. Live Codex sidebar testing was deferred.
 
-### 任务管理
+- An isolated database covered claiming, submitting, returning, resubmitting and approving work. Both rounds of evidence and the return notes were checked.
+- macOS accepted notification requests for tasks due today, submissions awaiting review and new defects. Banner visibility was not confirmed.
+- Backup export, import, restore and rollback via the safety copy were verified against the records and attachment contents. Automated tests cover the backup interval and retention policy.
 
-- [x] （高）**今日计划** 支持将任务加入或移出今日计划，无需设置或改动截止日期。
-- [x] （中 · 10）**拖拽操作** 拖动卡片调整顺序和状态，遵守现有的前置任务、领取和验收规则。
-- [x] （中 · 06）**任务标签** 任务和子任务支持添加、复用和移除多个自定义标签。看板、今天、本周、月历、归档及项目详情均可按标签筛选。
-- [x] （高）**卡片快捷操作** 在任务卡上修改优先级、截止日期或直接开始任务。
-- [x] （中 · 15）**任务模板** 新建时可复用常用描述和验收条件。
-- [x] （高 · 03）**批量操作** 卡片和列表都能多选或全选已加载任务，批量归档已完成任务、调整或清空所属项目、修改优先级。
-- [x] （低 · 20）**重复任务** 按每日、每周或每月的规则自动生成任务。
+1. Defect triage, severity, fix verification and closure.
+2. Project overview and filters within projects.
+3. Screenshots and attachments.
+4. Daily plans with separate planned dates and deadlines.
+5. Personal dashboard.
+6. Global search and quick actions on cards.
+7. Agent status and macOS notifications.
+8. Automatic backups and restore.
 
-### 缺陷管理
+### Task management
 
-- [x] （高）**缺陷处置** 人工确认时可选择忽略、误报、重复或暂不处理。重复缺陷可关联原记录。
-- [x] （高）**严重程度** 支持致命、严重、一般和轻微四级。
-- [x] （高）**缺陷修复跟踪** 人工确认并转为任务后跟踪修复进度。关联任务完成后进入待验证，人工验证通过后关闭，未通过则退回修复。
-- [x] （中 · 08）**缺陷去重** Agent 上报时提示可能重复的缺陷，供人工核对。
-- [x] （高）**截图和附件** 支持粘贴截图、添加日志和文件，作为缺陷或任务验收的证据。
-- [x] （中 · 07）**重新打开缺陷** 已关闭的问题再次出现时，可重新打开原记录并保留历史。
+- [x] (High) **Today's plan** — Add or remove tasks without setting or changing deadlines.
+- [x] (Medium · 10) **Drag and drop** — Reorder cards and change status while respecting prerequisites, claims and reviews.
+- [x] (Medium · 06) **Tags** — Add, reuse and remove custom tags on tasks and subtasks. Filter by tag in Board, Today, This week, Calendar, Archive and project details.
+- [x] (High) **Quick actions** — Edit priority or deadline, or start work from a card.
+- [x] (Medium · 15) **Templates** — Reuse descriptions and acceptance criteria.
+- [x] (High · 03) **Bulk actions** — Select individual or all loaded tasks in either layout. Archive completed tasks, assign or remove projects and change priority in bulk.
+- [x] (Low · 20) **Recurring tasks** — Generate tasks on daily, weekly or monthly schedules.
 
-### 项目管理
+### Defect management
 
-- [x] （高）**项目概览** 项目卡片显示未完成任务数、待确认缺陷数和逾期任务数。
-- [x] （高）**项目内筛选** 项目详情支持搜索任务和缺陷、按状态筛选，并支持按任务优先级筛选。
-- [x] （低 · 18）**项目进度** 显示任务完成比例和进度条。
-- [x] （低 · 17）**项目收藏** 支持收藏并置顶常用项目。
-- [x] （低 · 16）**项目归档** 收起已结束的项目，保留任务、缺陷和历史记录。
-- [x] （中 · 11）**仓库快捷入口** 从项目直接在 Finder、终端、编辑器或 Codex 中打开仓库。
+- [x] (High) **Triage** — Ignore, mark as false positive, link a duplicate to its original or defer a report.
+- [x] (High) **Severity** — Support Critical, Major, Normal and Minor.
+- [x] (High) **Fix tracking** — Track the repair task after human confirmation. When work finishes, request verification. Close a verified fix or return it for more work.
+- [x] (Medium · 08) **Duplicate detection** — Show possible duplicates for human review when agents submit reports.
+- [x] (High) **Screenshots and attachments** — Paste screenshots and attach logs or files as evidence on defects and tasks.
+- [x] (Medium · 07) **Reopen defects** — Reopen the original record if an issue recurs, preserving its history.
 
-### Codex 和 Agent 协作
+### Project management
 
-- [x] （高）**Agent 工作状态** 集中查看正在执行、等待验收和中断的任务。
-- [x] （中 · 13）**长时间无进度提醒** Agent 长时间未更新任务进度时，提示人工检查。
-- [x] （中 · 12）**一键委派** 从符合领取条件的任务卡直接启动 Codex 工作会话，复用现有的会话关联流程。
-- [x] （低 · 19）**自动拆分任务** Agent 提议子任务和前置关系，人工确认后再创建。
-- [x] （中 · 14）**代码变更摘要** 验收时展示修改文件、Git 提交和测试结果。
-- [x] （中 · 09）**批量缺陷上报** Agent 一次上报多条缺陷，每条独立进入待确认，人工决定是否转为任务。
+- [x] (High) **Overview** — Count unfinished tasks, pending reports and overdue work on each project card.
+- [x] (High) **Project filters** — Search tasks and defects by title or number, filter by status and narrow tasks by priority.
+- [x] (Low · 18) **Progress** — Show the percentage of completed tasks and a progress bar.
+- [x] (Low · 17) **Favorites** — Pin frequently used projects.
+- [x] (Low · 16) **Archive** — Hide finished projects while keeping tasks, defects and history.
+- [x] (Medium · 11) **Repository shortcuts** — Open the repository in Finder, Terminal, an editor or Codex.
 
-### 界面和使用体验
+### Codex and agent collaboration
 
-- [x] （高）**全局搜索** 用 `⌘ K` 搜索任务、项目和缺陷并打开对应详情。
-- [x] （高 · 04）**快捷键** 用 `⌘ N` 新建任务，`⌘ F` 聚焦当前页搜索框，无搜索框时打开全局搜索。
-- [x] （高 · 05）**未处理数量角标** 导航栏的看板和缺陷显示全局待人工验收任务数、待确认缺陷数，不受筛选和分页影响。
-- [x] （高 · 01）**紧凑列表** 支持在卡片和紧凑列表之间切换，保留筛选和分页，并在本机记住显示方式。
-- [x] （高 · 02）**草稿自动保存** 在本机自动保存任务、子任务、缺陷和项目表单，包含附件、截图和日志。重启后回到原表单即可继续，也可恢复验收意见、释放领取和缺陷退回原因。
-- [x] （中）**macOS 通知** 任务到期、Agent 提交验收或有新缺陷时发送系统通知。
-- [x] （高）**数据备份与恢复** 支持本地 SQLite 数据库自动备份、导入、导出和恢复。
+- [x] (High) **Agent status** — Group in-progress, submitted and interrupted work.
+- [x] (Medium · 13) **Inactivity reminders** — Prompt a person to check on work if the agent stops reporting progress.
+- [x] (Medium · 12) **Delegation** — Start a Codex conversation from an eligible card using the existing session linking flow.
+- [x] (Low · 19) **Subtask proposals** — Let the agent suggest subtasks and prerequisites for human approval before creation.
+- [x] (Medium · 14) **Change summary** — Show changed files, commits and test results during review.
+- [x] (Medium · 09) **Batch reports** — Submit multiple defects at once. Each awaits separate human confirmation before conversion.
 
-### 个人工作台
+### Interface and usability
 
-- [x] **工作台首页** 汇总今日计划、逾期、待验收和待确认缺陷的数量，集中展示今天要做的任务、Agent 正在执行的任务、等待验收的任务、新发现的缺陷和常用项目。
+- [x] (High) **Global search** — Use `⌘ K` to find tasks, projects and defects and open details.
+- [x] (High · 04) **Keyboard shortcuts** — Use `⌘ N` for a new task and `⌘ F` to focus search or open global search if the page has no search field.
+- [x] (High · 05) **Pending counts** — Show review and defect counts across all projects, independent of filters and pagination.
+- [x] (High · 01) **Compact list** — Switch between cards and lists, preserve filters and pagination and remember the layout locally.
+- [x] (High · 02) **Drafts** — Save unfinished task, subtask, defect and project forms locally, including attachments, screenshots and logs. Resume after restarting and recover review notes, release reasons and defect verification feedback.
+- [x] (Medium) **macOS notifications** — Notify users of deadlines, agent submissions and new defects.
+- [x] (High) **Backup and restore** — Support automatic SQLite backups, import, export and restore.
 
-## 验证要求
+### Personal dashboard
 
-正式升级前先停止旧版桌面端和 MCP 服务，备份旧数据库，再同时替换桌面端和 MCP 服务。新版首次打开会将数据库升级至 v17。用隔离库检查升级、恢复、月末补生成、拖拽限制与分页，核对仓库打开、委派到真实 Codex 会话和 macOS 超时提醒。
+- [x] **Home view** — Count today's plan, overdue work, pending reviews and unconfirmed defects. Show today's tasks, active agent work, reviews, new defects and frequent projects together.
 
-每项功能要在桌面和 Codex 侧栏验证实际操作。涉及领单、验收和退回时，用测试数据库跑通一轮，并检查历史和证据。
+## Verification requirements
 
-### 2026-12-12 · 01–20 统一验收
+Before upgrading, stop the old desktop and MCP processes, back up the database and replace both clients together. The first launch upgrades the schema to v17. Use an isolated database to check migrations, restore, month-end recurrence, drag restrictions and pagination. Check repository shortcuts, delegation to a real Codex conversation and macOS inactivity reminders.
 
-- macOS Apple Silicon 独立验收包通过本地签名校验。本轮功能验收使用隔离库。
-- v15 副本迁移至 v17 后再次打开，原有表的行数和字段内容一致，完整性与外键检查通过。迁移副本的自动备份通过校验和及完整性检查。
-- 在桌面测试库中验证了卡片和紧凑列表、全选、⌘K 搜索、⌘N 新建、重启后恢复草稿、拖拽排序和跨列移动、Esc 返回、项目进度、Finder 打开仓库、缺陷转任务至验证关闭、手动备份和恢复。恢复前自动创建了可读的安全副本。
-- 自动化回归覆盖月末重复任务、分页与拖拽限制、领取和验收退回、模板、拆分审批、批量上报与去重、缺陷重开及验收证据。换项目、修改仓库、删除项目或恢复备份后，未关联会话的旧委派草稿应失效。
-- 将测试库中的 Agent 活动时间调至 61 分钟前，确认 macOS 接受了提醒请求，未目视确认横幅。仓库快捷入口只实测 Finder。真实 Codex 委派和侧栏未在本轮实测。
+Verify each feature in both the desktop app and Codex sidebar. Use a test database for a full claim, review and return cycle, then check its history and evidence.
 
-### 2026-12-12 · 升级后复核
+### 2026-12-12 · Combined checks for 01–20
 
-- macOS Apple Silicon 版本已通过签名检查和 MCP 冒烟测试。升级后核对了数据库完整性和外键，重启 Codex 后确认新版 MCP 和桌面端读取同一份数据。
-- 仍需手动验证 Codex 侧栏完整交互、真实会话委派、macOS 通知横幅，以及 Finder 以外的仓库快捷入口。
+- The standalone Apple Silicon test bundle passed local signature verification. The functional checks used an isolated database.
+- A v15 copy migrated to v17 and reopened with existing row counts and values intact. Database integrity and foreign keys passed. The migrated copy's automatic backup passed checksum and integrity checks.
+- Desktop checks covered card and list layouts, select all, ⌘K search, ⌘N creation, draft recovery after restart, drag ordering and lane changes, Esc navigation, project progress, opening a repository in Finder, defect conversion through verification and closure, and manual backup and restore. Restore created a readable safety copy first.
+- Automated regression tests covered monthly recurrence, pagination, drag restrictions, claiming and returning work, templates, subtask approval, batch reporting, duplicate detection, reopening defects and verification evidence. Changing projects, changing the repository, deleting a project or restoring a backup should invalidate unlinked delegation drafts.
+- With the last agent activity set to 61 minutes earlier in the test database, macOS accepted a reminder request. Banner visibility was not confirmed. Only Finder was tested for repository shortcuts. Live Codex delegation and sidebar interaction were not tested in this round.
+
+### 2026-12-12 · Post-upgrade checks
+
+- The Apple Silicon build passed signature verification and the MCP smoke test. Database integrity and foreign keys were checked after the upgrade. After Codex restarted, the new MCP server and the desktop app were confirmed to be reading the same database.
+- Remaining manual checks include full Codex sidebar interaction, delegation to an actual conversation, visible macOS notification banners and repository shortcuts beyond Finder.

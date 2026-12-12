@@ -2,11 +2,13 @@
 
 # Signoff Board · 验收看板
 
+**English** · [简体中文](README.zh-CN.md)
+
 A local task manager for developers who work on their own and with coding agents.
 Plan work, triage defects and review evidence from the desktop or the Codex sidebar.
 Both views share one SQLite database on your machine.
 
-[Quick start](#quick-start) · [Connect Codex](#connect-codex) · [User guide](docs/guide.md) · [Backups and upgrades](docs/data.md) · [中文功能清单](TODO.md)
+[Quick start](#quick-start) · [Connect Codex](#connect-codex) · [User guide](docs/guide.md) · [Backups and upgrades](docs/data.md) · [Feature checklist](TODO.md)
 
 | What you want to do | Where to start |
 | --- | --- |
@@ -74,7 +76,7 @@ The desktop window can be closed while the MCP server is running.
 - [Using the board](docs/guide.md) covers daily planning, projects, tasks, defects and attachments.
 - [Agent workflow](docs/guide.md#agent-workflow) explains claims, progress, verification and human review.
 - [Local data](docs/data.md) lists database paths, backup and restore steps, local drafts and migrations.
-- [功能清单与验收记录](TODO.md) tracks completed features and remaining manual checks.
+- [Feature checklist and test notes](TODO.md) tracks completed features and remaining manual checks.
 
 ## Development
 

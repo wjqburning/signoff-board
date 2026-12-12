@@ -1,5 +1,7 @@
 # Using Signoff Board
 
+**English** · [简体中文](guide.zh-CN.md)
+
 [Set up the app](../README.md#quick-start) · [Local data](data.md) · [Agent workflow](#agent-workflow)
 
 ## Dashboard and board views
@@ -222,8 +224,11 @@ Deleting an archived task returns its original report to **Needs review**.
 In a new or editable task or defect form, paste a screenshot with **⌘V**, use
 **Add files** to select files, or expand **Paste a log** to save text as a
 `.log` attachment. Saving the form writes the record and file changes together
-in the local SQLite database. Cancelling discards unsaved changes. Each record
-can store 12 files, up to 10 MiB per file and 20 MiB in total.
+in the local SQLite database. Each record can store 12 files, up to 10 MiB per
+file and 20 MiB in total.
+
+Cancelling leaves the record unchanged. See [Local drafts](data.md#local-drafts)
+for how to resume editing.
 
 Open a record to preview images or the first 64 KiB of text and logs inline.
 **Save to Downloads** exports the original file, adding a suffix if the name

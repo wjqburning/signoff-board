@@ -1,6 +1,8 @@
 # Local data and upgrades
 
-[Back to setup](../README.md) · [User guide](guide.md)
+**English** · [简体中文](data.zh-CN.md)
+
+[Back to setup](../README.md#quick-start) · [User guide](guide.md)
 
 ## Database location
 
