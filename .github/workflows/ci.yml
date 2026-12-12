@@ -98,25 +98,25 @@ jobs:
           cp target/*/release/bundle/rpm/*.rpm "$base.rpm"
           cp target/*/release/bundle/appimage/*.AppImage "$base.AppImage"
           verify_linux_package() {
-            local bin="$1/usr/bin"
-            xvfb-run -a dbus-run-session -- python scripts/smoke_desktop.py "$bin/signoff-board"
-            python scripts/smoke_mcp.py "$bin/signoff-mcp"
+            xvfb-run -a dbus-run-session -- python scripts/smoke_desktop.py "$1"
+            python scripts/smoke_mcp.py "$2"
           }
 
           echo "Verifying DEB"
           sudo apt-get install -y "$PWD/$base.deb"
-          verify_linux_package /
+          verify_linux_package /usr/bin/signoff-board /usr/bin/signoff-mcp
 
           echo "Verifying RPM"
           rpm --checksig "$base.rpm"
           rpm -qp --queryformat '%{NAME} %{VERSION} %{ARCH}\n' "$base.rpm"
           mkdir "$RUNNER_TEMP/rpm"
           bsdtar -xf "$base.rpm" -C "$RUNNER_TEMP/rpm"
-          verify_linux_package "$RUNNER_TEMP/rpm"
+          verify_linux_package "$RUNNER_TEMP/rpm/usr/bin/signoff-board" "$RUNNER_TEMP/rpm/usr/bin/signoff-mcp"
 
           echo "Verifying AppImage"
           "$base.AppImage" --appimage-extract >/dev/null
-          verify_linux_package squashfs-root
+          # AppRun sets up the paths used by the bundled WebKit subprocesses.
+          verify_linux_package squashfs-root/AppRun squashfs-root/usr/bin/signoff-mcp
       - uses: actions/upload-artifact@v6
         with:
           name: installers-${{ matrix.os }}
