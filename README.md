@@ -4,11 +4,16 @@
 
 **English** · [简体中文](README.zh-CN.md)
 
+[![Download the latest release](https://img.shields.io/badge/Download-Latest%20release-1d634d)](https://github.com/wjqburning/signoff-board/releases/latest)
+[![CI on main](https://github.com/wjqburning/signoff-board/actions/workflows/ci.yml/badge.svg?branch=main&event=push)](https://github.com/wjqburning/signoff-board/actions/workflows/ci.yml)
+
 A local task manager for developers who work on their own and with coding agents.
 Plan work, triage defects and review evidence from the desktop or the Codex sidebar.
 Both views share one SQLite database on your machine.
 
-[Quick start](#quick-start) · [Connect Codex](#connect-codex) · [User guide](docs/guide.md) · [Backups and upgrades](docs/data.md) · [Feature checklist](TODO.md)
+[Quick start](#quick-start) · [Connect Codex](#connect-codex) · [User guide](docs/guide.md) · [Backups and upgrades](docs/data.md) · [Changelog](CHANGELOG.md) · [Feature checklist](TODO.md)
+
+![Dashboard with sample projects, planned work and tasks awaiting review](docs/images/dashboard.png)
 
 | What you want to do | Where to start |
 | --- | --- |
@@ -22,7 +27,7 @@ Both views share one SQLite database on your machine.
 > **Upgrading an existing board?** [Back up your data](docs/data.md#upgrade-an-existing-board)
 > before starting a newer desktop app or MCP server. Either process can upgrade the database.
 
-Choose an installer from [Releases](https://github.com/wjqburning/signoff-board/releases) when available.
+Download the installer for your system and `SHA256SUMS` from the [same release](https://github.com/wjqburning/signoff-board/releases/latest). Check the file **before** installing.
 
 | Platform | File suffix | Installation |
 | --- | --- | --- |
@@ -33,9 +38,27 @@ Choose an installer from [Releases](https://github.com/wjqburning/signoff-board/
 | Fedora, x64 | `linux-x64.rpm` | Install with DNF. |
 | Linux, x64 | `linux-x64.AppImage` | Make the file executable and run it. |
 
-The Mac apps use ad hoc signatures without Apple notarization. The Windows
-installer is unsigned. Your OS may warn or block the first launch.
+### Verify the download
+
+In your downloads folder, replace `FILE` with the installer filename. Compare the full result with the line for that filename in `SHA256SUMS`, ignoring letter case. Stop if the values differ or the file is missing from the list. A match confirms file integrity but cannot identify the publisher.
+
+| System | Command |
+| --- | --- |
+| macOS | `shasum -a 256 ./FILE` |
+| Windows PowerShell | `(Get-FileHash -Algorithm SHA256 .\FILE).Hash` |
+| Linux | `sha256sum ./FILE` |
+
+### First launch
+
+- **macOS** uses an ad hoc signature without Apple notarization. If macOS cannot verify the developer, try opening the app once. Only if you trust the source and verified the file, follow [Apple’s instructions](https://support.apple.com/102445) under **System Settings → Privacy & Security → Open Anyway**. Stop if macOS reports malware or damage.
+- **Windows** may warn about the unsigned installer or block it. Check the source and checksum before running setup. Keep [SmartScreen](https://learn.microsoft.com/en-us/windows/apps/package-and-deploy/smartscreen-reputation) enabled and respect device policy.
+- **Linux** packages are unsigned. Use `sudo apt install ./FILE.deb` or `sudo dnf install ./FILE.rpm` with the actual filename. For AppImage, run `chmod +x ./FILE.AppImage`, then `./FILE.AppImage`. Keep your system’s signature checks enabled.
+
+The first launch opens **Dashboard**. Choose **New task** and enter a title.
+You can start using the desktop app without configuring Codex.
 System notifications and repository shortcuts are currently macOS-only.
+
+### Build from source
 
 To build from source, install stable Rust, Node.js 24, npm 11.19.0 and the [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/).
 On Linux, also install the OpenSSL development headers for GitHub previews.
@@ -46,9 +69,6 @@ npm --prefix frontend ci
 npm --prefix frontend run build
 cargo run --locked --bin signoff-board
 ```
-
-The first launch opens **Dashboard**. Choose **New task** and enter a title.
-You can start using the desktop app without configuring Codex.
 
 ## Package the desktop app
 
@@ -85,9 +105,7 @@ git tag v0.1.0
 git push origin refs/tags/v0.1.0
 ```
 
-CI runs the tests and package builds in parallel. It verifies the bundled MCP
-helpers and publishes all six files together with generated release notes only
-after every job passes and the tag still points to the tested commit.
+CI runs the tests and package builds in parallel. It installs the DMGs, Windows setup and DEB, and extracts the RPM and AppImage on Ubuntu. For each package it checks that the desktop UI refreshes a temporary board and the bundled MCP helper works. After all checks pass and the tag still points to the tested commit, CI generates and verifies `SHA256SUMS`, then publishes it with the six installers and release notes.
 If an upload fails, check for an unpublished draft before retrying.
 
 ## Connect Codex

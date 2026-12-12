@@ -4,9 +4,14 @@
 
 [English](README.md) · **简体中文**
 
+[![下载最新版](https://img.shields.io/badge/下载-最新版-1d634d)](https://github.com/wjqburning/signoff-board/releases/latest)
+[![主分支构建状态](https://github.com/wjqburning/signoff-board/actions/workflows/ci.yml/badge.svg?branch=main&event=push)](https://github.com/wjqburning/signoff-board/actions/workflows/ci.yml)
+
 验收看板是一款面向个人开发者的本地任务管理工具。你可以自己推进任务，也可以交给编程 Agent，按验收条件逐条检查结果。桌面应用和 Codex 侧栏共用本机的 SQLite 数据库，任务、缺陷和验收记录在两端都能查看。
 
-[快速开始](#快速开始) · [连接 Codex](#连接-codex) · [使用指南](docs/guide.zh-CN.md) · [备份与升级](docs/data.zh-CN.md) · [功能清单](TODO.zh-CN.md)
+[快速开始](#快速开始) · [连接 Codex](#连接-codex) · [使用指南](docs/guide.zh-CN.md) · [备份与升级](docs/data.zh-CN.md) · [更新日志](CHANGELOG.zh-CN.md) · [功能清单](TODO.zh-CN.md)
+
+![工作台示例，展示演示项目、计划任务和待验收任务](docs/images/dashboard.zh-CN.png)
 
 | 想做什么 | 从哪里开始 |
 | --- | --- |
@@ -19,7 +24,7 @@
 
 > **已有看板？** 启动新版桌面应用或 MCP 服务前，请先[备份数据](docs/data.zh-CN.md#升级已有看板)。任一端首次启动时都可能升级数据库。
 
-版本发布后，到 [Releases](https://github.com/wjqburning/signoff-board/releases) 按系统选择安装包。
+在[同一个发布页面](https://github.com/wjqburning/signoff-board/releases/latest)下载对应系统的安装包和 `SHA256SUMS`，**先校验，再安装**。
 
 | 平台 | 文件名后缀 | 安装方式 |
 | --- | --- | --- |
@@ -30,7 +35,25 @@
 | Fedora，x64 | `linux-x64.rpm` | 用 DNF 安装 |
 | Linux，x64 | `linux-x64.AppImage` | 添加可执行权限后直接运行 |
 
-Mac 应用使用本地临时签名，未经 Apple 公证。Windows 安装包未签名。系统可能在首次运行时发出警告或阻止启动。目前系统通知和仓库快捷入口仅支持 macOS。
+### 校验下载文件
+
+在下载目录中运行对应命令，将 `FILE` 换成安装包的完整文件名。找到 `SHA256SUMS` 中同名文件那一行，逐位核对校验值，忽略大小写。若找不到文件名或校验值不同，请停止安装。校验值一致可以确认文件完整，但无法证明发布者身份。
+
+| 系统 | 命令 |
+| --- | --- |
+| macOS | `shasum -a 256 ./FILE` |
+| Windows PowerShell | `(Get-FileHash -Algorithm SHA256 .\FILE).Hash` |
+| Linux | `sha256sum ./FILE` |
+
+### 首次启动
+
+- **macOS** 应用使用临时签名，未经 Apple 公证。首次打开时，如果系统提示无法验证开发者，请先确认来源可信且校验通过，再按 [Apple 的说明](https://support.apple.com/zh-cn/102445)前往「系统设置 → 隐私与安全性 → 仍要打开」。若提示包含恶意软件或文件已损坏，请停止操作。
+- **Windows** 安装包未签名，系统可能警告或阻止运行。运行安装向导前请核对来源和校验值，保持 [SmartScreen](https://learn.microsoft.com/zh-cn/windows/apps/package-and-deploy/smartscreen-reputation) 开启并遵守设备策略。
+- **Linux** 安装包未签名。将示例文件名换成实际文件名，运行 `sudo apt install ./FILE.deb` 或 `sudo dnf install ./FILE.rpm`。使用 AppImage 时，先运行 `chmod +x ./FILE.AppImage`，再运行 `./FILE.AppImage`。请保留系统的签名检查。
+
+首次启动会打开**工作台**。选择**新建任务**，输入标题就能保存。桌面应用可以单独使用，无需配置 Codex。目前系统通知和仓库快捷入口仅支持 macOS。
+
+### 从源码构建
 
 从源码构建时，请安装稳定版 Rust、Node.js 24、npm 11.19.0，并按平台准备好 [Tauri 所需的依赖](https://v2.tauri.app/start/prerequisites/)。Linux 还需安装 OpenSSL 开发头文件，以支持 GitHub 内容预览。
 
@@ -41,8 +64,6 @@ npm --prefix frontend ci
 npm --prefix frontend run build
 cargo run --locked --bin signoff-board
 ```
-
-首次启动会打开**工作台**。选择**新建任务**，输入标题就能保存。桌面应用可以单独使用，无需配置 Codex。
 
 ## 打包桌面应用
 
@@ -69,7 +90,7 @@ git tag v0.1.0
 git push origin refs/tags/v0.1.0
 ```
 
-CI 会并行测试和打包，验证各安装包中的 MCP 服务。所有任务通过且标签仍指向本次测试的提交后，GitHub Releases 会一次发布六个安装包和自动生成的发布说明。若上传失败，请在重试前检查是否有未发布的草稿。
+CI 会并行测试和打包，安装两个 DMG、Windows 安装包和 DEB，并在 Ubuntu 上解包 RPM 和 AppImage。每个包都会启动桌面应用，检查界面能否刷新临时看板，并验证内置 MCP 服务。所有检查通过且标签仍指向本次测试的提交后，CI 会生成并校验 `SHA256SUMS`，连同六个安装包和发布说明一起发布。若上传失败，请在重试前检查是否有未发布的草稿。
 
 ## 连接 Codex
 
