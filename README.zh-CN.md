@@ -19,7 +19,18 @@
 
 > **已有看板？** 启动新版桌面应用或 MCP 服务前，请先[备份数据](docs/data.zh-CN.md#升级已有看板)。任一端首次启动时都可能升级数据库。
 
-使用 Apple Silicon 的 Mac 可以在版本发布后从 [Releases](https://github.com/wjqburning/signoff-board/releases) 下载 DMG。打开镜像，将 **Signoff Board** 拖到「应用程序」。应用使用本地临时签名，未经 Apple 公证，macOS 可能会阻止首次启动。
+版本发布后，到 [Releases](https://github.com/wjqburning/signoff-board/releases) 按系统选择安装包。
+
+| 平台 | 文件名后缀 | 安装方式 |
+| --- | --- | --- |
+| macOS，Apple Silicon | `macos-arm64.dmg` | 将 Signoff Board 拖到「应用程序」 |
+| macOS，Intel | `macos-x64.dmg` | 将 Signoff Board 拖到「应用程序」 |
+| Windows，x64 | `windows-x64.exe` | 运行安装向导 |
+| Debian 或 Ubuntu，x64 | `linux-x64.deb` | 用 APT 安装 |
+| Fedora，x64 | `linux-x64.rpm` | 用 DNF 安装 |
+| Linux，x64 | `linux-x64.AppImage` | 添加可执行权限后直接运行 |
+
+Mac 应用使用本地临时签名，未经 Apple 公证。Windows 安装包未签名。系统可能在首次运行时发出警告或阻止启动。目前系统通知和仓库快捷入口仅支持 macOS。
 
 从源码构建时，请安装稳定版 Rust、Node.js 24、npm 11.19.0，并按平台准备好 [Tauri 所需的依赖](https://v2.tauri.app/start/prerequisites/)。Linux 还需安装 OpenSSL 开发头文件，以支持 GitHub 内容预览。
 
@@ -43,11 +54,13 @@ macOS 默认在本机签名。打包完成后，用以下命令打开应用。
 open "dist/Signoff Board.app"
 ```
 
-打包脚本也支持在 Windows 上生成 NSIS 安装程序，在 Linux 上生成 Debian 软件包。产物采用构建机器的处理器架构，保存在 `target/<rust-target>/release/bundle/`。
+打包脚本在 Windows 上生成 NSIS 安装程序，在 Linux 上生成 DEB、RPM 和 AppImage。Linux 构建依赖见 [CI 环境配置](.github/actions/setup/action.yml)。产物采用构建机器的处理器架构，保存在 `target/<rust-target>/release/bundle/`。
 
-### 发布 macOS 版本
+### 发布版本
 
-推送分支或提交拉取请求时，CI 在 macOS 上构建界面，运行 Rust 检查、测试和 MCP 冒烟测试。只有推送 `vX.Y.Z` 格式的标签才会触发发布。标签必须与 `Cargo.toml` 中的应用版本一致。升级版本时，请先将版本变更和更新后的 `Cargo.lock` 一起提交，再给通过测试的提交打标签。
+推送分支或提交拉取请求时，CI 在 macOS、Windows 和 Ubuntu 上构建界面，运行 Rust 检查、测试和 MCP 冒烟测试。需要试打包时，在 **Actions → CI → Run workflow** 选择分支。试打包会验证安装包，产物保留一天，不会发布。
+
+只有推送 `vX.Y.Z` 格式的标签才会触发发布。标签必须与 `Cargo.toml` 中的应用版本一致。升级版本时，请先将版本变更和更新后的 `Cargo.lock` 一起提交，再给通过测试的提交打标签。
 
 例如，发布 `0.1.0` 版时，在对应的提交上执行以下命令。
 
@@ -56,11 +69,13 @@ git tag v0.1.0
 git push origin refs/tags/v0.1.0
 ```
 
-CI 会重新运行检查，测试应用内的 MCP 服务并校验磁盘镜像。全部通过后，GitHub Releases 会发布 Apple Silicon 版 DMG 和自动生成的发布说明。若上传失败，请在重试前检查是否有未发布的草稿。
+CI 会并行测试和打包，验证各安装包中的 MCP 服务。所有任务通过且标签仍指向本次测试的提交后，GitHub Releases 会一次发布六个安装包和自动生成的发布说明。若上传失败，请在重试前检查是否有未发布的草稿。
 
 ## 连接 Codex
 
-以下方式**选一种**即可。如果通过 DMG 安装，请注册「应用程序」中自带的 MCP 服务。
+以下方式**选一种**即可。Windows 使用安装目录下 `signoff-mcp.exe` 的完整路径。DEB 和 RPM 使用 `/usr/bin/signoff-mcp`。AppImage 用户可以通过 `--appimage-extract` 解包，注册 `squashfs-root/usr/bin/signoff-mcp` 的绝对路径，并保留解包目录。
+
+如果通过 DMG 安装，请注册「应用程序」中自带的 MCP 服务。
 
 ```sh
 codex mcp add signoff-board -- "/Applications/Signoff Board.app/Contents/MacOS/signoff-mcp"

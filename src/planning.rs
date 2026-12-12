@@ -1,6 +1,6 @@
 use super::{
-    Error, InitialStatus, NOW, Result, Status, Store, Task, TaskAction, TaskContext, TaskDraft,
-    TaskPlacement, column_error, identifier, project_by_id, required, task_by_id,
+    Error, InitialStatus, NOW, Project, Result, Status, Store, Task, TaskAction, TaskContext,
+    TaskDraft, TaskPlacement, column_error, identifier, project_by_id, required, task_by_id,
     validate_calendar_date,
 };
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
@@ -154,15 +154,29 @@ pub(super) fn recurrence(db: &Connection, id: i64) -> Result<Option<Recurrence>>
     .transpose()
 }
 
-fn open_repository(db: &Connection, project_id: i64, app: RepositoryApp) -> Result<()> {
-    if !cfg!(target_os = "macos") {
-        return Err(Error::Conflict("Repository shortcuts require macOS."));
+impl Project {
+    pub(super) fn repository_shortcut_path(&self) -> Result<&Path> {
+        if !cfg!(target_os = "macos") {
+            return Err(Error::Conflict("Repository shortcuts require macOS."));
+        }
+        let path = self
+            .repository
+            .as_deref()
+            .ok_or(Error::Conflict("Set a local repository first."))?;
+        let path = Path::new(path);
+        if !path.is_absolute() {
+            return Err(Error::Conflict(
+                "Set an existing absolute repository directory.",
+            ));
+        }
+        Ok(path)
     }
-    let path = project_by_id(db, project_id)?
-        .repository
-        .ok_or(Error::Conflict("Set a local repository first."))?;
-    let path = Path::new(&path);
-    if !path.is_absolute() || !path.is_dir() {
+}
+
+fn open_repository(db: &Connection, project_id: i64, app: RepositoryApp) -> Result<()> {
+    let project = project_by_id(db, project_id)?;
+    let path = project.repository_shortcut_path()?;
+    if !path.is_dir() {
         return Err(Error::Conflict(
             "Set an existing absolute repository directory.",
         ));

@@ -58,7 +58,7 @@ export function ProjectTools({ project, pending, apply }: {
         onClick={() => apply({ kind: "archive_project", project_id, value: !project.archived })}>
         {t(project.archived ? "Restore project" : "Archive project")}</button>
     </div>
-    {project.repository?.startsWith("/") && <details>
+    {project.repository_shortcuts && <details>
       <summary>{t("Open repository")}</summary>
       <div className="actions">{([["finder", "Finder"], ["terminal", t("Terminal")], ["editor", "VS Code"], ["codex", "Codex"]] as const)
         .map(([app, label]) => <button key={app} className="compact-button" type="button" disabled={pending}

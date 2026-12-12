@@ -314,6 +314,7 @@ pub struct BoardSnapshot {
 
 #[derive(Serialize)]
 pub struct ProjectOverview {
+    pub repository_shortcuts: bool,
     pub favorite: bool,
     pub archived: bool,
     pub completed_count: i64,
@@ -2349,8 +2350,10 @@ fn list_projects_tx(connection: &Connection) -> Result<Vec<ProjectOverview>> {
     ))?;
     let items = statement
         .query_map([], |row| {
+            let project = read_project(row)?;
             Ok(ProjectOverview {
-                project: read_project(row)?,
+                repository_shortcuts: project.repository_shortcut_path().is_ok(),
+                project,
                 unfinished_count: row.get(8)?,
                 overdue_count: row.get(9)?,
                 pending_defect_count: row.get(10)?,

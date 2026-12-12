@@ -53,7 +53,7 @@ restore** copy. Unsaved drafts are discarded.
 
 ## Local drafts
 
-The macOS app saves unfinished task, subtask, defect and project forms locally,
+The desktop app saves unfinished task, subtask, defect and project forms locally,
 including pasted screenshots, files and logs. It also saves review notes,
 claim release reasons and defect verification feedback. Wait for **Draft saved
 locally** before quitting. After relaunch, open the same form to resume. For a

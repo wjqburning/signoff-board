@@ -22,9 +22,20 @@ Both views share one SQLite database on your machine.
 > **Upgrading an existing board?** [Back up your data](docs/data.md#upgrade-an-existing-board)
 > before starting a newer desktop app or MCP server. Either process can upgrade the database.
 
-On an Apple Silicon Mac, download the DMG from [Releases](https://github.com/wjqburning/signoff-board/releases)
-when available. Open it and drag **Signoff Board** to **Applications**.
-The app has an ad hoc signature and no Apple notarization, so macOS may block it on first launch.
+Choose an installer from [Releases](https://github.com/wjqburning/signoff-board/releases) when available.
+
+| Platform | File suffix | Installation |
+| --- | --- | --- |
+| macOS, Apple Silicon | `macos-arm64.dmg` | Drag Signoff Board to Applications. |
+| macOS, Intel | `macos-x64.dmg` | Drag Signoff Board to Applications. |
+| Windows, x64 | `windows-x64.exe` | Run the setup wizard. |
+| Debian or Ubuntu, x64 | `linux-x64.deb` | Install with APT. |
+| Fedora, x64 | `linux-x64.rpm` | Install with DNF. |
+| Linux, x64 | `linux-x64.AppImage` | Make the file executable and run it. |
+
+The Mac apps use ad hoc signatures without Apple notarization. The Windows
+installer is unsigned. Your OS may warn or block the first launch.
+System notifications and repository shortcuts are currently macOS-only.
 
 To build from source, install stable Rust, Node.js 24, npm 11.19.0 and the [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/).
 On Linux, also install the OpenSSL development headers for GitHub previews.
@@ -51,13 +62,19 @@ On macOS the script signs the app locally by default. Run this command to open i
 open "dist/Signoff Board.app"
 ```
 
-The packaging script also targets NSIS on Windows and Debian packages on Linux.
+The packaging script produces an NSIS installer on Windows and DEB, RPM and
+AppImage packages on Linux. See the [CI setup](.github/actions/setup/action.yml)
+for the Linux build dependencies.
 Bundles use the host architecture and appear under `target/<rust-target>/release/bundle/`.
 
-### Publish a macOS release
+### Publish a release
 
 Branch pushes and pull requests run the UI build, Rust checks, tests and MCP
-smoke test on macOS. Only a pushed `vX.Y.Z` tag triggers a release.
+smoke test on macOS, Windows and Ubuntu. To build and verify the installers
+without publishing, select **Actions → CI → Run workflow** on a branch.
+These test artifacts are retained for one day.
+
+Only a pushed `vX.Y.Z` tag triggers a release.
 The tag must match the app version from `Cargo.toml`. Commit any version change
 with its updated `Cargo.lock` before tagging the tested commit.
 
@@ -68,13 +85,19 @@ git tag v0.1.0
 git push origin refs/tags/v0.1.0
 ```
 
-CI repeats the checks, tests the bundled MCP helper and verifies the disk image.
-It then publishes the Apple Silicon DMG and generated release notes on GitHub.
+CI runs the tests and package builds in parallel. It verifies the bundled MCP
+helpers and publishes all six files together with generated release notes only
+after every job passes and the tag still points to the tested commit.
 If an upload fails, check for an unpublished draft before retrying.
 
 ## Connect Codex
 
-Register **one** MCP server. If you installed the DMG, use the bundled helper.
+Register **one** MCP server. On Windows, pass the full path to `signoff-mcp.exe`
+in the installation directory. DEB and RPM installations use `/usr/bin/signoff-mcp`.
+For an AppImage, extract it with `--appimage-extract` and register the absolute
+path to `squashfs-root/usr/bin/signoff-mcp`. Keep the extracted directory in place.
+
+If you installed the DMG, use the bundled helper.
 
 ```sh
 codex mcp add signoff-board -- "/Applications/Signoff Board.app/Contents/MacOS/signoff-mcp"

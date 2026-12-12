@@ -39,6 +39,7 @@ export interface Project {
 }
 
 export interface ProjectOverview extends Project {
+  repository_shortcuts: boolean;
   favorite: boolean;
   archived: boolean;
   completed_count: number;

@@ -319,10 +319,12 @@ impl Backups {
 
     fn save_in(&self, dir: &Path, kind: &str, time: u64) -> Result<String> {
         // Some SQLite releases require the destination not to exist yet.
-        let mut builder = tempfile::Builder::new();
         #[cfg(unix)]
-        builder.permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700));
-        let staging = builder.tempdir_in(dir)?;
+        let staging = tempfile::Builder::new()
+            .permissions(std::os::unix::fs::PermissionsExt::from_mode(0o700))
+            .tempdir_in(dir)?;
+        #[cfg(not(unix))]
+        let staging = tempfile::tempdir_in(dir)?;
         let path = staging.path().join("board.sqlite3");
         snapshot::save(&self.store, &path)?;
         #[cfg(unix)]

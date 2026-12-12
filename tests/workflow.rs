@@ -2477,18 +2477,19 @@ fn migration_and_edits_preserve_each_rounds_criteria() {
 fn project_overview_and_filtered_pages_keep_totals_and_projects_separate() {
     let directory = tempfile::tempdir().unwrap();
     let store = Store::open(directory.path().join("projects.sqlite3")).unwrap();
-    let project = |name: &str| {
+    let project = |name: &str, repository| {
         store
             .create_project(ProjectDraft {
                 name: name.into(),
+                repository,
                 ..ProjectDraft::default()
             })
             .unwrap()
             .id
     };
-    let alpha = project("Alpha");
-    let beta = project("Beta");
-    let empty = project("Empty");
+    let alpha = project("Alpha", Some(directory.path().to_str().unwrap().into()));
+    let beta = project("Beta", Some("https://example.com/beta".into()));
+    let empty = project("Empty", None);
     let task = |project_id, priority, due: Option<&str>| {
         store
             .create_task(
@@ -2566,6 +2567,10 @@ fn project_overview_and_filtered_pages_keep_totals_and_projects_separate() {
             .iter()
             .find(|item| item.project.id == id)
             .unwrap();
+        assert_eq!(
+            item.repository_shortcuts,
+            id == alpha && cfg!(target_os = "macos")
+        );
         (
             item.project.task_count,
             item.unfinished_count,
