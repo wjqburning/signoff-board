@@ -65,11 +65,19 @@ jobs:
           echo "TAG=v$version" >> "$GITHUB_ENV"
       - name: Bundle desktop and MCP
         run: npm --prefix frontend run bundle
-      - name: Verify macOS app and create DMG
+      - name: Install and launch the macOS app from the DMG
         if: runner.os == 'macOS'
         run: |
-          python scripts/smoke_mcp.py "dist/Signoff Board.app/Contents/MacOS/signoff-mcp"
           scripts/package-dmg.sh "$TAG"
+          volume=$(mktemp -d "$RUNNER_TEMP/dmg.XXXXXX")
+          hdiutil attach -readonly -nobrowse -mountpoint "$volume" dist/*.dmg
+          trap 'hdiutil detach "$volume"' EXIT
+          test "$(readlink "$volume/Applications")" = /Applications
+          app="$RUNNER_TEMP/Signoff Board.app"
+          ditto "$volume/Signoff Board.app" "$app"
+          codesign --verify --deep --strict "$app"
+          python scripts/smoke_desktop.py "$app/Contents/MacOS/signoff-board"
+          python scripts/smoke_mcp.py "$app/Contents/MacOS/signoff-mcp"
       - name: Install and verify Windows setup
         if: runner.os == 'Windows'
         shell: pwsh
@@ -79,7 +87,8 @@ jobs:
           $app = Join-Path $env:RUNNER_TEMP 'Signoff Board'
           $result = Start-Process -FilePath $setup -ArgumentList "/S /D=$app" -Wait -PassThru
           if ($result.ExitCode -ne 0) { throw "Installer failed ($($result.ExitCode))" }
-          if (!(Test-Path "$app/signoff-board.exe")) { throw "Missing desktop executable" }
+          python scripts/smoke_desktop.py "$app/signoff-board.exe"
+          if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
           python scripts/smoke_mcp.py "$app/signoff-mcp.exe"
       - name: Verify Debian, RPM and AppImage packages
         if: runner.os == 'Linux'
@@ -90,14 +99,13 @@ jobs:
           cp target/*/release/bundle/appimage/*.AppImage "$base.AppImage"
           verify_linux_package() {
             local bin="$1/usr/bin"
-            ls -l "$bin"
-            test -x "$bin/signoff-board"
+            xvfb-run -a dbus-run-session -- python scripts/smoke_desktop.py "$bin/signoff-board"
             python scripts/smoke_mcp.py "$bin/signoff-mcp"
           }
 
           echo "Verifying DEB"
-          dpkg-deb -x "$base.deb" "$RUNNER_TEMP/deb"
-          verify_linux_package "$RUNNER_TEMP/deb"
+          sudo apt-get install -y "$PWD/$base.deb"
+          verify_linux_package /
 
           echo "Verifying RPM"
           rpm --checksig "$base.rpm"
@@ -141,6 +149,15 @@ jobs:
           for file in "${files[@]}"; do
             if [[ ! -s "$file" ]]; then echo "Missing $file" >&2; exit 1; fi
           done
-          gh release create "$GITHUB_REF_NAME" "${files[@]}" \
+          sha256sum "${files[@]}" > SHA256SUMS
+          sha256sum --check --strict SHA256SUMS
+          docs="$GITHUB_SERVER_URL/$GH_REPO/blob/$GITHUB_REF_NAME"
+          gh release create "$GITHUB_REF_NAME" "${files[@]}" SHA256SUMS \
             --verify-tag --generate-notes --title "Signoff Board $GITHUB_REF_NAME" \
-            --notes "Choose macOS arm64 for Apple Silicon or x64 for Intel. Windows and Linux packages target x64. The macOS apps are ad-hoc signed without Apple notarization. The Windows installer is unsigned."
+            --notes "[What's new]($docs/CHANGELOG.md) · [更新日志]($docs/CHANGELOG.zh-CN.md)
+
+          [Installation and SHA-256 checks]($docs/README.md#quick-start) · [安装和校验]($docs/README.zh-CN.md#快速开始)
+
+          Choose arm64 for Apple Silicon or x64 for Intel Macs, Windows and Linux. Mac apps are ad hoc signed without Apple notarization. Windows and Linux packages are unsigned. Verify your download against SHA256SUMS before installing.
+
+          Apple Silicon 请选 arm64，Intel Mac、Windows 和 Linux 请选 x64。Mac 应用使用临时签名，未经 Apple 公证。Windows 和 Linux 安装包未签名。安装前请用 SHA256SUMS 核对文件。"
