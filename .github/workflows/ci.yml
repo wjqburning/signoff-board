@@ -88,14 +88,26 @@ jobs:
           cp target/*/release/bundle/deb/*.deb "$base.deb"
           cp target/*/release/bundle/rpm/*.rpm "$base.rpm"
           cp target/*/release/bundle/appimage/*.AppImage "$base.AppImage"
+          verify_linux_package() {
+            local bin="$1/usr/bin"
+            ls -l "$bin"
+            test -x "$bin/signoff-board"
+            python scripts/smoke_mcp.py "$bin/signoff-mcp"
+          }
+
+          echo "Verifying DEB"
           dpkg-deb -x "$base.deb" "$RUNNER_TEMP/deb"
+          verify_linux_package "$RUNNER_TEMP/deb"
+
+          echo "Verifying RPM"
           mkdir "$RUNNER_TEMP/rpm"
-          rpm2cpio "$base.rpm" | (cd "$RUNNER_TEMP/rpm" && cpio -id)
-          "$base.AppImage" --appimage-extract >/dev/null
-          for root in "$RUNNER_TEMP/deb" "$RUNNER_TEMP/rpm" squashfs-root; do
-            test -x "$root/usr/bin/signoff-board"
-            python scripts/smoke_mcp.py "$root/usr/bin/signoff-mcp"
-          done
+          rpm2cpio "$base.rpm" > "$RUNNER_TEMP/payload.cpio"
+          (cd "$RUNNER_TEMP/rpm" && cpio -id < "$RUNNER_TEMP/payload.cpio")
+          verify_linux_package "$RUNNER_TEMP/rpm"
+
+          echo "Verifying AppImage"
+          "$base.AppImage" --appimage-extract 'usr/bin/*'
+          verify_linux_package squashfs-root
       - uses: actions/upload-artifact@v6
         with:
           name: installers-${{ matrix.os }}

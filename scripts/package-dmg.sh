@@ -23,7 +23,7 @@ case "$machine" in
   *) echo "Unsupported Mac architecture: $machine" >&2; exit 1 ;;
 esac
 for binary in signoff-board signoff-mcp; do
-  lipo -verify_arch "$machine" "$bundle/Contents/MacOS/$binary"
+  lipo "$bundle/Contents/MacOS/$binary" -verify_arch "$machine"
 done
 ln -s /Applications "$stage/Applications"
 
