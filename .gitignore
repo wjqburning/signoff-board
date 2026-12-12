@@ -1,3 +1,25 @@
+# Rust, Tauri and frontend build output
 /target/
 /dist/
+/gen/schemas/
+/frontend/node_modules/
+/frontend/dist/
+
+# Developer tools and system files
+/.codegraph/
+/.openidea/
 .DS_Store
+
+# Local configuration and board data
+.env
+.env.*
+!.env.example
+*.sqlite
+*.sqlite3
+*.db
+*.sqlite-*
+*.sqlite3-*
+*.db-*
+*.backups/
+*.notifications.json
+*.notifications.json.lock

@@ -1,0 +1,228 @@
+use crate::{Error, Result, Store, migrations::SCHEMA_VERSION};
+use rusqlite::{Connection, TransactionBehavior};
+use serde::Serialize;
+use std::{fs::File, io::Read, path::Path};
+
+#[derive(Debug, Serialize)]
+pub struct Counts {
+    projects: i64,
+    tasks: i64,
+    defects: i64,
+    attachments: i64,
+}
+
+// Only accept standalone SQLite snapshots. A read-only immutable attachment cannot
+// create journal files beside a user's import or follow a different database's WAL.
+fn attach(db: &Connection, path: &Path) -> Result<()> {
+    let mut uri =
+        url::Url::from_file_path(path).map_err(|_| Error::Conflict("Invalid backup path."))?;
+    uri.set_query(Some("mode=ro&immutable=1"));
+    db.pragma_update(None, "trusted_schema", false)?;
+    db.execute("ATTACH DATABASE ?1 AS incoming", [uri.as_str()])?;
+    Ok(())
+}
+
+fn validate(db: &Connection) -> Result<Counts> {
+    let version: i64 = db.query_row("PRAGMA incoming.user_version", [], |r| r.get(0))?;
+    // Check both directions, including triggers and views. Never install schema
+    // or execute migrations supplied by an import.
+    let different: bool = db.query_row(
+        "WITH live AS (SELECT type,name,sql FROM main.sqlite_schema WHERE name NOT GLOB 'sqlite_*'),
+              saved AS (SELECT type,name,sql FROM incoming.sqlite_schema WHERE name NOT GLOB 'sqlite_*')
+         SELECT EXISTS(SELECT * FROM live EXCEPT SELECT * FROM saved)
+             OR EXISTS(SELECT * FROM saved EXCEPT SELECT * FROM live)",
+        [], |r| r.get(0),
+    )?;
+    if version != SCHEMA_VERSION || different {
+        return Err(Error::Conflict(
+            "Choose a Signoff Board backup from the same database version.",
+        ));
+    }
+    let integrity: String = db.query_row("PRAGMA incoming.integrity_check", [], |r| r.get(0))?;
+    if integrity != "ok"
+        || db
+            .prepare("PRAGMA incoming.foreign_key_check")?
+            .exists([])?
+    {
+        return Err(Error::Conflict("The backup failed its integrity check."));
+    }
+    let mut tasks = db.prepare("SELECT criteria_json,source_url FROM incoming.tasks")?;
+    let mut rows = tasks.query([])?;
+    while let Some(row) = rows.next()? {
+        serde_json::from_str::<Vec<String>>(&row.get::<_, String>(0)?)?;
+        if let Some(url) = row.get::<_, Option<String>>(1)? {
+            crate::source::SourceLink::parse(&url)?;
+        }
+    }
+    let mut tags = db.prepare(
+        "SELECT json_group_array(name ORDER BY name) FROM incoming.task_tags GROUP BY task_id",
+    )?;
+    for row in tags.query_map([], |row| crate::tags::read(row, 0))? {
+        let names = row?;
+        if crate::tags::normalize(names.clone())? != names {
+            return Err(Error::Conflict("The backup failed its integrity check."));
+        }
+    }
+    let mut plans = db.prepare("SELECT plan_json FROM incoming.subtask_proposals")?;
+    for plan in plans.query_map([], |r| r.get::<_, String>(0))? {
+        crate::planning::validate_plan(serde_json::from_str(&plan?)?)?;
+    }
+    let mut templates =
+        db.prepare("SELECT name,description,criteria_json FROM incoming.task_templates")?;
+    let mut rows = templates.query([])?;
+    while let Some(row) = rows.next()? {
+        crate::TaskDraft {
+            title: row.get(0)?,
+            description: row.get(1)?,
+            criteria: serde_json::from_str(&row.get::<_, String>(2)?)?,
+        }
+        .validated(false)?;
+    }
+    let mut edits =
+        db.prepare("SELECT id, actor, created_at, changes_json FROM incoming.edit_history")?;
+    for edit in edits.query_map([], crate::history::read_edit)? {
+        edit?;
+    }
+    let mut events = db.prepare(
+        "SELECT id,kind,actor,note,data_json,created_at,verification_criteria_json,verification_brief_json
+        FROM incoming.task_events WHERE kind='agent_verification'",
+    )?;
+    for event in events.query_map([], crate::read_event)? {
+        let event = event?;
+        if event.verification.is_none() || event.verification_criteria.is_none() {
+            return Err(Error::Conflict("The backup contains invalid task data."));
+        }
+    }
+    let invalid: bool = db.query_row(
+        "SELECT EXISTS(SELECT 1 FROM incoming.tasks t
+            WHERE t.latest_verification_id IS NOT NULL AND NOT EXISTS (
+                SELECT 1 FROM incoming.task_events e WHERE e.id=t.latest_verification_id
+                AND e.task_id=t.id AND e.kind='agent_verification'))",
+        [],
+        |r| r.get(0),
+    )?;
+    if invalid {
+        return Err(Error::Conflict("The backup contains invalid task data."));
+    }
+    Ok(db.query_row(
+        "SELECT (SELECT count(*) FROM incoming.projects), (SELECT count(*) FROM incoming.tasks),
+                (SELECT count(*) FROM incoming.defects), (SELECT count(*) FROM incoming.attachments)",
+        [], |r| Ok(Counts {
+            projects: r.get(0)?, tasks: r.get(1)?, defects: r.get(2)?, attachments: r.get(3)?,
+        }),
+    )?)
+}
+
+pub(super) fn inspect_import(store: &Store, path: &Path) -> Result<Counts> {
+    // A copied live WAL database can pass integrity_check despite
+    // missing recent commits in its separate -wal file.
+    let mut header = [0; 20];
+    File::open(path)?.read_exact(&mut header).map_err(|error| {
+        if error.kind() == std::io::ErrorKind::UnexpectedEof {
+            super::INVALID
+        } else {
+            error.into()
+        }
+    })?;
+    if header[18..] != [1, 1] {
+        return Err(Error::Conflict(
+            "Import a standalone SQLite snapshot exported from Settings.",
+        ));
+    }
+    inspect(store, path)
+}
+
+pub(super) fn inspect(store: &Store, path: &Path) -> Result<Counts> {
+    let db = store.connect()?;
+    attach(&db, path)?;
+    validate(&db)
+}
+
+pub(super) fn save(store: &Store, path: &Path) -> Result<()> {
+    let filename = path
+        .to_str()
+        .ok_or(Error::Conflict("Invalid backup path."))?;
+    // SQLite reads a committed snapshot including WAL pages; a file copy would not.
+    store
+        .connect()?
+        .execute("VACUUM main INTO ?1", [filename])?;
+    inspect(store, path)?;
+    Ok(())
+}
+
+pub(super) fn revision(db: &Connection) -> Result<i64> {
+    Ok(db.query_row("PRAGMA main.data_version", [], |r| r.get(0))?)
+}
+
+pub(super) fn restore(
+    db: &mut Connection,
+    path: &Path,
+    expected: i64,
+    safety: impl FnOnce() -> Result<String>,
+) -> Result<String> {
+    attach(db, path)?;
+    validate(db)?;
+    let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+    if revision(&tx)? != expected {
+        return Err(Error::Conflict(
+            "Board data changed. Preview the backup again.",
+        ));
+    }
+    // Hold the writer reservation from the pre-restore snapshot through commit.
+    // Existing desktop and MCP connections continue using the same live file.
+    let saved = safety()?;
+    let last_revision: i64 = tx.query_row(
+        "SELECT max(coalesce((SELECT max(edit_revision) FROM tasks),0),
+                    coalesce((SELECT max(edit_revision) FROM defects),0))",
+        [],
+        |r| r.get(0),
+    )?;
+    tx.execute_batch(
+        "DELETE FROM main.task_templates;
+         DELETE FROM main.recurrences;
+         DELETE FROM main.subtask_proposals;
+         DELETE FROM main.edit_history;
+         DELETE FROM main.attachments;
+         DELETE FROM main.task_dependencies;
+         DELETE FROM main.task_parents;
+         DELETE FROM main.task_tags;
+         DELETE FROM main.defects;
+         DELETE FROM main.task_events;
+         DELETE FROM main.tasks;
+         DELETE FROM main.projects;
+         INSERT INTO main.projects SELECT * FROM incoming.projects;
+         INSERT INTO main.tasks SELECT * FROM incoming.tasks;
+         -- Pending launches belong to the original board state, not the restored one.
+         UPDATE main.tasks SET codex_launch_id = NULL
+           WHERE codex_url IS NULL AND codex_launch_id IS NOT NULL;
+         INSERT INTO main.task_templates SELECT * FROM incoming.task_templates;
+         INSERT INTO main.recurrences SELECT * FROM incoming.recurrences;
+         INSERT INTO main.subtask_proposals SELECT * FROM incoming.subtask_proposals;
+         INSERT INTO main.task_tags SELECT * FROM incoming.task_tags;
+         INSERT INTO main.task_events SELECT * FROM incoming.task_events;
+         INSERT INTO main.defects SELECT * FROM incoming.defects;
+         INSERT INTO main.task_parents SELECT * FROM incoming.task_parents;
+         INSERT INTO main.task_dependencies SELECT * FROM incoming.task_dependencies;
+         INSERT INTO main.attachments SELECT * FROM incoming.attachments;
+
+         INSERT INTO main.edit_history SELECT * FROM incoming.edit_history;
+
+         -- Do not reuse identifiers deleted on either side of the restore.
+         INSERT INTO main.sqlite_sequence(name,seq)
+           SELECT name,seq FROM incoming.sqlite_sequence WHERE name NOT IN (SELECT name FROM main.sqlite_sequence);
+         UPDATE main.sqlite_sequence AS s SET seq=max(seq,coalesce(
+           (SELECT i.seq FROM incoming.sqlite_sequence i WHERE i.name=s.name),0));"
+    )?;
+    // Reject outstanding edits from views which still contain pre-restore records.
+    for table in ["tasks", "defects"] {
+        tx.execute(
+            &format!("UPDATE main.{table} SET edit_revision=max(edit_revision,?1)+1"),
+            [last_revision],
+        )?;
+    }
+    if tx.prepare("PRAGMA main.foreign_key_check")?.exists([])? {
+        return Err(Error::Conflict("The backup failed its integrity check."));
+    }
+    tx.commit()?;
+    Ok(saved)
+}

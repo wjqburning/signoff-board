@@ -1,0 +1,352 @@
+use super::*;
+
+fn setup() -> (tempfile::TempDir, Backups) {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path().join("board #1.sqlite3")).unwrap();
+    store.create("original", "", vec!["first".into()]).unwrap();
+    (dir, Backups::new(store))
+}
+
+fn manual(service: &Backups) -> String {
+    let BackupReply::Saved { id } = service.run(BackupAction::Create).unwrap() else {
+        panic!()
+    };
+    id
+}
+
+fn preview(service: &Backups, id: &str) -> String {
+    let BackupReply::Preview { token, .. } = service
+        .run(BackupAction::Preview { id: id.to_owned() })
+        .unwrap()
+    else {
+        panic!()
+    };
+    token
+}
+
+#[test]
+fn automatic_retention_is_shared_and_only_removes_older_automatic_copies() {
+    let (_dir, service) = setup();
+    let peer = Backups::new(service.store.clone());
+    let id = manual(&service);
+    let start = 1_800_000_000_000;
+    service.tick(start).unwrap();
+    peer.tick(start + DAY_MS - 1).unwrap();
+    assert_eq!(service.items().unwrap().len(), 2);
+    service
+        .run(BackupAction::Automatic { enabled: false })
+        .unwrap();
+    peer.tick(start + DAY_MS).unwrap();
+    assert_eq!(service.items().unwrap().len(), 2);
+    peer.run(BackupAction::Automatic { enabled: true }).unwrap();
+    for day in 1..=8 {
+        service.tick(start + day * DAY_MS).unwrap();
+    }
+    let items = service.items().unwrap();
+    assert_eq!(items.len(), KEEP + 1);
+    assert!(service.checked(&id).is_ok());
+    assert_eq!(
+        items
+            .iter()
+            .filter(|item| item.kind == "auto")
+            .map(|item| item.timestamp)
+            .min(),
+        Some(start + 2 * DAY_MS)
+    );
+}
+
+#[test]
+fn import_is_staged_and_restore_preserves_evidence_and_saves_a_reversible_copy() {
+    let (dir, service) = setup();
+    let db = service.store.connect().unwrap();
+    db.execute_batch(
+        "INSERT INTO task_templates(name,description,criteria_json) VALUES('Smoke','test','[]');
+         INSERT INTO recurrences VALUES(1,'monthly','2099-01-31',31);
+         INSERT INTO task_tags(task_id,name) VALUES(1,'review');
+         INSERT INTO defects(title,description,task_id,created_at) VALUES('test','',1,'');
+        INSERT INTO attachments(defect_id,name,content) VALUES(1,'proof.log',X'CAFE');",
+    )
+    .unwrap();
+    let export = service
+        .save_in(dir.path(), "Signoff-Board", now().unwrap())
+        .unwrap();
+    let path = dir.path().join(export);
+    let bytes = fs::read(&path).unwrap();
+    db.execute_batch(
+        "DELETE FROM task_templates; DELETE FROM recurrences; DELETE FROM attachments; DELETE FROM task_tags; UPDATE tasks SET title='newer';",
+    )
+    .unwrap();
+    let newer = service
+        .store
+        .create("second", "", vec!["second".into()])
+        .unwrap();
+    let BackupReply::Chunk { token } = service
+        .run(BackupAction::Import {
+            token: None,
+            offset: 0,
+            data: STANDARD.encode(&bytes[..200]),
+            last: false,
+            checksum: None,
+        })
+        .unwrap()
+    else {
+        panic!()
+    };
+    let BackupReply::Saved { id } = service
+        .run(BackupAction::Import {
+            token: Some(token),
+            offset: 200,
+            data: STANDARD.encode(&bytes[200..]),
+            last: true,
+            checksum: Some(checksum(&path).unwrap()),
+        })
+        .unwrap()
+    else {
+        panic!()
+    };
+    assert_eq!(service.store.detail(1, None).unwrap().task.title, "newer");
+    let token = preview(&service, &id);
+    let BackupReply::Restored { safety } = service
+        .run(BackupAction::Restore {
+            token: token.clone(),
+        })
+        .unwrap()
+    else {
+        panic!()
+    };
+    assert!(service.run(BackupAction::Restore { token }).is_err());
+    let detail = service.store.detail(1, None).unwrap();
+    assert_eq!(detail.task.title, "original");
+    assert_eq!(detail.task.tags, ["review"]);
+    assert_eq!(detail.recurrence.unwrap().next_on, "2099-01-31");
+    assert_eq!(
+        service
+            .store
+            .templates(crate::TemplateAction::List)
+            .unwrap()
+            .items[0]
+            .draft
+            .title,
+        "Smoke"
+    );
+    assert!(detail.task.edit_revision > 0);
+    assert_eq!(detail.attachments[0].defect_id, Some(1));
+    assert_eq!(
+        service.store.read_attachment(1, 2).unwrap().data,
+        STANDARD.encode([0xca, 0xfe])
+    );
+    assert!(matches!(
+        service.store.detail(newer.id, None),
+        Err(Error::NotFound(_))
+    ));
+    assert!(
+        service
+            .store
+            .create("third", "", vec!["third".into()])
+            .unwrap()
+            .id
+            > newer.id
+    );
+    let token = preview(&service, &safety);
+    service.run(BackupAction::Restore { token }).unwrap();
+    assert_eq!(service.store.detail(1, None).unwrap().task.title, "newer");
+    assert_eq!(
+        service.store.detail(newer.id, None).unwrap().task.title,
+        "second"
+    );
+}
+
+#[test]
+fn reject_stale_previews_damaged_snapshots_and_untrusted_paths() {
+    let (_dir, service) = setup();
+    let id = manual(&service);
+    let token = preview(&service, &id);
+    service
+        .store
+        .create("late", "", vec!["later".into()])
+        .unwrap();
+    assert!(matches!(
+        service.run(BackupAction::Restore { token }),
+        Err(Error::Conflict(
+            "Board data changed. Preview the backup again."
+        ))
+    ));
+    let token = preview(&service, &id);
+    fs::write(service.dir.join(&id), b"corrupt").unwrap();
+    assert!(service.run(BackupAction::Restore { token }).is_err());
+    assert!(
+        service
+            .run(BackupAction::Preview {
+                id: format!("../{id}")
+            })
+            .is_err()
+    );
+    assert!(
+        service
+            .run(BackupAction::Import {
+                token: None,
+                offset: 0,
+                data: STANDARD.encode(b"corrupt"),
+                last: true,
+                checksum: None
+            })
+            .is_err()
+    );
+    assert_eq!(service.items().unwrap().len(), 1);
+    assert_eq!(service.store.detail(2, None).unwrap().task.title, "late");
+}
+
+#[test]
+fn reject_wrong_schema_and_abort_when_safety_copy_fails() {
+    let (dir, service) = setup();
+    let id = manual(&service);
+    let file = service.checked(&id).unwrap();
+    let other = dir.path().join("other.db");
+    fs::copy(&file, &other).unwrap();
+    rusqlite::Connection::open(&other)
+        .unwrap()
+        .execute_batch("DROP TABLE attachments")
+        .unwrap();
+    assert!(snapshot::inspect(&service.store, &other).is_err());
+    let mut db = service.store.connect().unwrap();
+    db.execute("UPDATE tasks SET title='keep me'", []).unwrap();
+    let revision = snapshot::revision(&db).unwrap();
+    let result = snapshot::restore(&mut db, &file, revision, || {
+        Err(Error::Conflict("no space"))
+    });
+    assert!(matches!(result, Err(Error::Conflict("no space"))));
+    assert_eq!(service.store.detail(1, None).unwrap().task.title, "keep me");
+}
+
+#[test]
+fn interrupted_restore_rolls_back_all_live_changes() {
+    let (_dir, service) = setup();
+    let id = manual(&service);
+    let mut db = service.store.connect().unwrap();
+    db.execute_batch(
+        "UPDATE tasks SET title='keep me';
+         CREATE TEMP TRIGGER reject_restore BEFORE INSERT ON main.task_events
+         BEGIN SELECT raise(ABORT, 'interrupted'); END;",
+    )
+    .unwrap();
+    let revision = snapshot::revision(&db).unwrap();
+    let result = snapshot::restore(&mut db, &service.checked(&id).unwrap(), revision, || {
+        service.create("safety", now()?)
+    });
+    assert!(matches!(result, Err(Error::Database(_))));
+    assert!(
+        service
+            .items()
+            .unwrap()
+            .iter()
+            .any(|item| item.kind == "safety")
+    );
+    let detail = service.store.detail(1, None).unwrap();
+    assert_eq!(detail.task.title, "keep me");
+    assert_eq!(detail.events.items.len(), 1);
+}
+
+#[test]
+fn imports_reject_live_wal_files_and_checksum_mismatches() {
+    let (_dir, service) = setup();
+    assert!(snapshot::inspect_import(&service.store, &service.store.path).is_err());
+    let id = manual(&service);
+    let bytes = fs::read(service.checked(&id).unwrap()).unwrap();
+    assert!(
+        service
+            .run(BackupAction::Import {
+                token: None,
+                offset: 0,
+                data: STANDARD.encode(bytes),
+                last: true,
+                checksum: Some("0".repeat(64)),
+            })
+            .is_err()
+    );
+    assert_eq!(service.items().unwrap().len(), 1);
+}
+
+#[test]
+fn restore_retains_edits_and_does_not_regenerate_verification_snapshots() {
+    let (_dir, service) = setup();
+    let store = &service.store;
+    let claim = uuid::Uuid::new_v4().to_string();
+    store.claim(1, "Agent", &claim).unwrap();
+    store
+        .verify(
+            1,
+            &claim,
+            &uuid::Uuid::new_v4().to_string(),
+            crate::Verification {
+                files: vec![],
+                commits: vec![],
+                tests: vec![],
+                summary: "Passed".into(),
+                checks: vec![crate::CriterionResult {
+                    criterion: 1,
+                    passed: true,
+                    evidence: "Checked".into(),
+                }],
+                references: vec![],
+            },
+        )
+        .unwrap();
+    let revision = store.detail(1, None).unwrap().task.edit_revision;
+    let updated = store
+        .edit_task(
+            1,
+            revision,
+            Some(crate::TaskDraft {
+                title: "Edited".into(),
+                description: "Updated".into(),
+                criteria: vec!["new".into()],
+            }),
+            None,
+            crate::TaskContext::default(),
+            Default::default(),
+        )
+        .unwrap();
+    let id = manual(&service);
+    store
+        .set_today_plan(1, updated.edit_revision, "2026-12-12", true)
+        .unwrap();
+    let token = preview(&service, &id);
+    service.run(BackupAction::Restore { token }).unwrap();
+    let event = store.detail(1, None).unwrap().latest_verification.unwrap();
+    assert_eq!(event.verification_brief.unwrap().title, "original");
+    assert_eq!(event.verification_criteria.unwrap(), ["first"]);
+    let edits = store
+        .edit_history(crate::EditTarget::Task(1), None)
+        .unwrap();
+    assert_eq!(edits.items.len(), 1);
+    assert_eq!(edits.items[0].changes[0].after, "Edited");
+}
+
+#[cfg(feature = "mcp")]
+#[test]
+fn restore_expires_pending_codex_drafts_but_keeps_linked_sessions() {
+    let (_dir, service) = setup();
+    let store = &service.store;
+    let prepare = |id| {
+        let revision = store.detail(id, None).unwrap().task.edit_revision;
+        store.prepare_codex_launch(id, revision).unwrap().launch_id
+    };
+    let pending = prepare(1);
+    let other = store.create("Linked", "", vec!["Check".into()]).unwrap();
+    let linked = prepare(other.id);
+    let thread = uuid::Uuid::new_v4().to_string();
+    let session = store
+        .link_codex_session(other.id, &linked, &thread)
+        .unwrap();
+    let token = preview(&service, &manual(&service));
+    service.run(BackupAction::Restore { token }).unwrap();
+    assert!(matches!(
+        store.link_codex_session(1, &pending, &uuid::Uuid::new_v4().to_string()),
+        Err(crate::Error::Conflict(_))
+    ));
+    assert_ne!(pending, prepare(1));
+    let retry = store
+        .link_codex_session(other.id, &linked, &thread)
+        .unwrap();
+    assert_eq!(retry.context.codex_url, session.context.codex_url);
+}

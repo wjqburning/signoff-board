@@ -1,0 +1,268 @@
+<!doctype html>
+<html lang="en">
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Signoff Board</title>
+<style id="shell-style">
+:root { color-scheme: light dark; }
+:root:not([data-theme])[data-host-theme="light"] { color-scheme: light; }
+:root:not([data-theme])[data-host-theme="dark"] { color-scheme: dark; }
+body {
+  margin: 0;
+  font: 14px/1.5 -apple-system, BlinkMacSystemFont, "SF Pro Text", "PingFang SC", "Segoe UI", system-ui, sans-serif;
+  background-color: Canvas;
+  color: CanvasText;
+}
+[hidden] { display: none !important; }
+#load-error { margin: 16px 20px 0; color: var(--danger, #b92b27); font-size: 13px; }
+#loading { margin: 0; padding: 36px 20px; text-align: center; opacity: 0.65; font-size: 13px; }
+#retry {
+  display: block; margin: 12px auto 0; padding: 6px 14px; border-radius: 8px;
+  border: 1px solid rgba(128, 128, 128, 0.45);
+  background: transparent; color: inherit; font: inherit; cursor: pointer;
+}
+</style>
+<p id="load-error" role="alert" hidden></p>
+<div id="board-root">
+  <p id="loading">Loading Signoff Board…</p>
+  <button id="retry" type="button" hidden>Retry</button>
+</div>
+<script id="signoff-boot" type="module" nonce="__TAURI_SCRIPT_NONCE__">
+const app = document.getElementById("board-root");
+const errorMessage = document.getElementById("load-error");
+const scriptNonce = document.getElementById("signoff-boot").nonce;
+const styleNonce = document.getElementById("shell-style").nonce;
+const invoke = globalThis.__TAURI__?.core?.invoke;
+if (invoke) document.documentElement.dataset.host = "desktop";
+let savedLanguage;
+try { savedLanguage = localStorage.getItem("signoff-board.language"); } catch {}
+document.documentElement.lang = savedLanguage === "zh-CN" || savedLanguage === "en"
+  ? savedLanguage : /^zh(?:-|$)/i.test(navigator.language) ? "zh-CN" : "en";
+const shellText = (en, zh) => document.documentElement.lang === "zh-CN" ? zh : en;
+document.title = shellText("Signoff Board", "验收看板");
+document.getElementById("loading").textContent = shellText("Loading Signoff Board…", "正在加载验收看板…");
+document.getElementById("retry").textContent = shellText("Retry", "重试");
+let hostOrigin = null;
+let requestId = 0;
+let current = null;
+let updating = false;
+let pollTimer;
+let stopped = false;
+const pending = new Map();
+const hostColors = [
+  "background-primary", "background-secondary", "background-tertiary", "background-inverse",
+  "text-primary", "text-secondary", "text-info", "text-inverse", "border-primary", "ring-primary",
+];
+
+function applyHostAppearance(context) {
+  if (!context) return;
+  const root = document.documentElement;
+  const { theme, styles } = context;
+  const themeChanged = (theme === "dark" || theme === "light") && theme !== root.dataset.hostTheme;
+  if (themeChanged) root.dataset.hostTheme = theme;
+  if (!styles && !themeChanged) return;
+
+  for (const color of hostColors) {
+    const name = `--color-${color}`;
+    const value = styles?.variables?.[name];
+    if (typeof value === "string" && CSS.supports("color", value)) root.style.setProperty(name, value);
+    else root.style.removeProperty(name);
+  }
+}
+
+function post(message) {
+  window.parent.postMessage({jsonrpc: "2.0", ...message}, hostOrigin ?? "*");
+}
+
+function request(method, params) {
+  const id = ++requestId;
+  return new Promise((resolve, reject) => {
+    const timeout = setTimeout(() => {
+      pending.delete(id);
+      reject(new Error(shellText("The MCP App host did not respond.", "MCP App 宿主未响应。")));
+    }, params?.name === "ui_backup" ? 120000 : 10000);
+    pending.set(id, {resolve, reject, timeout});
+    post({id, method, params});
+  });
+}
+
+window.addEventListener("message", event => {
+  const response = event.data;
+  if (event.source !== window.parent || (hostOrigin !== null && event.origin !== hostOrigin)
+      || response?.jsonrpc !== "2.0") return;
+  if (response.method === "ui/notifications/host-context-changed" && !("id" in response)) {
+    if (!invoke && !stopped) applyHostAppearance(response.params);
+    return;
+  }
+  if (response.method === "ping" && "id" in response) {
+    post({id: response.id, result: {}});
+    return;
+  }
+  if (response.method === "ui/resource-teardown" && "id" in response) {
+    stopped = true;
+    clearInterval(pollTimer);
+    document.removeEventListener("visibilitychange", poll);
+    post({id: response.id, result: {}});
+    return;
+  }
+  const call = pending.get(response.id);
+  if (!call || (!("result" in response) && !("error" in response))) return;
+  if (hostOrigin === null && event.origin !== "null") hostOrigin = event.origin;
+  pending.delete(response.id);
+  clearTimeout(call.timeout);
+  if (response.error) call.reject(new Error(response.error.message));
+  else call.resolve(response.result);
+});
+
+async function connect() {
+  const {hostContext} = await request("ui/initialize", {
+    appInfo: {name: "Signoff Board", version: "0.1.0"},
+    appCapabilities: {},
+    protocolVersion: "2026-01-26",
+  });
+  applyHostAppearance(hostContext);
+  post({method: "ui/notifications/initialized"});
+  let previousHeight = 0;
+  new ResizeObserver(() => {
+    const height = Math.ceil(document.body.getBoundingClientRect().height);
+    if (height !== previousHeight) {
+      previousHeight = height;
+      post({method: "ui/notifications/size-changed", params: {height}});
+    }
+  }).observe(document.body);
+}
+
+async function tool(name, args) {
+  if (invoke) {
+    try {
+      return await invoke(name, args);
+    } catch (error) {
+      throw new Error(String(error));
+    }
+  }
+  const result = await request("tools/call", {name, arguments: args});
+  if (result.isError) throw new Error(result.content?.find(item => item.type === "text")?.text ??
+    shellText("Tool failed.", "工具调用失败。"));
+  return result.structuredContent;
+}
+
+async function openLink(url) {
+  if (invoke) {
+    await tool("open_link", {url});
+    return;
+  }
+  if (url.startsWith("codex:")) {
+    await tool("ui_open_codex_chat", {url});
+    return;
+  }
+  const result = await request("ui/open-link", {url});
+  if (result?.isError) throw new Error(shellText("The host could not open this link.", "宿主无法打开这个链接。"));
+}
+
+function loadView(source) {
+  const parsed = new DOMParser().parseFromString(source, "text/html");
+  const styles = parsed.querySelectorAll("style");
+  const scripts = parsed.querySelectorAll("script");
+  if (styles.length !== 1 || scripts.length !== 1 || scripts[0].hasAttribute("src")) {
+    throw new Error(shellText("Board UI requires one inline stylesheet and one inline script.", "看板界面需要一份内联样式和一份内联脚本。"));
+  }
+
+  const style = document.createElement("style");
+  style.nonce = styleNonce;
+  style.textContent = styles[0].textContent;
+  styles[0].remove();
+
+  // The service only supplies the bundled asset or the explicitly configured local
+  // UI source. Run that code using the current host's CSP nonce.
+  const script = document.createElement("script");
+  script.nonce = scriptNonce;
+  script.textContent = scripts[0].textContent;
+  scripts[0].remove();
+
+  let mount;
+  globalThis.registerSignoffBoard = factory => { mount = factory; };
+  try {
+    document.head.append(script);
+  } finally {
+    delete globalThis.registerSignoffBoard;
+    script.remove();
+  }
+  if (typeof mount !== "function") {
+    throw new Error(shellText("Board UI could not start. Check the UI script and try again.", "看板界面无法启动。请检查界面脚本后重试。"));
+  }
+
+  const root = document.createElement("div");
+  root.append(...parsed.body.childNodes);
+  const view = mount({
+    root,
+    tool,
+    openLink,
+    reload: refresh,
+    notifications: invoke ? (enabled, locale) => invoke("ui_notifications", {enabled, locale}) : undefined,
+    setWindowTheme: invoke ? (theme) => invoke("ui_set_window_theme", {theme}) : undefined,
+    selectedTask: current?.view.selectedTask() ?? null,
+    previousFilters: current?.view.filters(),
+    previousView: current?.view.viewState(),
+    styleNonce,
+  });
+  return {source, root, style, view};
+}
+
+async function refresh() {
+  if (updating || stopped) return;
+  updating = true;
+  errorMessage.hidden = true;
+  const button = app.querySelector("#refresh, #retry");
+  let candidate;
+  if (button) button.disabled = true;
+  try {
+    const {html} = await tool("ui_board_source", {});
+    if (html !== current?.source) {
+      const {scrollX, scrollY} = window;
+      app.inert = true;
+      candidate = loadView(html);
+      await candidate.view.refresh();
+      current?.view.dispose?.();
+      current?.style.remove();
+      document.head.append(candidate.style);
+      app.replaceChildren(candidate.root);
+      current = candidate;
+      candidate = null;
+      window.scrollTo(scrollX, scrollY);
+    } else {
+      await current.view.refresh();
+    }
+  } catch (error) {
+    candidate?.view.dispose?.();
+    errorMessage.textContent = error.message;
+    errorMessage.hidden = false;
+    if (!current) {
+      document.getElementById("loading").hidden = true;
+      document.getElementById("retry").hidden = false;
+    }
+  } finally {
+    app.inert = false;
+    if (button) button.disabled = false;
+    updating = false;
+  }
+}
+
+function poll() {
+  if (!stopped && !updating && !document.hidden) current?.view.poll();
+}
+
+try {
+  if (!invoke) await connect();
+  document.getElementById("retry").addEventListener("click", refresh);
+  await refresh();
+  if (!stopped) {
+    pollTimer = setInterval(poll, 4000);
+    document.addEventListener("visibilitychange", poll);
+  }
+} catch (error) {
+  document.getElementById("loading").hidden = true;
+  errorMessage.textContent = error.message;
+  errorMessage.hidden = false;
+}
+</script>
+</html>

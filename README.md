@@ -1,58 +1,119 @@
-# Signoff Board
+<img src="assets/icon.png" alt="" width="64" align="right">
 
-A native macOS task board with MCP, agent verification, and human sign-off.
+# Signoff Board · 验收看板
 
-Create a card with acceptance criteria. Codex claims it, records progress, and checks each criterion. Passing all checks sends the card to **Human Review**. You can approve it or return it with feedback for another run. Both boards show the same task history and evidence.
+A local task manager for developers who work on their own and with coding agents.
+Plan work, triage defects and review evidence from the desktop or the Codex sidebar.
+Both views share one SQLite database on your machine.
 
-## Run on macOS
+[Quick start](#quick-start) · [Connect Codex](#connect-codex) · [User guide](docs/guide.md) · [Backups and upgrades](docs/data.md) · [中文功能清单](TODO.md)
 
-Install a current stable Rust toolchain and Apple's Command Line Tools. On macOS, GPUI uses Metal and builds with runtime shaders enabled.
+| What you want to do | Where to start |
+| --- | --- |
+| Work on a task yourself | Create a **Planning** card, choose **Start myself**, then **Mark complete**. |
+| Delegate to an agent | Add acceptance criteria, choose **Mark ready**, then review the evidence for each criterion. |
+| Track a bug | Confirm the report, convert it to a task and verify the fix before closing the defect. |
+| Plan your week | Set a planned date for the work and a separate due date for the deadline. |
+
+## Quick start
+
+> **Upgrading an existing board?** [Back up your data](docs/data.md#upgrade-an-existing-board)
+> before starting a newer desktop app or MCP server. Either process can upgrade the database.
+
+Install stable Rust, Node.js 24, npm 11.19.0 and the [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/).
+On Linux, also install the OpenSSL development headers for GitHub previews.
+Run these commands from the repository root.
 
 ```sh
+npm --prefix frontend ci
+npm --prefix frontend run build
 cargo run --locked --bin signoff-board
 ```
 
-To build a local, ad-hoc signed app bundle, run:
+The first launch opens **Dashboard**. Choose **New task** and enter a title.
+You can start using the desktop app without configuring Codex.
+
+## Package the desktop app
+
+After `npm --prefix frontend ci`, run `npm --prefix frontend run bundle` on
+the target platform. This builds the UI, desktop app and `signoff-mcp` helper.
+For a debug build, use `npm --prefix frontend run bundle -- --debug`.
+
+On macOS the script signs the app locally by default. Run this command to open it.
 
 ```sh
-./scripts/bundle-macos.sh
 open "dist/Signoff Board.app"
 ```
 
-Use `./scripts/bundle-macos.sh --debug` for a faster development bundle.
+The packaging script also targets NSIS on Windows and Debian packages on Linux.
+Bundles use the host architecture and appear under `target/<rust-target>/release/bundle/`.
+CI builds the macOS app. Local testing has focused on Apple Silicon.
 
 ## Connect Codex
 
-From the repo root, build and register the local stdio server:
+Register **one** MCP server. If you packaged the macOS app, use its bundled helper.
+
+```sh
+codex mcp add signoff-board -- "$PWD/dist/Signoff Board.app/Contents/MacOS/signoff-mcp"
+```
+
+For development, build the shared UI as in [Quick start](#quick-start), then
+build and register the standalone helper. On Windows, supply the absolute path
+to `target/debug/signoff-mcp.exe`.
 
 ```sh
 cargo build --locked --no-default-features --features mcp --bin signoff-mcp
 codex mcp add signoff-board -- "$PWD/target/debug/signoff-mcp"
 ```
 
-If you use the bundle, you can register its helper instead:
+Restart Codex and ask it to open Signoff Board, or select **验收看板** in the sidebar.
+The desktop window can be closed while the MCP server is running.
+
+## Documentation
+
+- [Using the board](docs/guide.md) covers daily planning, projects, tasks, defects and attachments.
+- [Agent workflow](docs/guide.md#agent-workflow) explains claims, progress, verification and human review.
+- [Local data](docs/data.md) lists database paths, backup and restore steps, local drafts and migrations.
+- [功能清单与验收记录](TODO.md) tracks completed features and remaining manual checks.
+
+## Development
+
+The desktop and Codex sidebar share a React and TypeScript UI in `frontend/src/`.
+Vite builds `frontend/dist/board.html` before Rust embeds it. Both hosts load it
+through `assets/board-shell.html`. The Rust library in `src/` implements the
+workflow and database operations. The desktop and MCP entry points live in `src/bin/`.
+
+### Refresh the shared board during development
+
+Start `npm --prefix frontend run watch` in a terminal to rebuild the frontend
+when files under `frontend/src/` change. Register the helper with the absolute
+path to the generated HTML. This example uses the local macOS app bundle:
 
 ```sh
-codex mcp add signoff-board -- "$PWD/dist/Signoff Board.app/Contents/MacOS/signoff-mcp"
+codex mcp add signoff-board \
+  --env "SIGNOFF_BOARD_UI_SOURCE=$PWD/frontend/dist/board.html" \
+  -- "$PWD/dist/Signoff Board.app/Contents/MacOS/signoff-mcp"
 ```
 
-Restart or reopen your local Codex chat so it loads the tools. Ask Codex to open Signoff Board or use the **Signoff Board** entry in a desktop client that supports MCP App sidebar entrypoints. The native window can be closed while the MCP server is running.
+Restart Codex once to load the helper and its configuration. For the desktop app,
+set the same source path when launching it from the repo root:
 
-Both views read the local SQLite file at `~/Library/Application Support/Signoff Board/board.sqlite3`. Set `SIGNOFF_BOARD_DB` to the same absolute path for both processes to use a separate data file.
+```sh
+SIGNOFF_BOARD_UI_SOURCE="$PWD/frontend/dist/board.html" cargo run --locked --bin signoff-board
+```
 
-### Agent workflow
-
-1. List the **Ready** lane and use `get_task` to read the task and any return feedback.
-2. Generate a UUID v4 and call `claim_task`. Keep the UUID as your claim ID. One Agent wins a concurrent claim.
-3. Use `update_progress` with a new request UUID for each update. Reuse that UUID only to retry the same write.
-4. Use `record_verification` to write a pass or fail with evidence for every numbered acceptance criterion. Add relevant test, branch, commit, or artifact references. Failed checks keep the task in progress. All checks passing sends it to **Human Review**.
-5. A human approves or returns the specific verification shown on the board. Returning reopens the task for a new claim and retains the feedback and prior evidence.
-
-The desktop uses GPUI. The Codex MCP App uses a self-contained HTML interface and the host's MCP Apps bridge. Its create and review tools are marked UI-only in the MCP tool catalog. This is a workflow control in supporting hosts. Treat clients and local processes with direct access to the service or database as trusted.
+Once the watcher rebuilds, click **Refresh** in either view. Both views use the
+bundled interface by default. Changes to Rust or `assets/board-shell.html`
+require a rebuild and a new desktop process or MCP session.
 
 ## Validate
 
+Run the following from the repository root with Python 3 available.
+The MCP smoke test starts its own server using a temporary database.
+
 ```sh
+npm --prefix frontend ci
+npm --prefix frontend run build
 cargo fmt --all -- --check
 cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked

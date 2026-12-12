@@ -9,19 +9,38 @@ permissions:
   contents: read
 
 jobs:
-  test:
+  macos:
     runs-on: macos-15
+    env:
+      RUSTUP_TOOLCHAIN: stable
     steps:
       - uses: actions/checkout@v5
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24.21.0
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
       - name: Install Rust
         run: rustup toolchain install stable --profile minimal --component rustfmt,clippy
+      - name: Build the shared UI and macOS app
+        run: |
+          npm --prefix frontend ci
+          npm --prefix frontend run bundle
       - name: Check formatting and lint
         run: |
-          cargo +stable fmt --all -- --check
-          cargo +stable clippy --locked --all-targets -- -D warnings
+          cargo fmt --all -- --check
+          cargo clippy --locked --all-targets -- -D warnings
       - name: Test workflow
-        run: cargo +stable test --locked
+        run: cargo test --locked
       - name: Test MCP over stdio
         run: |
-          cargo +stable build --locked --bin signoff-mcp
+          cargo build --locked --bin signoff-mcp
           python3 scripts/smoke_mcp.py target/debug/signoff-mcp
+      - name: Zip the verified macOS app
+        run: |
+          ditto -c -k --keepParent 'dist/Signoff Board.app' dist/Signoff-Board-macos.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Signoff-Board-macos
+          path: dist/Signoff-Board-macos.zip
+          if-no-files-found: error
