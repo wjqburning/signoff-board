@@ -100,13 +100,14 @@ jobs:
           verify_linux_package "$RUNNER_TEMP/deb"
 
           echo "Verifying RPM"
+          rpm --checksig "$base.rpm"
+          rpm -qp --queryformat '%{NAME} %{VERSION} %{ARCH}\n' "$base.rpm"
           mkdir "$RUNNER_TEMP/rpm"
-          rpm2cpio "$base.rpm" > "$RUNNER_TEMP/payload.cpio"
-          (cd "$RUNNER_TEMP/rpm" && cpio -id < "$RUNNER_TEMP/payload.cpio")
+          bsdtar -xf "$base.rpm" -C "$RUNNER_TEMP/rpm"
           verify_linux_package "$RUNNER_TEMP/rpm"
 
           echo "Verifying AppImage"
-          "$base.AppImage" --appimage-extract 'usr/bin/*'
+          "$base.AppImage" --appimage-extract >/dev/null
           verify_linux_package squashfs-root
       - uses: actions/upload-artifact@v6
         with:
