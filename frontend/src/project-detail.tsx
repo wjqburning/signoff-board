@@ -61,7 +61,7 @@ export function ProjectDetailsPage({ overview, apply, controls, data, view, load
   useLayoutEffect(() => { heading.current?.focus({ preventScroll: true }); }, [project.id]);
 
   return <AppPage id="project-detail-page" title={project.name} titleRef={heading}
-    back={{ label: t(view.listOrigin === "search" ? "Back to search" : view.listOrigin === "dashboard" ? "Back to dashboard" : "Back to projects"), onClick: onBack }}>
+    back={{ label: t(view.listOrigin === "card" ? "Back to card" : view.listOrigin === "search" ? "Back to search" : view.listOrigin === "dashboard" ? "Back to dashboard" : "Back to projects"), onClick: onBack }}>
     <LinkArea openLink={openLink} report={report}>
       <div className="project-info"><ProjectInfo project={project} />
         {overview && <ProjectTools project={overview} apply={apply} pending={controls.pending} />}</div>

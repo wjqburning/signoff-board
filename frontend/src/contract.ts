@@ -58,7 +58,7 @@ export interface ProjectDraft {
 export interface TaskContext {
   branch: string | null;
   pr_url: string | null;
-  codex_url: string | null;
+  session_url: string | null;
 }
 
 interface TaskSource {
@@ -81,7 +81,7 @@ interface SourcePreview {
 export const contextFields = [
   ["branch", "Branch"],
   ["pr_url", "Pull request URL"],
-  ["codex_url", "Codex chat URL"],
+  ["session_url", "Agent session URL"],
 ] as const satisfies ReadonlyArray<readonly [keyof TaskContext, string]>;
 
 export interface Draft {
@@ -138,7 +138,7 @@ export interface TaskRelations {
 }
 
 export interface TaskSummary extends TaskReference {
-  codex_linked: boolean;
+  session_linked: boolean;
   has_proposal: boolean;
   tags: string[];
   edit_revision: number;
@@ -248,7 +248,7 @@ export interface ProjectView {
   filters: ProjectFilters;
   id: number;
   listPosition: ScrollPosition;
-  listOrigin?: "dashboard" | "search";
+  listOrigin?: "dashboard" | "search" | "card";
   tasks: number[];
   defects: number[];
 }
@@ -360,7 +360,7 @@ export interface Edit {
   created_at: string;
   changes: Array<{
     field: "status" | "tags" | "title" | "description" | "criteria" | "priority" | "due_date" | "planned_date" |
-      "project" | "branch" | "pr_url" | "codex_url" | "severity" | "attachments";
+      "project" | "branch" | "pr_url" | "session_url" | "severity" | "attachments";
     before: string;
     after: string;
   }>;
@@ -369,7 +369,7 @@ export interface Edit {
 export interface Recurrence { cadence: "daily" | "weekly" | "monthly"; next_on: string }
 export type ProjectAction =
   | { kind: "favorite" | "archive_project"; project_id: number; value: boolean }
-  | { kind: "open_repository"; project_id: number; app: "finder" | "terminal" | "editor" | "codex" };
+  | { kind: "open_repository"; project_id: number; app: "finder" | "terminal" | "editor" | "codex" | "cursor" | "antigravity" };
 export type PlanningAction = ProjectAction | ({
   task_id: number; expected_revision: number;
 } & (
@@ -436,7 +436,7 @@ export interface ProjectReturn extends ScrollPosition {
   focusId?: string;
 }
 
-export type DefectOrigin = ProjectReturn | (ScrollPosition & { page: "dashboard" | "search"; focusId: string });
+export type DefectOrigin = ProjectReturn | (ScrollPosition & { page: "dashboard" | "search" | "card"; focusId: string });
 
 export type TaskReturn = ProjectReturn | (ScrollPosition & { page: "defects" | "search" | null; focusId?: string });
 
@@ -489,7 +489,19 @@ export type BackupReply =
   | { kind: "preview"; token: string; counts: { projects: number; tasks: number; defects: number; attachments: number } }
   | { kind: "restored"; safety: string };
 
+export type AgentClient = "codex" | "claude_code" | "cursor" | "gemini_cli" | "antigravity" | "other";
+export type LaunchMode = "open" | "copy";
+export type Handoff = { kind: "draft" } | { kind: "prompt"; prompt: string };
+export type CardTarget =
+  | { kind: "task" | "defect" | "project"; id: number }
+  | { kind: "review"; id: number; verificationId: number }
+  | { kind: "plan"; date: string }
+  | { kind: "ready" };
+
 export interface Commands {
+  ui_editor_options: [Record<string, never>, Pick<BoardMetadata, "projects" | "tags">];
+  ui_project_overview: [{ project_id: number }, ProjectOverview];
+  ui_agent_setup: [{ client: AgentClient; install: boolean }, { config: string; target: string | null }];
   ui_backup: [{ action: BackupAction }, BackupReply];
   ui_read_attachment: [{ attachment_id: number; limit: number }, { data: string }];
   ui_export_attachment: [{ attachment_id: number }, { name: string }];
@@ -507,13 +519,13 @@ export interface Commands {
   ui_today_snapshot: [{ date: string; filters: Filters["filters"]; pages: PageDepths<DuePeriod> }, TodaySnapshot];
   ui_week_snapshot: [{ date: string; filters: Filters["filters"]; pages: PageDepths<string> }, WeekSnapshot];
   ui_calendar_snapshot: [{ date: string; filters: Filters["filters"]; pages: number }, CalendarSnapshot];
-  ui_list_due_tasks: [{ date: string; period: DuePeriod; before_id: number; filters: Filters["filters"] }, Page<TaskSummary>];
-  list_tasks: [{ status: Status; before_id: number; filters: Filters["filters"]; include_blocked: boolean }, Page<TaskSummary>];
+  ui_list_due_tasks: [{ date: string; period: DuePeriod; before_id?: number; filters: Filters["filters"] }, Page<TaskSummary>];
+  list_tasks: [{ status: Status; before_id?: number; filters: Filters["filters"]; include_blocked: boolean }, Page<TaskSummary>];
   ui_list_archived: [{ before_id: number; filters: Filters["filters"] }, Page<TaskSummary>];
   ui_archive_task: [{ task_id: number }, Task];
   ui_unarchive_task: [{ task_id: number; expected_revision: number }, Task];
   ui_delete_archived_task: [{ task_id: number; expected_revision: number }, { deleted: true }];
-  ui_start_codex_task: [{ task_id: number; expected_revision: number; locale: "en" | "zh-CN" }, { opened: true }];
+  ui_start_agent_task: [{ task_id: number; expected_revision: number; locale: "en" | "zh-CN"; mode: { open: AgentClient } | { copy: AgentClient } }, Handoff];
   ui_open_codex_draft: [{ url: string; prompt: string }, { opened: true }];
   ui_get_task: [{ task_id: number; before_event_id?: number; activity_pages?: number; verification_pages?: number }, TaskDetail];
   ui_edit_history: [{ target: EditTarget; before_id?: number }, Page<Edit>];
@@ -545,6 +557,8 @@ export type OpenLink = (url: string) => Promise<void>;
 export type NotificationStatus = "off" | "on" | "blocked" | "unavailable";
 
 export interface BoardHost {
+  card?: CardTarget;
+  draftScope?: string;
   root: HTMLElement;
   tool: Tool;
   openLink: OpenLink;

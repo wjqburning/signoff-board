@@ -1,3 +1,4 @@
+import { HandoffNotice, useAgent, useHandoff } from "./agents";
 import { TaskTags } from "./task-tags";
 import { DraftSlot, useDraftForm, useInitialDraft } from "./drafts";
 import { EditHistory } from "./edit-history";
@@ -190,7 +191,15 @@ function EventActor({ event }: { event: Event }) {
     ? t("Human") : event.actor;
 }
 
-const taskActionLabels = {
+export function availableActions(task: TaskDetail["task"]) {
+  const actions: TaskAction[] = [];
+  if (task.status === "planned") actions.push("mark_ready", "start");
+  if (task.status === "ready") actions.push("plan", "start");
+  if (task.status === "in_progress" && isPersonalWork(task)) actions.push("complete");
+  return actions;
+}
+
+export const taskActionLabels = {
   plan: "Move to planning", mark_ready: "Mark ready", start: "Start myself", complete: "Mark complete",
 } as const satisfies Record<TaskAction, Message>;
 
@@ -295,7 +304,7 @@ function Review({ id, verification, tool, openLink, report, after, draft, saveDr
   );
 }
 
-function ContinueCodex({ taskId, returnId, chatUrl, tool, report }: {
+function ContinueSession({ taskId, returnId, chatUrl, tool, report }: {
   taskId: number;
   returnId: number;
   chatUrl: string;
@@ -305,10 +314,11 @@ function ContinueCodex({ taskId, returnId, chatUrl, tool, report }: {
   const { t } = useI18n();
   const [opening, setOpening] = useState(false);
   const [opened, setOpened] = useState(false);
+  const native = chatUrl.startsWith("codex://threads/");
   const promptId = useId();
   const prompt = [
-    t("Continue Signoff Board task #{task} in this Codex chat after human review returned it.", { task: taskId }),
-    t("Call get_task for task #{task}. Confirm it is Ready, its Codex chat link belongs to this chat, and latest_return.id is {event}. Stop if any of these changed.", { task: taskId, event: returnId }),
+    t("Continue Signoff Board task #{task} in this agent session after human review returned it.", { task: taskId }),
+    t("Call get_task for task #{task}. Confirm it is Ready, its session link belongs to this chat, and latest_return.id is {event}. Stop if any of these changed.", { task: taskId, event: returnId }),
     t("Read latest_return.note and the current acceptance criteria. Claim the task with a fresh UUID v4, address the feedback, record progress, and submit a new verification with evidence for every criterion."),
   ].join("\n\n");
 
@@ -328,13 +338,13 @@ function ContinueCodex({ taskId, returnId, chatUrl, tool, report }: {
 
   return (
     <>
-      <p className="muted">{t("Opens a retry draft in the original Codex chat, replacing any unsent text there.")}</p>
+      {native && <><p className="muted">{t("Opens a retry draft in the original Codex chat, replacing any unsent text there.")}</p>
       <button type="button" className="primary" onClick={() => void continueFixing()} disabled={opening}>
         <PlayIcon />
         <span>{t(opening ? "Opening Codex…" : "Continue fixing")}</span>
       </button>
-      {opened && <p className="muted" role="status">{t("Review and send the draft in Codex.")}</p>}
-      <details>
+      {opened && <p className="muted" role="status">{t("Review and send the draft in Codex.")}</p>}</>}
+      <details open={!native}>
         <summary>{t("Copy retry prompt manually")}</summary>
         <label className="field" htmlFor={promptId}>{t("Retry prompt")}
           <textarea id={promptId} value={prompt} readOnly rows={5}
@@ -345,15 +355,46 @@ function ContinueCodex({ taskId, returnId, chatUrl, tool, report }: {
   );
 }
 
+function separateCriteria({ task, latest_verification: latest }: TaskDetail) {
+  return !latest?.verification || JSON.stringify(latest.verification_criteria) !== JSON.stringify(task.criteria);
+}
+
+export function LatestVerification({ detail, tool, openLink, report, onTaskChanged, reviewDraft, saveReviewDraft }:
+  Pick<DetailProps, "detail" | "tool" | "openLink" | "report" | "onTaskChanged" | "reviewDraft" | "saveReviewDraft">) {
+  const { t } = useI18n();
+  const { task, latest_verification: latest } = detail;
+  if (!latest?.verification) return null;
+  return <section className="detail-section latest-verification" data-passed={passed(latest) ? "true" : "false"}>
+    <div className="section-heading">
+      <h3>{t("Latest verification")}</h3>
+      <span className={passed(latest) ? "check-result" : "check-result failed"}>
+        {passed(latest) ? <CheckIcon className="icon icon-xs" /> : <CloseIcon className="icon icon-xs" />}
+        <span>{t(passed(latest) ? "Passed" : "Failed")}</span>
+      </span>
+    </div>
+    <EventMeta event={latest} />
+    {(separateCriteria(detail) || (latest.verification_brief && (latest.verification_brief.title !== task.title ||
+      latest.verification_brief.description !== detail.raw_description))) &&
+      <p className="muted">{t("The task has changed. This result applies to the snapshot below.")}</p>}
+    <Verification event={latest} />
+    {task.status === "in_review" &&
+      <DraftSlot key={latest.id} id={"review:" + task.id + ":" + latest.id}>
+        <Review id={task.id} verification={latest} tool={tool} openLink={openLink} report={report} after={onTaskChanged}
+          draft={reviewDraft} saveDraft={saveReviewDraft} />
+      </DraftSlot>}
+  </section>;
+}
+
 export function TaskDetailsPage({ plan, detail, today, tool, openLink, report, back, onEdit, onAddSubtask, editorHasDraft, onOpenTask, onOpenDefect,
   actionPending, onActionPendingChange, onTaskLeftList, onTaskChanged,
   view, paging, onViewChanged, onLoadPage, reviewDraft, saveReviewDraft }: DetailProps) {
-  const { t, diagnostic, locale } = useI18n();
+  const { t, diagnostic } = useI18n();
   const { task, relations, latest_verification: latest, latest_return: latestReturn, latest_release: latestRelease,
     active_claim_event_id: activeClaim } = detail;
-  const separatedCriteria = !latest?.verification ||
-    JSON.stringify(latest.verification_criteria) !== JSON.stringify(task.criteria);
-  const [codexDraft, setCodexDraft] = useState<"opening" | "opened" | null>(null);
+  const separatedCriteria = separateCriteria(detail);
+  const handoff = useHandoff(tool);
+  const { options } = useAgent();
+  const [opening, setOpening] = useState(false);
   const [moving, setMoving] = useState(false);
   const [moveError, setMoveError] = useState<{ revision: number; message: string }>();
   const [detailAction, setDetailAction] = useState<ArchiveSelection | number | null>(null);
@@ -362,13 +403,10 @@ export function TaskDetailsPage({ plan, detail, today, tool, openLink, report, b
     (archived ? detailAction.action !== "archive" : detailAction.action === "archive") ? detailAction : null;
   const releasing = activeClaim !== undefined && detailAction === activeClaim;
   const blocked = relations.prerequisites.some((prerequisite) => prerequisite.status !== "done");
-  const canStartCodex = task.status === "ready" && !task.context.codex_url;
+  const canDelegate = task.status === "ready" && !task.context.session_url;
   const personal = isPersonalWork(task);
-  const actions: TaskAction[] = [];
-  if (task.status === "planned") actions.push("mark_ready", "start");
-  if (task.status === "ready") actions.push("plan", "start");
-  if (task.status === "in_progress" && personal) actions.push("complete");
-  const chatUrl = task.context.codex_url;
+  const actions = availableActions(task);
+  const chatUrl = task.context.session_url;
   const activeReturn = latestReturn && task.status !== "done" &&
     (!latest || latestReturn.id > latest.id) && (!latestRelease || latestReturn.id > latestRelease.id);
   const activeRelease = latestRelease && task.status === "ready" && (!latestReturn || latestRelease.id > latestReturn.id);
@@ -390,15 +428,15 @@ export function TaskDetailsPage({ plan, detail, today, tool, openLink, report, b
     }
   }
 
-  async function startCodex() {
-    setCodexDraft("opening");
+  async function delegate() {
+    setOpening(true);
     report("");
     try {
-      await tool("ui_start_codex_task", { task_id: task.id, expected_revision: task.edit_revision, locale });
-      setCodexDraft("opened");
+      await handoff.start(task);
     } catch (cause) {
-      setCodexDraft(null);
       report(errorMessage(cause));
+    } finally {
+      setOpening(false);
     }
   }
 
@@ -420,7 +458,7 @@ export function TaskDetailsPage({ plan, detail, today, tool, openLink, report, b
       </div>}
       actions={<>
         {!archived && task.status !== "done" && <PlanButton task={task} today={today}
-          controls={{ ...plan, pending: plan.pending || moving || codexDraft === "opening" || editorHasDraft }} />}
+          controls={{ ...plan, pending: plan.pending || moving || opening || editorHasDraft }} />}
         {activeClaim !== undefined && task.agent && <button id="release-claim" type="button" className="danger"
           aria-expanded={releasing} aria-controls={releasing ? "release-claim-panel" : undefined} disabled={actionPending}
           onClick={() => setDetailAction(releasing ? null : activeClaim)}>
@@ -431,13 +469,15 @@ export function TaskDetailsPage({ plan, detail, today, tool, openLink, report, b
           pending={actionPending} onSelect={(action) => setDetailAction(action ? { action, revision: task.edit_revision } : null)} />}
         {actions.map((action) => <button key={action} type="button"
           className={action === "complete" || (action === "start" && task.status === "planned") ? "primary" : undefined}
-          disabled={actionPending || moving || codexDraft === "opening" || (blocked && action === "start")}
+          disabled={actionPending || moving || opening || (blocked && action === "start")}
           onClick={() => void advance(action)}>{t(taskActionLabels[action])}</button>)}
-        {canStartCodex && <button type="button" className="primary"
-          onClick={() => void startCodex()} disabled={actionPending || blocked || moving || codexDraft === "opening"}>
-          <PlayIcon />
-          <span>{t(codexDraft === "opening" ? "Opening Codex…" : "Start in Codex")}</span>
-        </button>}
+        {canDelegate && <div className="actions agent-handoff">
+          <Choice label={t("Agent")} value={handoff.selected.value} options={options} onChange={handoff.select} />
+          <button type="button" className="primary" onClick={() => void delegate()}
+            disabled={actionPending || blocked || moving || opening}>
+            <PlayIcon /><span>{t("Hand off to agent")}</span>
+          </button>
+        </div>}
         {!task.archived_at && <button id="edit-task" type="button" disabled={moving || actionPending || editorHasDraft} onClick={onEdit}>
           <EditIcon />
           <span>{t("Edit task")}</span>
@@ -453,8 +493,7 @@ export function TaskDetailsPage({ plan, detail, today, tool, openLink, report, b
           onClose={() => setDetailAction(null)} after={onTaskChanged} report={report} />
       </DraftSlot>}
       {moveError?.revision === task.edit_revision && <p className="error task-move-error" role="alert">{diagnostic(moveError.message)}</p>}
-      {canStartCodex && codexDraft === "opened" &&
-        <p className="muted" role="status">{t("Send the draft in Codex to link this chat to the task.")}</p>}
+      {canDelegate && <HandoffNotice task={task} result={handoff.result} />}
       <LinkArea openLink={openLink} report={report}>
         <div className="detail-layout">
           <div className="detail-main">
@@ -463,8 +502,8 @@ export function TaskDetailsPage({ plan, detail, today, tool, openLink, report, b
             </p>}
             {activeReturn && (
               <Feedback event={latestReturn} title={t("Latest return feedback")}>
-                {task.status === "ready" && !blocked && chatUrl?.startsWith("codex://threads/") &&
-                  <ContinueCodex key={latestReturn.id} taskId={task.id} returnId={latestReturn.id} chatUrl={chatUrl}
+                {task.status === "ready" && !blocked && chatUrl &&
+                  <ContinueSession key={latestReturn.id} taskId={task.id} returnId={latestReturn.id} chatUrl={chatUrl}
                     tool={tool} report={report} />}
               </Feedback>
             )}
@@ -484,25 +523,8 @@ export function TaskDetailsPage({ plan, detail, today, tool, openLink, report, b
               pending={actionPending || moving} setPending={onActionPendingChange} after={onTaskChanged} report={report} />
             <TaskRelationships task={task} relations={relations} tool={tool} onOpenTask={onOpenTask}
               onAddSubtask={onAddSubtask} editorHasDraft={editorHasDraft} onTaskChanged={onTaskChanged} report={report} />
-            {latest?.verification && <section className="detail-section latest-verification" data-passed={passed(latest) ? "true" : "false"}>
-              <div className="section-heading">
-                <h3>{t("Latest verification")}</h3>
-                <span className={passed(latest) ? "check-result" : "check-result failed"}>
-                  {passed(latest) ? <CheckIcon className="icon icon-xs" /> : <CloseIcon className="icon icon-xs" />}
-                  <span>{t(passed(latest) ? "Passed" : "Failed")}</span>
-                </span>
-              </div>
-              <EventMeta event={latest} />
-              {(separatedCriteria || (latest.verification_brief && (latest.verification_brief.title !== task.title ||
-                latest.verification_brief.description !== detail.raw_description))) &&
-                <p className="muted">{t("The task has changed. This result applies to the snapshot below.")}</p>}
-              <Verification event={latest} />
-              {task.status === "in_review" &&
-                <DraftSlot key={latest.id} id={"review:" + task.id + ":" + latest.id}>
-                  <Review id={task.id} verification={latest} tool={tool} openLink={openLink} report={report} after={onTaskChanged}
-                    draft={reviewDraft} saveDraft={saveReviewDraft} />
-                </DraftSlot>}
-            </section>}
+            <LatestVerification detail={detail} tool={tool} openLink={openLink} report={report} onTaskChanged={onTaskChanged}
+              reviewDraft={reviewDraft} saveReviewDraft={saveReviewDraft} />
             {latest?.verification &&
               <EarlierVerifications history={detail.earlier_verifications} view={view} paging={paging}
                 onViewChanged={onViewChanged} onLoadPage={onLoadPage} />}
@@ -558,7 +580,7 @@ export function TaskDetailsPage({ plan, detail, today, tool, openLink, report, b
                   const value = task.context[key];
                   if (!value) return null;
                   const href = /^(https?:\/\/|codex:\/\/threads\/)/i.test(value) ? value : null;
-                  const linkText = key === "codex_url" && value.startsWith("codex://") ? t("Open Codex chat") : value;
+                  const linkText = key === "session_url" ? t("Open agent session") : value;
                   return <div className="context-row" data-field={key} key={key}><dt>{t(label)}</dt><dd>{href ? <a href={href} title={value}>{linkText}</a> : value}</dd></div>;
                 })}
               </dl>

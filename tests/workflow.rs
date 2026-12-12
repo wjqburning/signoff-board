@@ -2388,7 +2388,7 @@ fn migration_and_edits_preserve_each_rounds_criteria() {
     let context = TaskContext {
         branch: Some("feature/board".into()),
         pr_url: Some("https://example.test/pulls/2".into()),
-        codex_url: Some(format!("codex://threads/{}", id())),
+        session_url: Some(format!("codex://threads/{}", id())),
     };
     let revised = store
         .edit_task(
@@ -3170,7 +3170,10 @@ fn task_tags_upgrade_empty_validate_and_record_only_real_edits() {
             "DROP TABLE task_templates; DROP TABLE recurrences; DROP TABLE subtask_proposals;
             DROP TRIGGER reset_board_position; ALTER TABLE tasks DROP COLUMN board_position;
             ALTER TABLE projects DROP COLUMN favorite; ALTER TABLE projects DROP COLUMN archived;
-            DROP TABLE task_tags; PRAGMA user_version=15;",
+            DROP TABLE task_tags;
+            ALTER TABLE tasks RENAME COLUMN session_url TO codex_url;
+            ALTER TABLE tasks RENAME COLUMN session_launch_id TO codex_launch_id;
+            PRAGMA user_version=15;",
         )
         .unwrap();
     let store = Store::open(&path).unwrap();

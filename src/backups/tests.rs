@@ -329,7 +329,7 @@ fn restore_expires_pending_codex_drafts_but_keeps_linked_sessions() {
     let store = &service.store;
     let prepare = |id| {
         let revision = store.detail(id, None).unwrap().task.edit_revision;
-        store.prepare_codex_launch(id, revision).unwrap().launch_id
+        store.prepare_agent_launch(id, revision).unwrap().launch_id
     };
     let pending = prepare(1);
     let other = store.create("Linked", "", vec!["Check".into()]).unwrap();
@@ -348,5 +348,5 @@ fn restore_expires_pending_codex_drafts_but_keeps_linked_sessions() {
     let retry = store
         .link_codex_session(other.id, &linked, &thread)
         .unwrap();
-    assert_eq!(retry.context.codex_url, session.context.codex_url);
+    assert_eq!(retry.context.session_url, session.context.session_url);
 }

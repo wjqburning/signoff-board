@@ -15,6 +15,7 @@ import {
 } from "./contract";
 import { TaskDetailsPage, type DetailPage } from "./task-detail";
 import { AppPage } from "./page";
+import { AgentProvider, useHandoff } from "./agents";
 import { DraftProvider, DraftSlot } from "./drafts";
 import { TaskEditor } from "./task-editor";
 import { LocaleProvider, useI18n } from "./i18n";
@@ -28,6 +29,7 @@ import { Projects, type ProjectPageMode } from "./projects";
 import { Defects, type DefectsHandle } from "./defects";
 import { BoardFilters } from "./filter-panel";
 import { GlobalSearch, searchHitId } from "./global-search";
+import { ConversationCard, readCard, type CardData } from "./conversation-card";
 import { Dashboard } from "./dashboard";
 import { MonthCalendar } from "./month-calendar";
 import { Settings, useNotifications } from "./settings";
@@ -43,6 +45,7 @@ declare global {
 interface DisplaySnapshot extends Omit<BoardMetadata, "pending"> {
   pending?: PendingCounts;
   dashboard?: DashboardSnapshot;
+  card?: CardData;
   columns: BoardColumn[];
   scope?: ViewScope;
   days?: CalendarDay[];
@@ -84,7 +87,8 @@ function Board({ host, viewRef, restored, onRestored }: {
 }) {
   const [backupPending, setBackupPending] = useState(false);
   const [showRestored, setShowRestored] = useState(restored);
-  const { t, diagnostic, preference, locale } = useI18n();
+  const { t, diagnostic, preference } = useI18n();
+  const handoff = useHandoff(host.tool);
   const { theme, selectTheme } = useTheme(host.previousView?.theme, host.setWindowTheme);
   const [showArchived, setShowArchived] = useState(false);
   const [layout, setLayout] = useState(() => host.previousView?.layout ?? savedLayout());
@@ -171,7 +175,7 @@ function Board({ host, viewRef, restored, onRestored }: {
     const restore = pendingRestore.current;
     if (!restore || restore.page !== activePage || (activePage === "task-detail" && !detail) ||
       (activePage === "project-detail" && !projectDetail) ||
-      (!activePage && scope === "dashboard" && !snapshot.dashboard)) return;
+      (!activePage && scope === "dashboard" && !snapshot.dashboard && !snapshot.card)) return;
     pendingRestore.current = undefined;
     window.scrollTo(restore.position);
     if (restore.focusId) {
@@ -179,7 +183,7 @@ function Board({ host, viewRef, restored, onRestored }: {
       target?.focus({ preventScroll: true });
       if (restore.focusId === "global-query" && target instanceof HTMLInputElement) target.select();
     }
-  }, [activePage, detail, projectDetail, scope, snapshot.dashboard]);
+  }, [activePage, detail, projectDetail, scope, snapshot.dashboard, snapshot.card]);
 
   useEffect(() => () => {
     window.clearTimeout(queued.current);
@@ -201,6 +205,13 @@ function Board({ host, viewRef, restored, onRestored }: {
   }
 
   async function loadBoard() {
+    if (host.card && activePageRef.current) {
+      if (activePageRef.current === "project-detail") {
+        const options = await host.tool("ui_editor_options", {});
+        setSnapshot(previous => ({ ...previous, ...options }));
+      }
+      return;
+    }
     const epoch = ++listEpoch.current;
     const requestedFilters = filtersRef.current;
     const currentScope = scopeRef.current;
@@ -214,7 +225,10 @@ function Board({ host, viewRef, restored, onRestored }: {
     setMore(new Set());
     try {
       let result: DisplaySnapshot;
-      if (currentScope === "dashboard") {
+      if (host.card) {
+        const card = await readCard(host.tool, host.card);
+        result = { card, columns: [], agents: [], tags: snapshot.tags, projects: snapshot.projects };
+      } else if (currentScope === "dashboard") {
         const dashboard = await host.tool("ui_dashboard_snapshot", { date, pages: dashboardPages.current });
         result = { dashboard, tags: dashboard.tags, pending: { review: dashboard.review.total, defects: dashboard.defects.total }, columns: [], projects: dashboard.projects, agents: [] };
       } else if (currentScope === "today") {
@@ -353,6 +367,33 @@ function Board({ host, viewRef, restored, onRestored }: {
     }
   }
 
+  async function refreshCard() {
+    setError("");
+    setRefreshing(true);
+    try {
+      await refresh();
+    } catch (cause) {
+      setError(errorMessage(cause));
+    } finally {
+      setRefreshing(false);
+    }
+  }
+
+  async function enterCardPage(open: () => void) {
+    setTaskActionPending(true);
+    setError("");
+    try {
+      // Fetch choices only on entry. A conversation may contain dozens of cards.
+      const options = await host.tool("ui_editor_options", {});
+      setSnapshot(previous => ({ ...previous, ...options }));
+      open();
+    } catch (cause) {
+      setError(errorMessage(cause));
+    } finally {
+      setTaskActionPending(false);
+    }
+  }
+
   const { dragging, drop, handlers } = useBoardDrag(
     id => loadedTasks().find(task => task.id === id),
     action => void runCardAction(() => host.tool("ui_plan", { action })),
@@ -360,7 +401,7 @@ function Board({ host, viewRef, restored, onRestored }: {
 
   const controls: CardControls = {
     selection: selection.cards ?? undefined,
-    pending: taskActionPending,
+    pending: taskActionPending || refreshing,
     toggle(task) {
       if (localCalendarDate() !== today) {
         void refresh().then(() => setError(t("The date changed. Check today's plan and try again.")))
@@ -374,9 +415,8 @@ function Board({ host, viewRef, restored, onRestored }: {
     save: (task, changes) => runCardAction(() => host.tool("ui_edit_task_card", {
       task_id: task.id, expected_revision: task.edit_revision, changes,
     })),
-    delegate: task => runCardAction(() => host.tool("ui_start_codex_task", {
-      task_id: task.id, expected_revision: task.edit_revision, locale,
-    })),
+    handoff: handoff.result,
+    delegate: task => runCardAction(() => handoff.start(task)),
     start: (task) => void runCardAction(() => host.tool("ui_advance_task", {
       task_id: task.id, expected_revision: task.edit_revision, action: "start",
     })),
@@ -461,9 +501,9 @@ function Board({ host, viewRef, restored, onRestored }: {
       const page = kind === "date"
         ? await host.tool("ui_list_due_tasks", { ...request, date: key, period: "due_today" })
         : isDuePeriod(key)
-        ? await host.tool("ui_list_due_tasks", { ...request, date: displayedDate.current, period: key })
+        ? await host.tool("ui_list_due_tasks", { ...request, date: host.card?.kind === "plan" ? host.card.date : displayedDate.current, period: key })
         : currentScope === "archive" ? await host.tool("ui_list_archived", request)
-        : await host.tool("list_tasks", { ...request, status: key, include_blocked: true });
+        : await host.tool("list_tasks", { ...request, status: key, include_blocked: host.card?.kind !== "ready" });
       if (epoch !== listEpoch.current) return;
       if (kind === "date") {
         if (currentScope === "calendar") calendar.current.pages++;
@@ -474,15 +514,15 @@ function Board({ host, viewRef, restored, onRestored }: {
         const counts = pages.current[currentScope];
         counts[key] = (counts[key] ?? 1) + 1;
       }
-      setSnapshot((prior) => ({
-        ...prior,
-        columns: prior.columns.map((lane) => {
-          if (lane.key !== key || lane.page.next_before_id !== cursor) return lane;
-          // Priority edits from the other view can move a loaded task across the page boundary.
-          const loaded = new Set(lane.page.items.map((item) => item.id));
-          return { ...lane, page: { ...page, items: [...lane.page.items, ...page.items.filter((item) => !loaded.has(item.id))] } };
-        }),
-      }));
+      const append = (lane: BoardColumn): BoardColumn => {
+        if (lane.key !== key || lane.page.next_before_id !== cursor) return lane;
+        // Priority edits from the other view can move a loaded task across the page boundary.
+        const loaded = new Set(lane.page.items.map((item) => item.id));
+        return { ...lane, page: { ...page, items: [...lane.page.items, ...page.items.filter((item) => !loaded.has(item.id))] } };
+      };
+      setSnapshot(prior => prior.card?.kind === "list"
+        ? { ...prior, card: { ...prior.card, column: append(prior.card.column) } }
+        : { ...prior, columns: prior.columns.map(append) });
     } catch (cause) {
       if (epoch === listEpoch.current) setError(errorMessage(cause));
     } finally {
@@ -627,6 +667,7 @@ function Board({ host, viewRef, restored, onRestored }: {
   function returnFromProject() {
     const view = projectView.current;
     if (view?.listOrigin === "search") return showPage("search", view.listPosition, searchHitId("project", view.id));
+    if (view?.listOrigin === "card") return returnToDashboard(view.listPosition, "card-project");
     if (view?.listOrigin === "dashboard") return returnToDashboard(view.listPosition, `dashboard-project-${view.id}`);
     returnToProjects();
   }
@@ -650,6 +691,7 @@ function Board({ host, viewRef, restored, onRestored }: {
     const origin = taskReturn.current;
     closeTask();
     if (origin.page === "project-detail") openProject(origin.project, origin);
+    else if (host.card && !origin.page) returnToDashboard(origin, "card-root");
     else showPage(origin.page, origin, origin.focusId);
   }
 
@@ -736,7 +778,7 @@ function Board({ host, viewRef, restored, onRestored }: {
   const taskDetailsOpen = activePage === "task-detail";
   const taskBack = { label: t(taskReturn.current.page === "search" ? "Back to search" :
     taskReturn.current.page === "project-detail" ? "Back to project" :
-    taskReturn.current.page === "defects" ? "Back to defect" : scope === "dashboard" ? "Back to dashboard" : "Back to tasks"), onClick: returnToTaskList };
+    taskReturn.current.page === "defects" ? "Back to defect" : host.card ? "Back to card" : scope === "dashboard" ? "Back to dashboard" : "Back to tasks"), onClick: returnToTaskList };
   const editingDefect = defectView?.route.kind === "create" || defectView?.route.kind === "edit";
   const defectFormOpen = defectsOpen && editingDefect;
   const projectFormOpen = projectsOpen && projectMode !== "list";
@@ -755,7 +797,7 @@ function Board({ host, viewRef, restored, onRestored }: {
     disabled: backupPending || taskEditorOpen || taskActionPending, onClick: () => openTaskEditor(null),
   } : undefined;
 
-  const canSelect = projectDetailsOpen || (!activePage && scope !== "archive");
+  const canSelect = !host.card && (projectDetailsOpen || (!activePage && scope !== "archive"));
   function loadedTasks() {
     if (projectDetailsOpen) return projectDetail?.data.tasks.items ?? [];
     if (!snapshot.dashboard) return snapshot.columns.flatMap(column => column.page.items);
@@ -765,7 +807,7 @@ function Board({ host, viewRef, restored, onRestored }: {
   }
 
   const onShortcut = useEffectEvent((event: KeyboardEvent) => {
-    if (!host.root.isConnected || event.defaultPrevented || event.isComposing || event.shiftKey || event.altKey ||
+    if (host.card || !host.root.isConnected || event.defaultPrevented || event.isComposing || event.shiftKey || event.altKey ||
       !(event.metaKey || event.ctrlKey)) return;
     const key = event.key.toLowerCase();
     if (key !== "k" && key !== "n" && key !== "f") return;
@@ -876,13 +918,13 @@ function Board({ host, viewRef, restored, onRestored }: {
 
   return (
     <Tooltip.Provider delayDuration={350}>
-      <div className="app" data-layout={layout}>
-        <BoardToolbar pending={snapshot.pending} selection={canSelect ? selection.toolbar : undefined}
+      <div className="app" data-layout={host.card ? "cards" : layout}>
+        {!host.card && <BoardToolbar pending={snapshot.pending} selection={canSelect ? selection.toolbar : undefined}
           layout={showLayout ? layout : undefined} onLayout={selectLayout}
           activeView={activeScope} navigationDisabled={switchingDisabled} refreshing={refreshing}
           refreshDisabled={refreshing || defectFormOpen || projectFormOpen || taskEditorOpen || switchingDisabled}
           onNavigate={navigateFromToolbar} onSearch={openSearch} onRefresh={() => void reload()}
-          onSettings={() => settingsOpen ? toggleScope("board") : showPage("settings")} primary={primaryAction} />
+          onSettings={() => settingsOpen ? toggleScope("board") : showPage("settings")} primary={primaryAction} />}
         {canSelect && selection.cards && <BatchBar revisions={selection.cards.revisions} replace={selection.replace}
           tasks={loadedTasks()} projects={snapshot.projects.filter(project => !project.archived)} pending={taskActionPending} onClose={selection.close}
           apply={batch => runCardAction(() => host.tool("ui_batch_tasks", { batch }))} />}
@@ -924,7 +966,7 @@ function Board({ host, viewRef, restored, onRestored }: {
               origin: projectOrigin(currentProject, focusId),
             })} />
         ) : <AppPage id="project-detail-page" title={t("Project details")}
-          back={{ label: t(currentProject?.listOrigin === "search" ? "Back to search" : currentProject?.listOrigin === "dashboard" ? "Back to dashboard" : "Back to projects"), onClick: returnFromProject }}>
+          back={{ label: t(currentProject?.listOrigin === "card" ? "Back to card" : currentProject?.listOrigin === "search" ? "Back to search" : currentProject?.listOrigin === "dashboard" ? "Back to dashboard" : "Back to projects"), onClick: returnFromProject }}>
           {!error && <p className="muted" role="status">{t("Loading…")}</p>}
         </AppPage>)}
         {settingsOpen && <Settings theme={theme} selectTheme={selectTheme} notifications={notifications}
@@ -938,14 +980,24 @@ function Board({ host, viewRef, restored, onRestored }: {
             <DraftSlot key={id} id={id} base={draft.detail?.task.edit_revision}>
               <TaskEditor availableTags={snapshot.tags} detail={draft.detail} parent={draft.parent} projects={snapshot.projects}
                 pageId={current ? "task-editor-page" : `task-draft-${index}`}
-                backLabel={t(project ? "Back to project" : draft.detail || draft.parent ? "Back to task" : scope === "dashboard" ? "Back to dashboard" : "Back to tasks")}
+                backLabel={t(project ? "Back to project" : host.card && draft.returnTaskId === null ? "Back to card" : draft.detail || draft.parent ? "Back to task" : scope === "dashboard" ? "Back to dashboard" : "Back to tasks")}
                 defaultPlannedDate={draft.defaultPlannedDate} defaultDueDate={draft.defaultDueDate} active={current && taskEditorOpen} pending={taskSaving}
                 onPendingChange={setTaskSaving} defaultProjectId={project?.id ?? (scope === "dashboard" ? null : value.filters.project_id)} tool={host.tool} openLink={host.openLink}
                 close={() => void cancelTaskEditor()} saved={(task) => void saved(task)} />
             </DraftSlot>
           </div>;
         })}
-        {!activePage && scope === "dashboard" && (snapshot.dashboard ?
+        {!activePage && snapshot.card && <ConversationCard data={snapshot.card} host={host} today={today} controls={controls}
+          report={setError} run={runCardAction} busy={more.size > 0} onMore={(column, cursor) => void loadMore(column, cursor)}
+          refresh={refreshCard}
+          onOpen={(kind, id) => void enterCardPage(() => {
+            if (kind === "task") openTask(id, "card-root");
+            if (kind === "defect") openDefects({ route: { kind: "detail", id }, status: null, query: "", cursors: [],
+              origin: { page: "card", ...scrollPosition(), focusId: "card-root" } });
+            if (kind === "project") openProject({ id, listOrigin: "card", listPosition: scrollPosition(), tasks: [], defects: [], filters: {} });
+          })}
+          onEdit={detail => void enterCardPage(() => openTaskEditor(detail))} />}
+        {!host.card && !activePage && scope === "dashboard" && (snapshot.dashboard ?
           <Dashboard data={snapshot.dashboard} agentStatusOpen={agentStatusOpen} onAgentStatusChange={(open) => { selection.close(); setAgentStatusOpen(open); }}
             today={today} controls={controls} onPage={changeDashboardPage} onTask={openTask}
             onDefect={(id, focusId) => openDefects({
@@ -984,7 +1036,8 @@ function Board({ host, viewRef, restored, onRestored }: {
               origin: taskReturn.current.page === "project-detail" ? taskReturn.current :
                 taskReturn.current.page === "search" ? { ...taskReturn.current, page: "search",
                   focusId: taskReturn.current.focusId ?? "global-query" } :
-                taskReturn.current.page === "defects" ? defectView?.origin : undefined })}
+                taskReturn.current.page === "defects" ? defectView?.origin :
+                host.card ? { page: "card", left: 0, top: 0, focusId: "card-root" } : undefined })}
             actionPending={taskActionPending} onActionPendingChange={setTaskActionPending} onTaskLeftList={taskLeftList}
             onTaskChanged={refresh} />
         ) : <AppPage id="task-detail-page" title={t("Task details")} back={taskBack}>
@@ -1012,9 +1065,9 @@ window.registerSignoffBoard((host) => {
       },
     } : host;
     flushSync(() => root.render(<LocaleProvider previous={host.previousView?.language}>
-      <DraftProvider key={safety} tool={host.tool} restored={!!safety}>
+      <AgentProvider><DraftProvider key={safety} tool={host.tool} scope={host.draftScope} restored={!!safety}>
         <Board host={source} viewRef={ref} restored={!!safety} onRestored={renderBoard} />
-      </DraftProvider>
+      </DraftProvider></AgentProvider>
     </LocaleProvider>));
     if (safety) window.scrollTo(0, 0);
   }

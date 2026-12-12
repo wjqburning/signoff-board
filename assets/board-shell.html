@@ -28,6 +28,9 @@ body {
   <button id="retry" type="button" hidden>Retry</button>
 </div>
 <script id="signoff-boot" type="module" nonce="__TAURI_SCRIPT_NONCE__">
+const inline = document.documentElement.hasAttribute("data-inline");
+let card;
+let cardTimeout;
 const app = document.getElementById("board-root");
 const errorMessage = document.getElementById("load-error");
 const scriptNonce = document.getElementById("signoff-boot").nonce;
@@ -94,6 +97,23 @@ window.addEventListener("message", event => {
     if (!invoke && !stopped) applyHostAppearance(response.params);
     return;
   }
+  if (inline && !stopped && !card && response.method === "ui/notifications/tool-result" && !("id" in response)) {
+    clearTimeout(cardTimeout);
+    const result = response.params;
+    const {card: target, summary} = result?.structuredContent ?? {};
+    const validId = id => Number.isSafeInteger(id) && id > 0;
+    const valid = target && (target.kind === "ready" ||
+      (target.kind === "plan" && /^\d{4}-\d{2}-\d{2}$/.test(target.date)) ||
+      (["project", "task", "defect", "review"].includes(target.kind) && validId(target.id) &&
+        (target.kind !== "review" || validId(summary?.verification_id))));
+    if (result?.isError || !valid) {
+      cardError(result?.isError && result.content?.find(item => item.type === "text")?.text);
+      return;
+    }
+    card = target.kind === "review" ? {...target, verificationId: summary.verification_id} : target;
+    void refresh();
+    return;
+  }
   if (response.method === "ping" && "id" in response) {
     post({id: response.id, result: {}});
     return;
@@ -101,6 +121,8 @@ window.addEventListener("message", event => {
   if (response.method === "ui/resource-teardown" && "id" in response) {
     stopped = true;
     clearInterval(pollTimer);
+    clearTimeout(cardTimeout);
+    current?.view.dispose();
     document.removeEventListener("visibilitychange", poll);
     post({id: response.id, result: {}});
     return;
@@ -159,7 +181,7 @@ async function openLink(url) {
   if (result?.isError) throw new Error(shellText("The host could not open this link.", "宿主无法打开这个链接。"));
 }
 
-function loadView(source) {
+function loadView(source, draftScope) {
   const parsed = new DOMParser().parseFromString(source, "text/html");
   const styles = parsed.querySelectorAll("style");
   const scripts = parsed.querySelectorAll("script");
@@ -194,6 +216,8 @@ function loadView(source) {
   const root = document.createElement("div");
   root.append(...parsed.body.childNodes);
   const view = mount({
+    card,
+    draftScope,
     root,
     tool,
     openLink,
@@ -216,12 +240,14 @@ async function refresh() {
   let candidate;
   if (button) button.disabled = true;
   try {
-    const {html} = await tool("ui_board_source", {});
+    const {html, draft_scope} = await tool("ui_board_source", {});
+    if (stopped) return;
     if (html !== current?.source) {
       const {scrollX, scrollY} = window;
       app.inert = true;
-      candidate = loadView(html);
+      candidate = loadView(html, inline ? draft_scope : undefined);
       await candidate.view.refresh();
+      if (stopped) return candidate.view.dispose();
       current?.view.dispose?.();
       current?.style.remove();
       document.head.append(candidate.style);
@@ -247,6 +273,12 @@ async function refresh() {
   }
 }
 
+function cardError(message) {
+  document.getElementById("loading").hidden = true;
+  errorMessage.textContent = message || shellText("No card data received. Ask for the card again.", "未收到卡片数据，请重新请求卡片。");
+  errorMessage.hidden = false;
+}
+
 function poll() {
   if (!stopped && !updating && !document.hidden) current?.view.poll();
 }
@@ -254,8 +286,11 @@ function poll() {
 try {
   if (!invoke) await connect();
   document.getElementById("retry").addEventListener("click", refresh);
-  await refresh();
-  if (!stopped) {
+  if (inline) {
+    // A chat can contain many cards. Update on explicit refresh and user actions only.
+    if (!card && !stopped) cardTimeout = setTimeout(() => cardError(), 15000);
+  } else await refresh();
+  if (!inline && !stopped) {
     pollTimer = setInterval(poll, 4000);
     document.addEventListener("visibilitychange", poll);
   }

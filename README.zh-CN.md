@@ -9,7 +9,7 @@
 
 验收看板是一款面向个人开发者的本地任务管理工具。你可以自己推进任务，也可以交给编程 Agent，按验收条件逐条检查结果。桌面应用和 Codex 侧栏共用本机的 SQLite 数据库，任务、缺陷和验收记录在两端都能查看。
 
-[快速开始](#快速开始) · [连接 Codex](#连接-codex) · [使用指南](docs/guide.zh-CN.md) · [备份与升级](docs/data.zh-CN.md) · [更新日志](CHANGELOG.zh-CN.md) · [功能清单](TODO.zh-CN.md)
+[快速开始](#快速开始) · [连接 Agent](#连接-agent) · [使用指南](docs/guide.zh-CN.md) · [备份与升级](docs/data.zh-CN.md) · [更新日志](CHANGELOG.zh-CN.md) · [功能清单](TODO.zh-CN.md)
 
 ![工作台示例，展示演示项目、计划任务和待验收任务](docs/images/dashboard.zh-CN.png)
 
@@ -51,7 +51,7 @@
 - **Windows** 安装包未签名，系统可能警告或阻止运行。运行安装向导前请核对来源和校验值，保持 [SmartScreen](https://learn.microsoft.com/zh-cn/windows/apps/package-and-deploy/smartscreen-reputation) 开启并遵守设备策略。
 - **Linux** 安装包未签名。将示例文件名换成实际文件名，运行 `sudo apt install ./FILE.deb` 或 `sudo dnf install ./FILE.rpm`。使用 AppImage 时，先运行 `chmod +x ./FILE.AppImage`，再运行 `./FILE.AppImage`。请保留系统的签名检查。
 
-首次启动会打开**工作台**。选择**新建任务**，输入标题就能保存。桌面应用可以单独使用，无需配置 Codex。目前系统通知和仓库快捷入口仅支持 macOS。
+首次启动会打开**工作台**。选择**新建任务**，输入标题就能保存。桌面应用可以单独使用，无需配置 Agent。目前系统通知和仓库快捷入口仅支持 macOS。
 
 ### 从源码构建
 
@@ -92,7 +92,13 @@ git push origin refs/tags/v0.1.0
 
 CI 会并行测试和打包，安装两个 DMG、Windows 安装包和 DEB，并在 Ubuntu 上解包 RPM 和 AppImage。每个包都会启动桌面应用，检查界面能否刷新临时看板，并验证内置 MCP 服务。所有检查通过且标签仍指向本次测试的提交后，CI 会生成并校验 `SHA256SUMS`，连同六个安装包和发布说明一起发布。若上传失败，请在重试前检查是否有未发布的草稿。
 
-## 连接 Codex
+## 连接 Agent
+
+在桌面端打开**设置 → Agent 管理**，选择默认客户端，点击**预览 MCP 配置**。核对内置服务路径和配置位置，再点击**配置 MCP**。重启客户端后，可以让它列出看板里的项目。已使用 Codex 插件时，更新原插件指向的服务即可，无需重复注册。
+
+[任务交接指南](docs/guide.zh-CN.md#交给-agent)介绍了 Codex、Claude Code、Cursor、Gemini CLI、Antigravity 和其他 stdio MCP 客户端的用法。桌面端与 MCP 服务要同步升级，升级前请先[备份现有数据](docs/data.zh-CN.md)。
+
+### 连接 Codex
 
 以下方式**选一种**即可。Windows 使用安装目录下 `signoff-mcp.exe` 的完整路径。DEB 和 RPM 使用 `/usr/bin/signoff-mcp`。AppImage 用户可以通过 `--appimage-extract` 解包，注册 `squashfs-root/usr/bin/signoff-mcp` 的绝对路径，并保留解包目录。
 
@@ -121,6 +127,7 @@ codex mcp add signoff-board -- "$PWD/target/debug/signoff-mcp"
 
 - [使用指南](docs/guide.zh-CN.md)介绍日常计划、项目、任务、缺陷和附件。
 - [Agent 协作流程](docs/guide.zh-CN.md#agent-协作流程)介绍领取、进度更新、提交证据和人工验收。
+- [通过 MCP 管理看板](docs/guide.zh-CN.md#通过-mcp-管理看板)介绍编辑、日程、搜索、附件和人工确认。
 - [本地数据与升级](docs/data.zh-CN.md)列出数据库路径、备份与恢复步骤、草稿规则和迁移说明。
 - [功能清单与验收记录](TODO.zh-CN.md)列出已完成功能和待人工验证的项目。
 

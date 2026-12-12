@@ -124,7 +124,7 @@ export function TaskEditor({ pageId, backLabel, detail, parent, active, pending,
     const text = (name: string) => String(data.get(name) ?? "");
     const optionalText = (name: string) => text(name).trim() || null;
     const context: TaskContext = {
-      branch: optionalText("branch"), pr_url: optionalText("pr_url"), codex_url: optionalText("codex_url"),
+      branch: optionalText("branch"), pr_url: optionalText("pr_url"), session_url: optionalText("session_url"),
     };
     const draft: Draft = {
       title: text("title"),

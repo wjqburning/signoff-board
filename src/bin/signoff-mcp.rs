@@ -1,3 +1,9 @@
+use signoff_board::agents::{self, codex};
+#[path = "signoff-mcp/cards.rs"]
+mod cards;
+#[path = "signoff-mcp/management.rs"]
+mod management;
+
 use base64::{Engine, engine::general_purpose::STANDARD};
 use rmcp::{
     ErrorData, RoleServer, ServerHandler, ServiceExt,
@@ -25,6 +31,8 @@ use std::collections::HashMap;
 use std::sync::Arc;
 
 const BOARD_URI: &str = "ui://signoff-board/board.html";
+const CARD_TITLE: &str = "验收卡片";
+const CARD_URI: &str = "ui://signoff-board/card.html";
 const BOARD_TITLE: &str = "验收看板";
 const BOARD_MIME: &str = "text/html;profile=mcp-app";
 const BOARD_SHELL: &str = include_str!("../../assets/board-shell.html");
@@ -110,6 +118,11 @@ struct Calendar {
 }
 
 #[derive(Deserialize, JsonSchema)]
+struct ProjectId {
+    project_id: i64,
+}
+
+#[derive(Deserialize, JsonSchema)]
 struct ProjectPage {
     project_id: i64,
     before_task: Option<i64>,
@@ -180,7 +193,7 @@ struct EditDefect {
 }
 
 #[derive(Deserialize, JsonSchema)]
-struct ConvertDefect {
+struct DefectVersion {
     defect_id: i64,
     expected_revision: i64,
 }
@@ -205,10 +218,19 @@ struct ArchivedTaskAction {
 }
 
 #[derive(Deserialize, JsonSchema)]
-struct StartCodexTask {
+struct StartAgentTask {
+    mode: agents::LaunchMode,
     task_id: i64,
     expected_revision: i64,
     locale: Option<board_ui::BoardLocale>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct LinkAgentSession {
+    task_id: i64,
+    launch_id: String,
+    /// Actual session link from the current client. Never guess a URL.
+    session_url: String,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -434,7 +456,7 @@ impl Server {
             backups: Backups::start(store.clone())?,
             revision: Arc::new(board_ui::BoardRevision::new(&store)?),
             store,
-            tool_router: Self::tool_router(),
+            tool_router: Self::tool_router() + Self::management_router(),
         })
     }
 
@@ -466,6 +488,19 @@ impl Server {
     )]
     async fn get_task(&self, Parameters(input): Parameters<Detail>) -> CallToolResult {
         result(self.store.detail(input.task_id, input.before_event_id))
+    }
+
+    #[tool(
+        description = "Only when requested by a board handoff prompt, link the current session to that task before claiming. Requires the launch ID from the prompt."
+    )]
+    async fn link_agent_session(
+        &self,
+        Parameters(input): Parameters<LinkAgentSession>,
+    ) -> CallToolResult {
+        result(
+            self.store
+                .link_agent_session(input.task_id, &input.launch_id, &input.session_url),
+        )
     }
 
     #[tool(
@@ -517,6 +552,29 @@ impl Server {
     }
 
     #[tool(
+        title = "验收卡片",
+        description = "Show one interactive Signoff card inline in chat. Use card.kind task or review with a task id, defect or project with its id, ready for claimable tasks, or plan with local YYYY-MM-DD date. Read-only. Review shows the latest verification, never approves it.",
+        meta = MetaObject(Map::from_iter([("ui".into(), json!({ "resourceUri": CARD_URI }))])),
+        icons = vec![board_icon()]
+    )]
+    async fn show_card(&self, Parameters(input): Parameters<cards::ShowCard>) -> CallToolResult {
+        result(input.card.present(&self.store))
+    }
+
+    #[tool(description = "Read project totals for a conversation card.", meta = ui_only())]
+    async fn ui_project_overview(
+        &self,
+        Parameters(input): Parameters<ProjectId>,
+    ) -> CallToolResult {
+        result(self.store.project_overview(input.project_id))
+    }
+
+    #[tool(description = "Load project and tag choices for inline editors.", meta = ui_only())]
+    async fn ui_editor_options(&self) -> CallToolResult {
+        result(self.store.editor_options())
+    }
+
+    #[tool(
         title = "验收看板",
         description = "Open the interactive Signoff Board.",
         meta = widget_tool(),
@@ -528,7 +586,11 @@ impl Server {
 
     #[tool(description = "Read the board UI source for initial load or refresh.", meta = ui_only())]
     async fn ui_board_source(&self) -> CallToolResult {
-        result(board_ui::source())
+        result(board_ui::source().map(|source| {
+            json!({
+                "html": source.html, "draft_scope": self.revision.draft_scope(),
+            })
+        }))
     }
 
     #[tool(description = "Render Markdown for an unsaved board field preview.", meta = ui_only())]
@@ -749,7 +811,7 @@ impl Server {
     #[tool(description = "Convert the selected defect into one planned task and preserve the link.", meta = ui_only())]
     async fn ui_convert_defect(
         &self,
-        Parameters(input): Parameters<ConvertDefect>,
+        Parameters(input): Parameters<DefectVersion>,
     ) -> CallToolResult {
         result(
             self.store
@@ -803,16 +865,17 @@ impl Server {
         )
     }
 
-    #[tool(description = "Open a new Codex draft for the selected Ready task after the user clicks Start in Codex.", meta = ui_only())]
-    async fn ui_start_codex_task(
+    #[tool(description = "Prepare the selected Ready task for the chosen agent after a user click.", meta = ui_only())]
+    async fn ui_start_agent_task(
         &self,
-        Parameters(input): Parameters<StartCodexTask>,
+        Parameters(input): Parameters<StartAgentTask>,
     ) -> CallToolResult {
-        result(board_ui::start_codex_task(
+        result(agents::start_agent_task(
             &self.store,
             input.task_id,
             input.expected_revision,
             input.locale.unwrap_or_default(),
+            input.mode,
         ))
     }
 
@@ -906,7 +969,7 @@ impl Server {
 
     #[tool(description = "Open a Codex chat from a link clicked in the board.", meta = ui_only())]
     async fn ui_open_codex_chat(&self, Parameters(input): Parameters<SourceUrl>) -> CallToolResult {
-        result(board_ui::open_codex_chat(&input.url, None))
+        result(codex::open_codex_chat(&input.url, None))
     }
 
     #[tool(description = "Open the linked Codex chat with an unsent retry draft when the user clicks Continue fixing.", meta = ui_only())]
@@ -914,7 +977,7 @@ impl Server {
         &self,
         Parameters(input): Parameters<CodexDraft>,
     ) -> CallToolResult {
-        result(board_ui::open_codex_chat(&input.url, Some(&input.prompt)))
+        result(codex::open_codex_chat(&input.url, Some(&input.prompt)))
     }
 
     #[tool(
@@ -1034,7 +1097,7 @@ impl ServerHandler for Server {
     fn get_info(&self) -> ServerConfig {
         ServerConfig::new(ServerCapabilities::builder().enable_tools().enable_resources().build())
             .with_instructions(
-                "Use list_projects to discover configured projects (with repository, default branch, and notes). Find work with list_tasks(status=ready). Read the criteria, project context, return feedback, and release reason with get_task, then claim the task with claim_task. Generate a random UUID v4 for each new claim and request. Log progress while working. Refresh get_task before verification. If requirements_change is present, recheck the latest requirements and include its id as requirements_change_id. Verify every acceptance criterion and report actual evidence with record_verification. Include observed files, commits and tests in verification. Use report_defect or report_defects for human review and flag possible_duplicates. Use propose_subtasks for plans requiring human approval. Humans can convert defect reports, release claims, and provide sign-off through the board.",
+                "Use list_projects to discover configured projects (with repository, default branch, and notes). Find work with list_tasks(status=ready). Read the criteria, project context, return feedback, and release reason with get_task, then claim the task with claim_task. Generate a random UUID v4 for each new claim and request. Log progress while working. Refresh get_task before verification. If requirements_change is present, recheck the latest requirements and include its id as requirements_change_id. Verify every acceptance criterion and report actual evidence with record_verification. Include observed files, commits and tests in verification. Use report_defect or report_defects for human review and flag possible_duplicates. Use propose_subtasks for plans requiring human approval. Manage the board only at the user’s request. Use global_search, get_project, list_due_tasks and get_week to find work. Create ordinary tasks with create_task. Read the latest revision before editing. Never change requirements to make verification pass. Permanent deletion, defect conversion and closure require human confirmation via the client or board. Only the board can release a claim or sign off on a task. Use show_card for user-facing results after creating or editing a task, reporting a defect, or recording verification (review). Use it for requested project, ready or plan views. Skip cards for background reads and batch items.",
             )
     }
 
@@ -1046,7 +1109,10 @@ impl ServerHandler for Server {
         let resource = Resource::new(BOARD_URI, "signoff-board")
             .with_title(BOARD_TITLE)
             .with_mime_type(BOARD_MIME);
-        Ok(ListResourcesResult::with_all_items(vec![resource]))
+        let card = Resource::new(CARD_URI, "signoff-card")
+            .with_title(CARD_TITLE)
+            .with_mime_type(BOARD_MIME);
+        Ok(ListResourcesResult::with_all_items(vec![resource, card]))
     }
 
     async fn read_resource(
@@ -1054,13 +1120,18 @@ impl ServerHandler for Server {
         request: ReadResourceRequestParams,
         _: RequestContext<RoleServer>,
     ) -> Result<ReadResourceResponse, ErrorData> {
-        if request.uri != BOARD_URI {
+        if request.uri != BOARD_URI && request.uri != CARD_URI {
             return Err(ErrorData::resource_not_found("Unknown resource.", None));
         }
         // Tauri fills its placeholder at page load. The MCP host supplies its own CSP.
         let shell = BOARD_SHELL.replace(" nonce=\"__TAURI_SCRIPT_NONCE__\"", "");
+        let shell = if request.uri == CARD_URI {
+            shell.replacen("<html ", "<html data-inline ", 1)
+        } else {
+            shell
+        };
         Ok(ReadResourceResponse::Complete(ReadResourceResult::new(
-            vec![ResourceContents::text(shell, BOARD_URI).with_mime_type(BOARD_MIME)],
+            vec![ResourceContents::text(shell, request.uri).with_mime_type(BOARD_MIME)],
         )))
     }
 }

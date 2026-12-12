@@ -1,8 +1,8 @@
 use crate::{
-    AttachmentChanges, BoardScope, BoardSnapshot, CodexLaunch, Defect, Error, Page, Priority,
-    Result, Status, Store, Task, TaskContext, TaskDetail, TaskDraft, TaskEditOptions, TaskEvent,
-    TaskFilters, TaskPlacement, TaskReference, TaskRelations, TaskSchedule, TaskSource,
-    codex_chat_link, markdown, source::SourceLink,
+    AttachmentChanges, BoardScope, BoardSnapshot, Defect, Error, Page, Priority, Result, Status,
+    Store, Task, TaskContext, TaskDetail, TaskDraft, TaskEditOptions, TaskEvent, TaskFilters,
+    TaskPlacement, TaskReference, TaskRelations, TaskSchedule, TaskSource, markdown,
+    source::SourceLink,
 };
 use rusqlite::{Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
@@ -285,31 +285,6 @@ pub async fn preview_task_source(url: &str) -> Result<SourcePreview> {
     Ok(preview)
 }
 
-fn codex_chat_url(url: &str, prompt: Option<&str>) -> Result<url::Url> {
-    let canonical = codex_chat_link(url)
-        .ok_or_else(|| Error::Invalid("Enter a codex://threads/ chat link.".into()))?;
-    let mut url = url::Url::parse(&canonical).expect("canonical Codex chat link");
-    if let Some(prompt) = prompt {
-        if prompt.trim().is_empty() {
-            return Err(Error::Invalid("Enter a Codex draft prompt.".into()));
-        }
-        url.query_pairs_mut().append_pair("prompt", prompt);
-    }
-    Ok(url)
-}
-
-pub fn open_codex_chat(url: &str, prompt: Option<&str>) -> Result<CodexDraftOpened> {
-    let url = codex_chat_url(url, prompt)?;
-    open::that(url.as_str())
-        .map_err(|error| Error::Invalid(format!("Could not open the Codex chat: {error}")))
-        .map(|()| CodexDraftOpened { opened: true })
-}
-
-#[derive(Serialize)]
-pub struct CodexDraftOpened {
-    opened: bool,
-}
-
 #[derive(Clone, Copy, Default, Deserialize)]
 #[cfg_attr(feature = "mcp", derive(schemars::JsonSchema))]
 pub enum BoardLocale {
@@ -318,93 +293,6 @@ pub enum BoardLocale {
     English,
     #[serde(rename = "zh-CN")]
     Chinese,
-}
-
-pub fn start_codex_task(
-    store: &Store,
-    task_id: i64,
-    expected_revision: i64,
-    locale: BoardLocale,
-) -> Result<CodexDraftOpened> {
-    let launch = store.prepare_codex_launch(task_id, expected_revision)?;
-    let url = codex_launch_url(&launch, locale)?;
-    open::that(url.as_str())
-        .map_err(|error| Error::Invalid(format!("Could not open a new Codex draft: {error}")))?;
-    Ok(CodexDraftOpened { opened: true })
-}
-
-fn codex_launch_url(launch: &CodexLaunch, locale: BoardLocale) -> Result<url::Url> {
-    let CodexLaunch { task, launch_id } = launch;
-    let (instructions, description, criteria, full_brief) = match locale {
-        BoardLocale::English => (
-            format!(
-                concat!(
-                    "Work on Signoff Board task #{} — {}\n\n",
-                    "Read this chat’s UUID from CODEX_THREAD_ID in your command environment. ",
-                    "Call the Signoff Board MCP tool link_codex_session with task_id {}, launch_id {}, and thread_id set to that UUID. ",
-                    "Stop if linking fails. Use the task returned by the tool as the current brief. ",
-                    "Then claim the task through Signoff Board and record progress and verification there. Before verifying, refresh get_task and check for requirements_change. Include observed files, commits and tests in verification.\n"
-                ),
-                task.id, task.title, task.id, launch_id
-            ),
-            "Task description",
-            "Acceptance criteria",
-            "Use the full description and acceptance criteria from the MCP tool result.",
-        ),
-        BoardLocale::Chinese => (
-            format!(
-                concat!(
-                    "处理 Signoff Board 任务 #{}：{}\n\n",
-                    "从命令环境中的 CODEX_THREAD_ID 读取当前会话的 UUID。",
-                    "调用 Signoff Board MCP 工具 link_codex_session，传入 task_id {}、launch_id {}，并将 thread_id 设为这个 UUID。",
-                    "如果关联失败，请停止。以工具返回的任务内容为准。",
-                    "然后通过 Signoff Board 领取任务、记录进度并提交验收。验收前重新调用 get_task，核对 requirements_change。提交验收时用 files、commits 和 tests 记录实际改动和测试结果。\n"
-                ),
-                task.id, task.title, task.id, launch_id
-            ),
-            "任务描述",
-            "验收条件",
-            "请从 MCP 工具的返回结果读取完整任务描述和验收条件。",
-        ),
-    };
-    let mut prompt = format!(
-        "{instructions}\n## {description}\n{}\n\n## {criteria}\n",
-        task.description
-    );
-    for (index, criterion) in task.criteria.iter().enumerate() {
-        writeln!(prompt, "{}. {criterion}", index + 1).expect("writing to String is infallible");
-    }
-
-    let workspace = match task
-        .project
-        .as_ref()
-        .and_then(|project| project.repository.as_deref())
-    {
-        Some(repository) if Path::new(repository).is_absolute() => {
-            if !Path::new(repository).is_dir() {
-                return Err(Error::Invalid(
-                    "The project’s local repository directory was not found. Update the project before starting Codex.".into(),
-                ));
-            }
-            Some(("path", repository))
-        }
-        Some(repository) => Some(("originUrl", repository)),
-        None => None,
-    };
-    let with_prompt = |prompt: &str| {
-        let mut url = url::Url::parse("codex://new").expect("valid Codex deep link");
-        if let Some((key, value)) = workspace {
-            url.query_pairs_mut().append_pair(key, value);
-        }
-        url.query_pairs_mut().append_pair("prompt", prompt);
-        url
-    };
-    let url = with_prompt(&prompt);
-    // System URL launchers limit argument size. The link tool returns the full task.
-    if url.as_str().len() > 24 * 1024 {
-        return Ok(with_prompt(&format!("{instructions}\n{full_brief}")));
-    }
-    Ok(url)
 }
 
 pub struct BoardRevision {
@@ -432,6 +320,11 @@ impl BoardRevision {
             connection: Mutex::new(store.connect()?),
             draft_scope,
         })
+    }
+
+    // Cards need the draft namespace without triggering recurring task generation.
+    pub fn draft_scope(&self) -> &str {
+        &self.draft_scope
     }
 
     pub fn read(&self) -> Result<Revision> {
@@ -596,7 +489,8 @@ fn render_event(mut event: TaskEvent) -> BoardEvent {
 
 #[cfg(all(test, feature = "mcp"))]
 mod tests {
-    use super::{BoardLocale, codex_chat_url, codex_launch_url, github_item};
+    use super::{BoardLocale, github_item};
+    use crate::agents::codex::{codex_chat_url, codex_launch_url};
     use crate::{Error, ProjectDraft, Store, TaskContext, TaskDraft};
     use std::{
         collections::HashMap,
@@ -701,7 +595,7 @@ mod tests {
             .unwrap();
         let prepare = || {
             store
-                .prepare_codex_launch(task.id, task.edit_revision)
+                .prepare_agent_launch(task.id, task.edit_revision)
                 .unwrap()
         };
         let launch = prepare();
@@ -727,12 +621,12 @@ mod tests {
             .link_codex_session(task.id, &launch.launch_id, thread_id)
             .unwrap();
         assert_eq!(
-            linked.context.codex_url,
+            linked.context.session_url,
             Some(format!("codex://threads/{thread_id}"))
         );
         assert_eq!(linked.source.unwrap().url, source);
         assert!(matches!(
-            store.prepare_codex_launch(task.id, linked.edit_revision),
+            store.prepare_agent_launch(task.id, linked.edit_revision),
             Err(Error::Conflict(_))
         ));
         let claimed = store
@@ -752,7 +646,7 @@ mod tests {
                 )
                 .is_err()
         );
-        assert_eq!(claimed.context.codex_url, linked.context.codex_url);
+        assert_eq!(claimed.context.session_url, linked.context.session_url);
     }
 
     #[test]
@@ -771,7 +665,7 @@ mod tests {
         let prepare = || {
             let revision = store.detail(task.id, None).unwrap().task.edit_revision;
             store
-                .prepare_codex_launch(task.id, revision)
+                .prepare_agent_launch(task.id, revision)
                 .unwrap()
                 .launch_id
         };
@@ -835,7 +729,7 @@ mod tests {
             )
             .unwrap();
         let first = store
-            .prepare_codex_launch(task.id, task.edit_revision)
+            .prepare_agent_launch(task.id, task.edit_revision)
             .unwrap();
         let url = codex_launch_url(&first, BoardLocale::English).unwrap();
         let query: HashMap<_, _> = url.query_pairs().collect();
@@ -861,11 +755,11 @@ mod tests {
         );
         assert!(
             store
-                .prepare_codex_launch(task.id, task.edit_revision)
+                .prepare_agent_launch(task.id, task.edit_revision)
                 .is_err()
         );
         let second = store
-            .prepare_codex_launch(task.id, edited.edit_revision)
+            .prepare_agent_launch(task.id, edited.edit_revision)
             .unwrap();
         assert_ne!(first.launch_id, second.launch_id);
         store
@@ -873,7 +767,7 @@ mod tests {
             .unwrap();
         assert!(
             store
-                .prepare_codex_launch(task.id, edited.edit_revision)
+                .prepare_agent_launch(task.id, edited.edit_revision)
                 .is_err()
         );
         assert!(

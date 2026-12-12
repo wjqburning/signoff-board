@@ -30,8 +30,23 @@ const Current = createContext<Loaded & { id: string; base?: number | string; res
 
 function openDatabase(scope: string, clear: boolean): Promise<IDBDatabase> {
   return new Promise((resolve, reject) => {
-    const request = indexedDB.open("signoff-board.drafts." + scope, 1);
-    request.onupgradeneeded = () => {
+    const request = indexedDB.open("signoff-board.drafts." + scope, 2);
+    request.onupgradeneeded = ({ oldVersion }) => {
+      if (oldVersion === 1) {
+        const cursor = request.transaction!.objectStore("forms").openCursor();
+        cursor.onsuccess = () => {
+          const row = cursor.result;
+          if (!row) return;
+          const snapshot: Snapshot = row.value;
+          if ("codex_url" in snapshot.fields) {
+            snapshot.fields.session_url = snapshot.fields.codex_url;
+            delete snapshot.fields.codex_url;
+            row.update(snapshot);
+          }
+          row.continue();
+        };
+        return;
+      }
       request.result.createObjectStore("forms");
       request.result.createObjectStore("files");
     };
@@ -48,14 +63,15 @@ function openDatabase(scope: string, clear: boolean): Promise<IDBDatabase> {
   });
 }
 
-export function DraftProvider({ tool, restored, children }: { tool: Tool; restored: boolean; children: ReactNode }) {
+export function DraftProvider({ tool, scope, restored, children }: { tool: Tool; scope?: string; restored: boolean; children: ReactNode }) {
   const { t } = useI18n();
   const [failure, setFailure] = useState("");
   const [storage, setStorage] = useState<Storage | null>(null);
   useEffect(() => {
     let disposed = false;
     let connection: IDBDatabase | undefined;
-    void tool("ui_board_revision", {}).then(({ draft_scope }) => {
+    const namespace = scope ? Promise.resolve(scope) : tool("ui_board_revision", {}).then(value => value.draft_scope);
+    void namespace.then(draft_scope => {
       if (!draft_scope) throw new Error("Missing board identifier");
       return openDatabase(draft_scope, restored);
     }).then((db) => {
@@ -66,7 +82,7 @@ export function DraftProvider({ tool, restored, children }: { tool: Tool; restor
       }
     }).catch((cause: unknown) => setStorage({ error: errorMessage(cause) }));
     return () => { disposed = true; connection?.close(); };
-  }, [tool, restored]);
+  }, [tool, scope, restored]);
   return <Database.Provider value={storage}>
     {failure && <div className="error" role="alert">{failure} <button type="button" onClick={() => setFailure("")}>{t("Close")}</button></div>}
     {children}

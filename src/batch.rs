@@ -1,4 +1,4 @@
-use crate::{EditTarget, Error, NOW, Priority, Result, Store, history::Changes};
+use crate::{EditTarget, Editor, Error, NOW, Priority, Result, Store, history::Changes};
 use rusqlite::{OptionalExtension, Transaction, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -53,6 +53,10 @@ pub(super) fn archive_tasks(db: &Transaction<'_>, ids: &[i64]) -> Result<()> {
 
 impl Store {
     pub fn batch_tasks(&self, batch: BatchTasks) -> Result<BatchResult> {
+        self.batch_edit(batch, Editor::Human)
+    }
+
+    pub fn batch_edit(&self, batch: BatchTasks, editor: Editor) -> Result<BatchResult> {
         let mut expected = HashMap::new();
         for task in batch.tasks {
             if expected
@@ -134,7 +138,7 @@ impl Store {
             let (assignment, value) = match batch.action {
                 BatchAction::SetPriority { priority } => ("priority = ?1", Some(priority as i64)),
                 BatchAction::SetProject { .. } | BatchAction::RemoveProject => (
-                    "project_id = ?1, codex_launch_id = CASE WHEN codex_url IS NOT NULL THEN codex_launch_id END",
+                    "project_id = ?1, session_launch_id = CASE WHEN session_url IS NOT NULL THEN session_launch_id END",
                     project.map(|p| p.0),
                 ),
                 BatchAction::Archive => unreachable!(),
@@ -148,7 +152,7 @@ impl Store {
                 return Err(Error::Conflict(STALE));
             }
             for (id, edits) in changes {
-                edits.save(&tx, EditTarget::Task(id), None)?;
+                edits.save(&tx, EditTarget::Task(id), None, editor)?;
             }
         }
         tx.commit()?;

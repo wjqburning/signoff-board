@@ -11,7 +11,7 @@ A local task manager for developers who work on their own and with coding agents
 Plan work, triage defects and review evidence from the desktop or the Codex sidebar.
 Both views share one SQLite database on your machine.
 
-[Quick start](#quick-start) · [Connect Codex](#connect-codex) · [User guide](docs/guide.md) · [Backups and upgrades](docs/data.md) · [Changelog](CHANGELOG.md) · [Feature checklist](TODO.md)
+[Quick start](#quick-start) · [Connect an agent](#connect-an-agent) · [User guide](docs/guide.md) · [Backups and upgrades](docs/data.md) · [Changelog](CHANGELOG.md) · [Feature checklist](TODO.md)
 
 ![Dashboard with sample projects, planned work and tasks awaiting review](docs/images/dashboard.png)
 
@@ -55,7 +55,7 @@ In your downloads folder, replace `FILE` with the installer filename. Compare th
 - **Linux** packages are unsigned. Use `sudo apt install ./FILE.deb` or `sudo dnf install ./FILE.rpm` with the actual filename. For AppImage, run `chmod +x ./FILE.AppImage`, then `./FILE.AppImage`. Keep your system’s signature checks enabled.
 
 The first launch opens **Dashboard**. Choose **New task** and enter a title.
-You can start using the desktop app without configuring Codex.
+You can start using the desktop app without configuring an agent.
 System notifications and repository shortcuts are currently macOS-only.
 
 ### Build from source
@@ -108,7 +108,13 @@ git push origin refs/tags/v0.1.0
 CI runs the tests and package builds in parallel. It installs the DMGs, Windows setup and DEB, and extracts the RPM and AppImage on Ubuntu. For each package it checks that the desktop UI refreshes a temporary board and the bundled MCP helper works. After all checks pass and the tag still points to the tested commit, CI generates and verifies `SHA256SUMS`, then publishes it with the six installers and release notes.
 If an upload fails, check for an unpublished draft before retrying.
 
-## Connect Codex
+## Connect an agent
+
+Open **Settings → Agent management** in the desktop app. Choose a default client and select **Preview MCP setup**. Check the helper path and destination before choosing **Configure MCP**. Restart the client and ask it to list your projects. If you already use the Codex plugin, update its helper in place and skip registration.
+
+The [handoff guide](docs/guide.md#hand-off-a-task) covers Codex, Claude Code, Cursor, Gemini CLI, Antigravity and other stdio MCP clients. Use a matching desktop and helper version. [Back up existing boards before upgrading](docs/data.md#upgrade-an-existing-board).
+
+### Connect Codex
 
 Register **one** MCP server. On Windows, pass the full path to `signoff-mcp.exe`
 in the installation directory. DEB and RPM installations use `/usr/bin/signoff-mcp`.
@@ -143,6 +149,7 @@ The desktop window can be closed while the MCP server is running.
 
 - [Using the board](docs/guide.md) covers daily planning, projects, tasks, defects and attachments.
 - [Agent workflow](docs/guide.md#agent-workflow) explains claims, progress, verification and human review.
+- [Manage the board through MCP](docs/guide.md#manage-the-board-through-mcp) lists editing, planning, search, attachment and confirmation tools.
 - [Local data](docs/data.md) lists database paths, backup and restore steps, local drafts and migrations.
 - [Feature checklist and test notes](TODO.md) tracks completed features and remaining manual checks.
 

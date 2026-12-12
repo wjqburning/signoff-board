@@ -1,4 +1,4 @@
-use crate::{Error, Result, codex_chat_link};
+use crate::{Error, Result, agents::codex::codex_chat_link};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

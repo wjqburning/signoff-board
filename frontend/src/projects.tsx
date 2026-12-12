@@ -41,15 +41,31 @@ export function ProjectCardHeader({ project, focusId, disabled, onOpen }: {
   </button>;
 }
 
+export function ProjectMetrics({ project }: { project: ProjectOverview }) {
+  const { t } = useI18n();
+  return <dl className="project-metrics">
+    <div><dt>{t("Unfinished tasks")}</dt><dd>{project.unfinished_count}</dd></div>
+    <div><dt>{t("Pending defects")}</dt><dd>{project.pending_defect_count}</dd></div>
+    <div><dt>{t("Overdue tasks")}</dt>
+      <dd className={project.overdue_count > 0 ? "overdue-total" : undefined}>{project.overdue_count}</dd>
+    </div>
+  </dl>;
+}
+
+export function ProjectProgress({ project }: { project: ProjectOverview }) {
+  const { t } = useI18n();
+  const percent = project.task_count ? Math.round(project.completed_count * 100 / project.task_count) : 0;
+  return <label className="completion"><progress max="100" value={percent} />
+    {project.completed_count}/{project.task_count} · {percent}% {t("Done")}</label>;
+}
+
 export function ProjectTools({ project, pending, apply }: {
   project: ProjectOverview; pending: boolean; apply: (action: ProjectAction) => void;
 }) {
   const { t } = useI18n();
-  const percent = project.task_count ? Math.round(project.completed_count * 100 / project.task_count) : 0;
   const project_id = project.id;
   return <div className="project-tools">
-    <label className="completion"><progress max="100" value={percent} />
-      {project.completed_count}/{project.task_count} · {percent}% {t("Done")}</label>
+    <ProjectProgress project={project} />
     <div className="actions">
       <button className="compact-button" type="button" disabled={pending} aria-pressed={project.favorite}
         onClick={() => apply({ kind: "favorite", project_id, value: !project.favorite })}>
@@ -60,7 +76,7 @@ export function ProjectTools({ project, pending, apply }: {
     </div>
     {project.repository_shortcuts && <details>
       <summary>{t("Open repository")}</summary>
-      <div className="actions">{([["finder", "Finder"], ["terminal", t("Terminal")], ["editor", "VS Code"], ["codex", "Codex"]] as const)
+      <div className="actions">{([["finder", "Finder"], ["terminal", t("Terminal")], ["editor", "VS Code"], ["codex", "Codex"], ["cursor", "Cursor"], ["antigravity", "Antigravity"]] as const)
         .map(([app, label]) => <button key={app} className="compact-button" type="button" disabled={pending}
           onClick={() => apply({ kind: "open_repository", project_id, app })}>{label}</button>)}</div>
     </details>}
@@ -155,13 +171,7 @@ export function Projects({ showArchived, setShowArchived, projects, mode, onMode
                 return (
                   <li className="project-item" key={project.id}>
                     <ProjectCardHeader project={project} focusId={`project-card-${project.id}`} disabled={pending} onOpen={onOpen} />
-                    <dl className="project-metrics">
-                      <div><dt>{t("Unfinished tasks")}</dt><dd>{project.unfinished_count}</dd></div>
-                      <div><dt>{t("Pending defects")}</dt><dd>{project.pending_defect_count}</dd></div>
-                      <div><dt>{t("Overdue tasks")}</dt>
-                        <dd className={project.overdue_count > 0 ? "overdue-total" : undefined}>{project.overdue_count}</dd>
-                      </div>
-                    </dl>
+                    <ProjectMetrics project={project} />
                     <div className="project-summary"><ProjectInfo project={project} /></div>
                     <ProjectTools project={project} pending={pending} apply={action => void run(async () => {
                       await tool("ui_plan", { action });

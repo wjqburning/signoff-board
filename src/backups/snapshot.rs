@@ -193,8 +193,8 @@ pub(super) fn restore(
          INSERT INTO main.projects SELECT * FROM incoming.projects;
          INSERT INTO main.tasks SELECT * FROM incoming.tasks;
          -- Pending launches belong to the original board state, not the restored one.
-         UPDATE main.tasks SET codex_launch_id = NULL
-           WHERE codex_url IS NULL AND codex_launch_id IS NOT NULL;
+         UPDATE main.tasks SET session_launch_id = NULL
+           WHERE session_url IS NULL AND session_launch_id IS NOT NULL;
          INSERT INTO main.task_templates SELECT * FROM incoming.task_templates;
          INSERT INTO main.recurrences SELECT * FROM incoming.recurrences;
          INSERT INTO main.subtask_proposals SELECT * FROM incoming.subtask_proposals;

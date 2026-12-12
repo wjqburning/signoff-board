@@ -20,7 +20,7 @@ absolute path for both processes to use a separate data file.
 1. Stop the desktop app and all MCP processes that use the database.
 2. Make a consistent SQLite backup of the database and keep it with the previous binaries.
 3. Upgrade the desktop app and MCP helper together. The first process to start applies pending migrations in one transaction. If a migration fails, SQLite rolls back the transaction. Correct the error and retry.
-4. Verify the board and create a new backup. Version 17 can import only backups with the same schema.
+4. Verify the board and create a new backup. Version 18 imports only schema 18 backups. Restore older snapshots with the matching binaries first, then upgrade.
 
 To roll back, stop both clients and restore the pre-upgrade backup with the
 previous binaries. Keep a separate copy of any work done after the upgrade.
@@ -93,3 +93,7 @@ Schema 17 adds project favorites and archive
 flags, manual board positions, task templates, recurrence rules and subtask
 proposals. Existing projects start active and unpinned. Existing cards keep
 their default ordering until dragged.
+
+Schema 18 renames `tasks.codex_url` and `tasks.codex_launch_id` to `session_url` and `session_launch_id`. It preserves links and tokens and updates session field names in edit history once. Compare the number of tasks and non-null values in both columns before and after upgrading. Check `PRAGMA integrity_check` and `PRAGMA foreign_key_check`. Update MCP clients to use `context.session_url`, `changes.session_url` and `session_linked`. The Codex draft callback still accepts `link_codex_session`.
+
+Each UI host upgrades its own local drafts on first open. Close all older views first. Submit or copy any important drafts before upgrading because SQLite backups exclude drafts and earlier clients cannot read the newer draft format.

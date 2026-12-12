@@ -2595,12 +2595,12 @@ summary:hover::before {
   transform: none;
 }
 
-.project-open:focus-visible {
+.project-item .project-open:focus-visible {
   outline: none;
 }
 
 /* Expand the title button over the card, leaving links and actions independent. */
-.project-open::after {
+.project-item .project-open::after {
   content: "";
   position: absolute;
   inset: 0;
@@ -3138,3 +3138,57 @@ summary:hover::before {
   margin: 0;
 }
 [data-layout="list"] .project-tools .completion, .project-info .completion { flex: 1 1 180px; }
+
+.agent-preferences {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 260px), 1fr));
+  gap: 12px;
+}
+.agent-handoff .field { display: flex; align-items: center; gap: 6px; }
+.agent-handoff .choice { inline-size: auto; }
+.handoff-notice { display: grid; gap: 6px; min-width: 0; }
+.actionable-card > .handoff-notice, .actionable-card > [role="status"] { padding: 0 12px 12px; }
+.handoff-notice textarea { width: 100%; }
+
+/* Inline MCP Apps resize to their content, with scrolling supplied by the host. */
+:root[data-inline]:not(:has(body[data-scroll-locked])) { overflow-y: auto; }
+:root[data-inline] body { background: transparent; }
+:root[data-inline] .app { max-inline-size: 760px; padding: 4px; }
+:root[data-inline] .page-title h2, .conversation-card h2 {
+  font-size: 16px;
+  line-height: 1.4;
+  overflow-wrap: anywhere;
+}
+.conversation-card {
+  padding: 12px 14px 14px;
+  color: var(--ink);
+  background: var(--surface);
+  border: 1px solid var(--line);
+  border-radius: 14px;
+  overflow-wrap: anywhere;
+}
+.conversation-card > header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin-block-end: 6px;
+  font-size: 12px;
+  font-weight: 600;
+  color: var(--muted);
+}
+.conversation-card > .links {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 10px;
+}
+.conversation-card .card-excerpt {
+  max-height: 9em;
+  overflow: auto;
+  font-size: 13px;
+}
+.conversation-card .lane { min-width: 0; }
+.conversation-card .lane-cards { max-height: 460px; overflow: auto; padding: 4px; }
+.conversation-card > .links > .actions { margin-block-start: 4px; }
+.conversation-card .project-open { width: 100%; }
+.conversation-card .verification { max-height: 300px; overflow: auto; }
+.conversation-card .review-form textarea { min-height: 58px; }

@@ -21,6 +21,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("migrations/015-edit-history.sql"),
     include_str!("migrations/016-task-tags.sql"),
     include_str!("migrations/017-planning.sql"),
+    include_str!("migrations/018-agent-sessions.sql"),
 ];
 pub(super) const SCHEMA_VERSION: i64 = MIGRATIONS.len() as i64;
 
@@ -197,6 +198,38 @@ fn derive_project_name(repository: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn preserves_sessions_and_only_renames_history_fields() -> Result<()> {
+        let mut db = Connection::open_in_memory()?;
+        for sql in &MIGRATIONS[..17] {
+            db.execute_batch(sql)?;
+        }
+        db.execute_batch(r#"
+            PRAGMA user_version = 17;
+            INSERT INTO tasks(title,description,criteria_json,status,created_at,updated_at,codex_url,codex_launch_id)
+              VALUES ('A','brief','["test"]','ready','now','now','codex://threads/0193bc53-78d1-7e9b-81dd-8628596d1e1b','linked'),
+                     ('B','brief','["test"]','ready','now','now',NULL,'pending');
+            INSERT INTO edit_history(task_id,actor,created_at,changes_json)
+              VALUES (1,'Human','now','[{"field":"title","before":"codex_url","after":"title"},{"field":"codex_url","before":"","after":"codex_url"}]');
+        "#)?;
+        apply(&mut db)?;
+        apply(&mut db)?;
+        let sessions: String = db.query_row(
+            "SELECT json_group_array(json_array(session_url,session_launch_id) ORDER BY id) FROM tasks",
+            [], |r| r.get(0))?;
+        assert_eq!(
+            sessions,
+            r#"[["codex://threads/0193bc53-78d1-7e9b-81dd-8628596d1e1b","linked"],[null,"pending"]]"#
+        );
+        let changes: String =
+            db.query_row("SELECT changes_json FROM edit_history", [], |r| r.get(0))?;
+        assert_eq!(
+            changes,
+            r#"[{"field":"title","before":"codex_url","after":"title"},{"field":"session_url","before":"","after":"codex_url"}]"#
+        );
+        Ok(())
+    }
 
     #[test]
     fn rejects_unknown_versions_without_initializing_the_database() -> Result<()> {

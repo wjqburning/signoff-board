@@ -329,7 +329,7 @@ export function Defects({ view, pageId, viewRef, active, pending, projects, defa
   }
 
   return <AppPage id={pageId} title={title} titleRef={heading}
-    back={{ label: t(route.kind === "edit" || previousDefect ? "Back to defect" : origin?.page === "search" ? "Back to search" : origin?.page === "dashboard" ? "Back to dashboard" : origin ? "Back to project" : "Back to defects"), onClick: back, disabled: pending }}
+    back={{ label: t(route.kind === "edit" || previousDefect ? "Back to defect" : origin?.page === "card" ? "Back to card" : origin?.page === "search" ? "Back to search" : origin?.page === "dashboard" ? "Back to dashboard" : origin ? "Back to project" : "Back to defects"), onClick: back, disabled: pending }}
     actions={route.kind === "detail" && defect && <>
       <button type="button" disabled={pending} onClick={() => go({ ...route, kind: "edit", id: defect.id })}>
         <EditIcon />{t("Edit defect")}

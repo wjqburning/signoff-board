@@ -77,7 +77,114 @@ def check_planning(call, tools):
     assert not detail().get("recurrence")
 
 
-def smoke(binary, directory, *, live_ui=False):
+def check_management(call, tools, png, database):
+    names = """global_search get_project create_project update_project delete_project
+               create_task edit_task batch_tasks list_archived_tasks unarchive_task delete_archived_task
+               list_due_tasks get_week list_defects get_defect edit_defect add_attachments
+               convert_defect close_defect"""
+    for name in names.split():
+        assert tools[name].get("_meta", {}).get("ui") is None, name
+    for name, tool in tools.items():
+        if name.startswith("ui_"):
+            assert tool["_meta"]["ui"]["visibility"] == ["app"], name
+
+    yes = {"action": "accept", "content": {"confirm": True}}
+    no = {"action": "accept", "content": {"confirm": False}}
+    project = call("create_project", {"name": "Orchid", "notes": "Keep", "default_branch": "main"})
+    scope = {"project_id": project["id"]}
+    version = {**scope, "expected_updated_at": project["updated_at"]}
+    rename = {**version, "changes": {"name": "Orchid team", "default_branch": None}}
+    updated = call("update_project", rename)
+    assert updated["notes"] == "Keep" and not updated.get("default_branch")
+    call("update_project", rename, error=True)
+    call("delete_project", version, error=True)
+    version["expected_updated_at"] = updated["updated_at"]
+
+    new = {**scope, "title": "Orchid task", "request_id": str(uuid.uuid4()), "context": {"branch": "feature"}}
+    task = call("create_task", new)
+    assert task["status"] == "planned" and task["priority"] == "normal"
+    assert call("create_task", new) == task
+    call("create_task", {**new, "placement": {"status": "planned", "priority": "high"}}, error=True)
+    key = {"task_id": task["id"]}
+
+    def task_version(t):
+        return {"task_id": t["id"], "expected_revision": t["edit_revision"]}
+
+    schedule = {"planned_date": "2028-02-28", "due_date": "2028-02-29"}
+    patch = {**task_version(task), "changes": {"schedule": schedule, "priority": "high", "tags": ["release"]}}
+    task = call("edit_task", patch)
+    assert task["project"]["id"] == project["id"] and task["context"]["branch"] == "feature"
+    assert task["priority"] == "high" and task["tags"] == ["release"]
+    call("edit_task", patch, error=True)
+    assert call("create_task", new)["id"] == task["id"]
+    for period, date in (("planned_today", "2028-02-28"), ("due_today", "2028-02-29"), ("overdue", "2028-03-01")):
+        page = call("list_due_tasks", {"date": date, "period": period, "filters": scope})
+        assert [t["id"] for t in page["items"]] == [task["id"]]
+    (lane,) = call("get_week", {"date": "2028-03-01", "filters": scope})["lanes"]
+    assert lane["date"] == "2028-02-29" and lane["page"]["items"][0]["id"] == task["id"]
+    task = call("edit_task", {**task_version(task), "changes": {"schedule": {"due_date": None}}})
+    assert "due_date" not in task and task["planned_date"] == "2028-02-28"
+    log = {"name": "example.log", "data": base64.b64encode(b"sample").decode()}
+    files = {"target": {"task": task["id"]}, "expected_revision": task["edit_revision"]}
+    call("add_attachments", {**files, "files": [log, {"name": "bad", "data": "!"}]}, error=True)
+    assert not call("get_task", key)["attachments"]
+    task = call("add_attachments", {**files, "files": [log]})
+    call("add_attachments", {**files, "files": [log]}, error=True)
+    assert [item["name"] for item in call("get_task", key)["attachments"]] == ["example.log"]
+    assert call("ui_edit_history", {"target": files["target"]})["items"][0]["actor"] == "Agent"
+
+    defect = call("report_defect", {"request_id": str(uuid.uuid4()), "agent": "Smoke",
+                                   "draft": {**scope, "title": "Orchid issue", "description": "Evidence"}})
+    defect_key = {"defect_id": defect["id"]}
+
+    def defect_version(d):
+        return {**defect_key, "expected_revision": d["edit_revision"]}
+
+    edit = {**defect_version(defect), "changes": {"severity": "major"}}
+    defect = call("edit_defect", edit)
+    assert defect["description"] == "Evidence" and defect["status"] == "needs_review"
+    call("edit_defect", edit, error=True)
+    assert call("list_defects", {"severity": "major"})["items"][0]["id"] == defect["id"]
+    defect = call("add_attachments", {"target": {"defect": defect["id"]}, "expected_revision": defect["edit_revision"],
+                                      "files": [{"name": "screen.png", "data": png}]})
+    assert {hit["kind"] for hit in call("global_search", {"query": "Orchid"})["items"]} == {"task", "project", "defect"}
+    snapshot = call("get_project", scope)
+    assert snapshot["task_count"] == snapshot["defect_count"] == 1
+    call("convert_defect", defect_version(defect), answer={"action": "decline"}, error=True)
+    assert not call("get_defect", defect_key)["task_id"]
+    linked = call("convert_defect", defect_version(defect), answer=yes)
+    assert call("get_task", {"task_id": linked["id"]})["attachments"] == defect["attachments"]
+    call("close_defect", defect_version(call("get_defect", defect_key)), error=True)
+    for action in ("start", "complete"):
+        linked = call("ui_advance_task", {**task_version(linked), "action": action})
+    verify = defect_version(call("get_defect", defect_key))
+    call("close_defect", verify, answer=no, error=True)
+    assert call("close_defect", verify, answer=yes)["status"] == "closed"
+
+    def archive(t):
+        batch = {"tasks": [task_version(t)], "action": {"kind": "archive"}}
+        assert call("batch_tasks", {"batch": batch}) == {"changed": 1}
+        (entry,) = call("list_archived_tasks", {})["items"]
+        return task_version(entry)
+
+    restored = call("unarchive_task", archive(linked))
+    archived = archive(restored)
+    call("delete_archived_task", archived, answer={"action": "cancel"}, error=True)
+    assert call("delete_archived_task", archived, answer=yes)["deleted"]
+    assert not call("list_archived_tasks", {})["items"]
+
+    def concurrent_update():
+        with closing(sqlite3.connect(database)) as db, db:
+            db.execute("UPDATE projects SET updated_at = '2028-03-01T00:00:00.000Z' WHERE id = ?", (project["id"],))
+        return yes
+
+    call("delete_project", version, answer=concurrent_update, error=True)
+    version["expected_updated_at"] = call("get_project", scope)["project"]["updated_at"]
+    assert call("delete_project", version, answer=yes)["deleted"]
+    assert not call("get_task", key)["task"].get("project")
+
+
+def smoke(binary, directory, *, live_ui=False, management=False):
     database = pathlib.Path(directory) / "board.sqlite3"
     environment = {**os.environ, "SIGNOFF_BOARD_DB": str(database)}
     environment.pop("SIGNOFF_BOARD_UI_SOURCE", None)
@@ -97,7 +204,7 @@ def smoke(binary, directory, *, live_ui=False):
     ) as server:
         next_id = 0
 
-        def request(method, params=None, *, notification=False):
+        def request(method, params=None, *, notification=False, answer=None):
             nonlocal next_id
             message = {"jsonrpc": "2.0", "method": method}
             if params is not None:
@@ -109,18 +216,28 @@ def smoke(binary, directory, *, live_ui=False):
             if notification:
                 return None
             response = json.loads(server.stdout.readline())
+            if answer is not None:
+                assert response.get("method") == "elicitation/create", response
+                form = response["params"]
+                assert "#" in form["message"]
+                assert form["requestedSchema"]["properties"]["confirm"]["type"] == "boolean"
+                if callable(answer):
+                    answer = answer()
+                reply = {"jsonrpc": "2.0", "id": response["id"], "result": answer}
+                print(json.dumps(reply), file=server.stdin, flush=True)
+                response = json.loads(server.stdout.readline())
             assert response["id"] == next_id and "error" not in response, response
             return response["result"]
 
-        def call(name, arguments, *, error=False):
-            result = request("tools/call", {"name": name, "arguments": arguments})
+        def call(name, arguments, *, error=False, answer=None):
+            result = request("tools/call", {"name": name, "arguments": arguments}, answer=answer)
             assert bool(result.get("isError")) == error, result
             return result.get("structuredContent")
 
         try:
             request("initialize", {
                 "protocolVersion": "2025-11-25",
-                "capabilities": {},
+                "capabilities": {"elicitation": {"form": {}}} if management else {},
                 "clientInfo": {"name": "signoff-smoke", "version": "0.1.0"},
             })
             request("notifications/initialized", {}, notification=True)
@@ -172,19 +289,35 @@ def smoke(binary, directory, *, live_ui=False):
             assert tools["ui_open_codex_draft"]["_meta"]["ui"]["visibility"] == ["app"]
             call("ui_open_codex_draft", {"url": "codex://new", "prompt": "Retry"}, error=True)
             call("ui_open_codex_draft", {"url": f"codex://threads/{uuid.uuid4()}", "prompt": " "}, error=True)
-            assert tools["ui_start_codex_task"]["_meta"]["ui"]["visibility"] == ["app"]
+            assert tools["ui_start_agent_task"]["_meta"]["ui"]["visibility"] == ["app"]
             assert tools["ui_create_project"]["_meta"]["ui"]["visibility"] == ["app"]
             assert tools["ui_project_snapshot"]["_meta"]["ui"]["visibility"] == ["app"]
             assert tools["ui_update_project"]["_meta"]["ui"]["visibility"] == ["app"]
             assert tools["ui_delete_project"]["_meta"]["ui"]["visibility"] == ["app"]
             assert "list_projects" in tools
-            assert "link_codex_session" in tools
+            assert "link_codex_session" in tools and "link_agent_session" in tools
+            assert "ui_agent_setup" not in tools
             assert "create_task_from_source" in tools
-            uri = request("resources/list")["resources"][0]["uri"]
+            resources = {r["uri"] for r in request("resources/list")["resources"]}
+            uri = board["ui"]["resourceUri"]
+            card_uri = "ui://signoff-board/card.html"
+            assert uri in resources and card_uri in resources
+            assert tools["show_card"]["_meta"] == {"ui": {"resourceUri": card_uri}}
+            inline = request("resources/read", {"uri": card_uri})["contents"][0]
+            assert inline["mimeType"] == "text/html;profile=mcp-app"
+            assert inline["uri"] == card_uri and "<html data-inline" in inline["text"]
+            assert "ui/notifications/tool-result" in inline["text"]
+            assert "__TAURI_SCRIPT_NONCE__" not in inline["text"]
+            for name in ("ui_editor_options", "ui_project_overview"):
+                assert tools[name]["_meta"]["ui"]["visibility"] == ["app"]
             resource = request("resources/read", {"uri": uri})["contents"][0]
+            assert "<html data-inline" not in resource["text"]
             assert resource["mimeType"] == "text/html;profile=mcp-app"
             assert "ui_board_source" in resource["text"] and "tools/call" in resource["text"]
 
+            if management:
+                check_management(call, tools, encoded, database)
+                return
             if live_ui:
                 assert call("ui_board_source", {})["html"] == first
                 source.write_text(second, encoding="utf-8")
@@ -195,6 +328,14 @@ def smoke(binary, directory, *, live_ui=False):
                 assert call("ui_board_source", {})["html"] == first
                 return
 
+            def show(kind, **fields):
+                target = {"kind": kind, **fields}
+                reply = request("tools/call", {"name": "show_card", "arguments": {"card": target}})
+                output = reply["structuredContent"]
+                assert not reply.get("isError") and output["card"] == target
+                assert json.loads(reply["content"][0]["text"]) == output
+                return output["summary"]
+
             assert "registerSignoffBoard" in call("ui_board_source", {})["html"]
             initial_revision = call("ui_board_revision", {})
             assert call("ui_board_revision", {}) == initial_revision
@@ -203,6 +344,11 @@ def smoke(binary, directory, *, live_ui=False):
                 "title": "MCP personal", "description": "", "criteria": [],
                 "placement": {"status": "planned", "priority": "high"},
             })
+            call("show_card", {"card": {"kind": "task", "id": 999999}}, error=True)
+            call("show_card", {"card": {"kind": "review", "id": personal["id"]}}, error=True)
+            call("show_card", {"card": {"kind": "plan", "date": "2027-02-29"}}, error=True)
+            assert show("task", id=personal["id"])["title"] == personal["title"]
+            assert show("ready")["items"] == []
             assert personal["status"] == "planned" and personal["priority"] == "high"
             assert call("list_tasks", {"status": "planned"})["items"][0]["id"] == personal["id"]
             assert call("list_tasks", {"status": "ready"})["items"] == []
@@ -240,7 +386,7 @@ def smoke(binary, directory, *, live_ui=False):
             task = call("ui_create_task", {
                 "title": "MCP smoke", "description": description, "criteria": original_criteria,
                 "project_id": project["id"],
-                "context": {"codex_url": working_chat},
+                "context": {"session_url": working_chat},
             })
             assert task["project"]["name"] == "Smoke Board"
             task_id = task["id"]
@@ -248,6 +394,10 @@ def smoke(binary, directory, *, live_ui=False):
             assert call("list_tasks", {"status": "ready", "filters": {"project_id": project["id"]}})["items"][0]["id"] == task_id
             ready = call("ui_board_snapshot", {"status": "ready"})["lanes"][0]
             assert ready["page"]["items"][0]["id"] == task_id
+            assert show("ready")["items"][0]["id"] == task_id
+            assert show("project", id=project["id"])["task_count"] == 1
+            assert call("ui_project_overview", {"project_id": project["id"]})["unfinished_count"] == 1
+            assert call("ui_editor_options", {})["projects"][0]["id"] == project["id"]
             assert call("ui_board_snapshot", {})["projects"][0]["task_count"] == 1
             claim_id = str(uuid.uuid4())
             claim = {"task_id": task_id, "claim_id": claim_id}
@@ -275,6 +425,9 @@ def smoke(binary, directory, *, live_ui=False):
             })
             assert passed["status"] == "in_review"
             raw = call("get_task", {"task_id": task_id})
+            card_review = show("review", id=task_id)
+            assert card_review["verification_id"] == raw["latest_verification"]["id"]
+            assert card_review["checks"] == verification["checks"]
             assert raw["task"]["description"] == description
             assert raw["task"]["criteria"] == original_criteria
             assert raw["latest_verification"]["verification_criteria"] == original_criteria
@@ -305,7 +458,7 @@ def smoke(binary, directory, *, live_ui=False):
             })
             returned = call("get_task", {"task_id": task_id})
             assert returned["task"]["status"] == "ready"
-            assert returned["task"]["context"]["codex_url"] == working_chat
+            assert returned["task"]["context"]["session_url"] == working_chat
             assert returned["latest_return"]["note"] == "Please include **fresh evidence**."
             interrupted = call("ui_dashboard_snapshot", dashboard_date)
             assert interrupted["interrupted"]["items"][0]["id"] == task_id
@@ -341,7 +494,7 @@ def smoke(binary, directory, *, live_ui=False):
             passed = call("record_verification", {
                 **new_claim, "request_id": str(uuid.uuid4()), "verification": verification,
             })
-            assert passed["context"]["codex_url"] == working_chat
+            assert passed["context"]["session_url"] == working_chat
             history = call("ui_verification_history", {
                 "task_id": task_id, "before_event_id": passed["latest_verification_id"],
             })
@@ -439,25 +592,31 @@ def smoke(binary, directory, *, live_ui=False):
             assert detail["task"]["source"] == preview["source"]
             assert "<strong>checks</strong>" in detail["task"]["description"]
 
-            launch = {"task_id": imported["id"], "expected_revision": imported["edit_revision"]}
-            call("ui_start_codex_task", {**launch, "expected_revision": -1}, error=True)
+            launch = {"mode": {"copy": "codex"}, "task_id": imported["id"], "expected_revision": imported["edit_revision"]}
+            call("ui_start_agent_task", {**launch, "expected_revision": -1}, error=True)
             thread_id = str(uuid.uuid4())
             link = {"task_id": imported["id"], "launch_id": str(uuid.uuid4()), "thread_id": thread_id}
             call("link_codex_session", link, error=True)
-            # The launch URL and its matching token are exercised in Rust. Seed the
-            # token here to test the MCP callback without opening a real user draft.
-            with closing(sqlite3.connect(database)) as connection, connection:
-                connection.execute("UPDATE tasks SET codex_launch_id = ? WHERE id = ?",
-                                   (link["launch_id"], imported["id"]))
+            handoff = call("ui_start_agent_task", launch)
+            assert handoff["kind"] == "prompt" and "link_codex_session" in handoff["prompt"]
+            with closing(sqlite3.connect(database)) as connection:
+                token, = connection.execute("SELECT session_launch_id FROM tasks WHERE id = ?",
+                                            (imported["id"],)).fetchone()
+            assert token in handoff["prompt"]
+            link["launch_id"] = token
+            generic = {"launch_id": token, "task_id": imported["id"], "session_url": "file:///private"}
+            call("link_agent_session", generic, error=True)
             before_link = call("ui_board_revision", {})
             linked = call("link_codex_session", link)
-            assert linked["context"]["codex_url"] == f"codex://threads/{thread_id}"
+            assert linked["context"]["session_url"] == f"codex://threads/{thread_id}"
             assert linked["source"]["url"] == chat_url and linked["criteria"] == imported["criteria"]
             assert linked["description"] == imported["description"]
             assert call("ui_board_revision", {}) != before_link
             assert call("link_codex_session", link) == linked
+            assert call("link_agent_session", {**generic, "session_url": linked["context"]["session_url"]}) == linked
+            call("link_agent_session", {**generic, "session_url": "https://example.org/thread"}, error=True)
             call("link_codex_session", {**link, "thread_id": str(uuid.uuid4())}, error=True)
-            call("ui_start_codex_task", {**launch, "expected_revision": linked["edit_revision"]}, error=True)
+            call("ui_start_agent_task", {**launch, "expected_revision": linked["edit_revision"]}, error=True)
             assert call("ui_delete_project", {"project_id": project["id"]}) == {"deleted": True}
             assert call("list_projects", {})["items"] == []
             assert "project" not in call("get_task", {"task_id": task_id})["task"]
@@ -481,16 +640,31 @@ def smoke(binary, directory, *, live_ui=False):
             call("ui_update_dependency", {**relation, "action": "add"})
             ready = {"status": "ready", "filters": {"query": child["title"]}}
             assert call("list_tasks", ready)["items"] == []
+            assert child["id"] not in [row["id"] for row in show("ready")["items"]]
             (blocked,) = call("list_tasks", {**ready, "include_blocked": True})["items"]
             assert blocked["waiting_on"][0]["id"] == parent["id"]
             claim = {"task_id": child["id"], "agent": "Codex", "claim_id": str(uuid.uuid4())}
             call("claim_task", claim, error=True)
-            call("ui_start_codex_task", {"task_id": child["id"], "expected_revision": child["edit_revision"]}, error=True)
+            call("ui_start_agent_task", {"mode": {"copy": "cursor"}, "task_id": child["id"], "expected_revision": child["edit_revision"]}, error=True)
             staged = call("ui_advance_task", {"task_id": parent["id"], "expected_revision": parent["edit_revision"], "action": "start"})
             call("ui_advance_task", {"task_id": parent["id"], "expected_revision": staged["edit_revision"], "action": "complete"})
             (available,) = call("list_tasks", ready)["items"]
             assert available["id"] == child["id"] and "waiting_on" not in available
+            handoff = call("ui_start_agent_task", {"mode": {"copy": "cursor"}, "task_id": child["id"],
+                           "expected_revision": available["edit_revision"], "locale": "zh-CN"})
+            assert "领取" in handoff["prompt"] and "CODEX_THREAD_ID" not in handoff["prompt"]
+            assert "Cursor" in handoff["prompt"] and "link_agent_session" in handoff["prompt"]
+            with closing(sqlite3.connect(database)) as connection:
+                token, = connection.execute("SELECT session_launch_id FROM tasks WHERE id = ?", (child["id"],)).fetchone()
+            assert token in handoff["prompt"]
+            session = {"task_id": child["id"], "launch_id": token, "session_url": "https://example.org/thread/42"}
+            call("link_agent_session", {**session, "launch_id": str(uuid.uuid4())}, error=True)
+            linked = call("link_agent_session", session)
+            assert linked["context"]["session_url"] == session["session_url"]
+            assert linked["edit_revision"] == available["edit_revision"] + 1
+            claim["agent"] = "Other MCP client"
             assert call("claim_task", claim)["status"] == "in_progress"
+            assert call("link_agent_session", session)["agent"] == claim["agent"]
 
             assert tools["ui_today_snapshot"]["_meta"]["ui"]["visibility"] == ["app"]
             due = call("ui_create_task", {
@@ -522,6 +696,7 @@ def smoke(binary, directory, *, live_ui=False):
             assert tools["ui_set_today_plan"]["_meta"]["ui"]["visibility"] == ["app"]
             plan = {"task_id": due["id"], "date": request_today["date"], "expected_revision": cleared["edit_revision"]}
             added = call("ui_set_today_plan", {**plan, "planned": True})
+            assert due["id"] in [item["id"] for item in show("plan", date=plan["date"])["items"]]
             assert added["planned_date"] == plan["date"] and "due_date" not in added
             home = call("ui_dashboard_snapshot", {**dashboard_date, "pages": {"planned": 1}})
             assert home["planned"]["items"][0]["id"] == due["id"] and home["overdue"]["total"] == 0
@@ -556,6 +731,7 @@ def smoke(binary, directory, *, live_ui=False):
                 "draft": {"title": "Observed defect", "description": "- **Evidence**: view jumps."},
             }
             defect = call("report_defect", report)
+            assert show("defect", id=defect["id"])["status"] == "needs_review"
             assert defect["task_id"] is None and defect["reporting_agent"] == "Smoke Agent"
             home = call("ui_dashboard_snapshot", {"date": "2028-03-01"})
             assert home["defects"]["items"][0]["id"] == defect["id"]
@@ -706,6 +882,10 @@ def smoke(binary, directory, *, live_ui=False):
                                                  "action": {"kind": "reopen", "reason": "Failure reproduced"}})
             assert reopened["status"] == "converted" and reopened["task_id"] == closed["task_id"]
             check_planning(call, tools)
+            # A host that cannot ask a human must never perform a destructive operation.
+            target = call("create_project", {"name": "No confirmation support"})
+            call("delete_project", {"project_id": target["id"], "expected_updated_at": target["updated_at"]}, error=True)
+            assert call("get_project", {"project_id": target["id"]})["project"]["name"] == target["name"]
         finally:
             server.stdin.close()
             try:
@@ -720,4 +900,6 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="signoff-mcp-") as directory:
         smoke(executable, directory)
         smoke(executable, directory, live_ui=True)
+    with tempfile.TemporaryDirectory(prefix="signoff-management-") as directory:
+        smoke(executable, directory, management=True)
     print("MCP smoke test passed.")

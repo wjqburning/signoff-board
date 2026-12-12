@@ -7,7 +7,7 @@ type Field = Edit["changes"][number]["field"];
 const labels: Record<Field, Message> = {
   title: "Title", description: "Description", criteria: "Acceptance criteria", tags: "Tags", priority: "Priority",
   due_date: "Due date", planned_date: "Planned date", project: "Project", branch: "Branch",
-  status: "Status", pr_url: "Pull request URL", codex_url: "Codex chat URL", severity: "Severity", attachments: "Attachments",
+  status: "Status", pr_url: "Pull request URL", session_url: "Agent session URL", severity: "Severity", attachments: "Attachments",
 };
 
 export function EditHistory({ target, tool }: { target: EditTarget; tool: Tool }) {

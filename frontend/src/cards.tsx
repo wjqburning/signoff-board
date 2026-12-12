@@ -3,6 +3,7 @@ import { useState, type FormEvent, type ReactNode } from "react";
 import { PriorityField, TaskDateField } from "./task-fields";
 import { defectStatusLabels, severityLabels, isPersonalWork, lanes, priorityLabels, type CardChanges, type DashboardSection, type DefectSummary, type DuePeriod, type TaskSummary, type ViewScope } from "./contract";
 import { Deadline, PlannedDate, Time } from "./controls";
+import { HandoffNotice, type useHandoff } from "./agents";
 import { useI18n } from "./i18n";
 import { BugIcon, CalendarIcon, ClockIcon, EditIcon, PlayIcon } from "./icons";
 
@@ -15,6 +16,7 @@ export interface PlanControls {
 export interface CardControls extends PlanControls {
   selection?: { revisions: ReadonlyMap<number, number>; toggle: (task: TaskSummary) => void };
   save: (task: TaskSummary, changes: CardChanges) => Promise<boolean>;
+  handoff: ReturnType<typeof useHandoff>["result"];
   delegate: (task: TaskSummary) => Promise<boolean>;
   start: (task: TaskSummary) => void;
 }
@@ -71,7 +73,6 @@ export function TaskCard({ insertBefore, task, onTask, scope, today, date, disab
   disabled?: boolean;
 }) {
   const { t } = useI18n();
-  const [delegated, setDelegated] = useState(false);
   const [editing, setEditing] = useState<TaskSummary | null>(null);
   const [first, ...others] = task.waiting_on ?? [];
   const waitingLabel = first && t(others.length ? "Waiting for {task} and {count} more" : "Waiting for {task}", {
@@ -89,8 +90,6 @@ export function TaskCard({ insertBefore, task, onTask, scope, today, date, disab
       <span className="card-meta">
         <span className="card-id">#{task.id}</span>
         {task.has_proposal && <span className="card-chip">{t("Subtask proposal")}</span>}
-        {delegated && !task.codex_linked && task.status === "ready" &&
-          <span role="status">{t("Send the draft in Codex to link this chat to the task.")}</span>}
         {scope !== "project-detail" && task.project && <span className="card-chip card-project">{task.project}</span>}
         {task.agent && <span className="card-chip card-agent">{task.agent}</span>}
         {(scope === "today" || scope === "dashboard" || scope === "project-detail" || date) && <span className="task-status" data-status={task.status}>
@@ -138,10 +137,10 @@ export function TaskCard({ insertBefore, task, onTask, scope, today, date, disab
   }}>
     {card}
     <div className="card-tools">
-      {task.status === "ready" && !task.codex_linked && !first &&
+      {task.status === "ready" && !task.session_linked && !first &&
         <button type="button" className="icon-button" disabled={controls.pending || !!editing}
-          title={t("Start in Codex")} aria-label={t("Start in Codex") + " · " + task.title}
-          onClick={() => void controls.delegate(task).then(setDelegated)}>
+          title={t("Hand off to agent")} aria-label={t("Hand off to agent") + " · " + task.title}
+          onClick={() => void controls.delegate(task)}>
           <svg className="icon" viewBox="0 0 16 16" stroke="currentColor" strokeWidth="1.5" fill="none" aria-hidden="true">
             <rect x="1.5" y="2.5" width="13" height="11" rx="3"/><path d="m4 5.5 2.5 2.5L4 10.5M8 10.5h4"/>
           </svg>
@@ -156,6 +155,7 @@ export function TaskCard({ insertBefore, task, onTask, scope, today, date, disab
         <EditIcon />
       </button>
     </div>
+    {task.status === "ready" && !task.session_linked && <HandoffNotice result={controls.handoff} task={task} />}
     {editing && <CardEditor task={editing} controls={controls} id={editorId} close={close}
       stale={task.edit_revision !== editing.edit_revision} />}
   </div>;

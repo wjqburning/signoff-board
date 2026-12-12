@@ -1,7 +1,7 @@
 use super::{
-    Attachment, AttachmentChanges, Error, NOW, PAGE_SIZE, PROJECT_PAGE_SIZE, Page, ProjectFilters,
-    Result, Store, Task, TaskContext, TaskDraft, TaskPlacement, attachments, ensure_project_exists,
-    identifier, optional, required, task_by_id,
+    Attachment, AttachmentChanges, DefectPatch, Editor, Error, NOW, PAGE_SIZE, PROJECT_PAGE_SIZE,
+    Page, ProjectFilters, Result, Store, Task, TaskContext, TaskDraft, TaskPlacement, attachments,
+    ensure_project_exists, identifier, optional, required, task_by_id,
 };
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
@@ -259,11 +259,41 @@ impl Store {
         draft: DefectDraft,
         attachments: AttachmentChanges,
     ) -> Result<Defect> {
+        self.patch_defect(
+            id,
+            expected_revision,
+            DefectPatch {
+                title: Some(draft.title),
+                description: Some(draft.description),
+                project_id: Some(draft.project_id),
+                severity: Some(draft.severity),
+            },
+            attachments,
+            Editor::Human,
+        )
+    }
+
+    pub fn patch_defect(
+        &self,
+        id: i64,
+        expected_revision: i64,
+        patch: DefectPatch,
+        attachments: AttachmentChanges,
+        editor: Editor,
+    ) -> Result<Defect> {
         let mut connection = self.connect()?;
         let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let defect = defect_by_id(&tx, id)?;
         defect.check_revision(expected_revision)?;
-        let draft = draft.validated()?;
+        let draft = DefectDraft {
+            title: patch.title.unwrap_or_else(|| defect.summary.title.clone()),
+            description: patch
+                .description
+                .unwrap_or_else(|| defect.description.clone()),
+            project_id: patch.project_id.unwrap_or(defect.summary.project_id),
+            severity: patch.severity.unwrap_or(defect.summary.severity),
+        }
+        .validated()?;
         if let Some(project_id) = draft.project_id {
             ensure_project_exists(&tx, project_id)?;
         }
@@ -280,7 +310,7 @@ impl Store {
         )?;
         attachments.apply(&tx, attachments::Owner::Defect(id))?;
         let updated = defect_by_id(&tx, id)?;
-        crate::history::defect_edit(&tx, &defect, &updated)?;
+        crate::history::defect_edit(&tx, &defect, &updated, editor)?;
         tx.commit()?;
         Ok(updated)
     }
@@ -345,7 +375,7 @@ impl Store {
                     // Keep the task and its evidence. Personal work may have no acceptance criteria.
                     tx.execute(&format!(
                         "UPDATE tasks SET status = CASE WHEN agent IS NULL THEN 'planned' ELSE 'ready' END,
-                         agent = NULL, claim_id = NULL, codex_launch_id = NULL, archived_at = NULL,
+                         agent = NULL, claim_id = NULL, session_launch_id = NULL, archived_at = NULL,
                          edit_revision = edit_revision + 1, updated_at = {NOW} WHERE id = ?1 AND status = 'done'"
                     ), [task_id])?;
                     super::insert_event(
@@ -374,7 +404,7 @@ impl Store {
             )?;
         }
         let updated = defect_by_id(&tx, id)?;
-        crate::history::defect_edit(&tx, &defect, &updated)?;
+        crate::history::defect_edit(&tx, &defect, &updated, Editor::Human)?;
         tx.commit()?;
         Ok(updated)
     }

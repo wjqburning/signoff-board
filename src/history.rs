@@ -1,5 +1,6 @@
 use crate::{
-    Attachment, Defect, NOW, Page, Result, Status, Store, Task, active_claim_event_id, column_error,
+    Attachment, Defect, Editor, NOW, Page, Result, Status, Store, Task, active_claim_event_id,
+    column_error,
 };
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -40,7 +41,7 @@ pub enum Field {
     Project,
     Branch,
     PrUrl,
-    CodexUrl,
+    SessionUrl,
     Severity,
     Status,
     Attachments,
@@ -169,6 +170,7 @@ impl Changes {
         db: &Connection,
         target: EditTarget,
         claim: Option<i64>,
+        editor: Editor,
     ) -> Result<()> {
         if self.0.is_empty() {
             return Ok(());
@@ -181,9 +183,9 @@ impl Changes {
         db.execute(
             &format!(
                 "INSERT INTO edit_history(task_id,defect_id,claim_event_id,actor,created_at,changes_json)
-                 VALUES(?1,?2,?3,'Human',{NOW},?4)"
+                 VALUES(?1,?2,?3,?5,{NOW},?4)"
             ),
-            params![task, defect, claim, changes],
+            params![task, defect, claim, changes,editor.name()],
         )?;
         Ok(())
     }
@@ -194,6 +196,7 @@ pub(crate) fn task_edit(
     old: &Task,
     new: &Task,
     old_files: Option<&[Attachment]>,
+    editor: Editor,
 ) -> Result<()> {
     let mut edits = Changes::default();
     edits.add(Field::Title, &old.title, &new.title);
@@ -218,9 +221,9 @@ pub(crate) fn task_edit(
     edits.optional(Field::Branch, &old.context.branch, &new.context.branch);
     edits.optional(Field::PrUrl, &old.context.pr_url, &new.context.pr_url);
     edits.optional(
-        Field::CodexUrl,
-        &old.context.codex_url,
-        &new.context.codex_url,
+        Field::SessionUrl,
+        &old.context.session_url,
+        &new.context.session_url,
     );
     if let Some(files) = old_files {
         edits.files(files, &crate::attachments::list(db, Some(new.id), None)?);
@@ -233,10 +236,15 @@ pub(crate) fn task_edit(
     } else {
         None
     };
-    edits.save(db, EditTarget::Task(new.id), claim)
+    edits.save(db, EditTarget::Task(new.id), claim, editor)
 }
 
-pub(crate) fn defect_edit(db: &Connection, old: &Defect, new: &Defect) -> Result<()> {
+pub(crate) fn defect_edit(
+    db: &Connection,
+    old: &Defect,
+    new: &Defect,
+    editor: Editor,
+) -> Result<()> {
     let mut edits = Changes::default();
     edits.add(Field::Title, &old.summary.title, &new.summary.title);
     edits.add(Field::Description, &old.description, &new.description);
@@ -250,5 +258,5 @@ pub(crate) fn defect_edit(db: &Connection, old: &Defect, new: &Defect) -> Result
     let project = |d: &Defect| d.summary.project_id.map(|id| format!("#{id}"));
     edits.optional(Field::Project, &project(old), &project(new));
     edits.files(&old.attachments, &new.attachments);
-    edits.save(db, EditTarget::Defect(new.summary.id), None)
+    edits.save(db, EditTarget::Defect(new.summary.id), None, editor)
 }

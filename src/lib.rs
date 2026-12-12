@@ -1,3 +1,4 @@
+pub mod agents;
 mod attachments;
 #[cfg(any(feature = "desktop", feature = "mcp", test))]
 pub mod backups;
@@ -7,6 +8,7 @@ pub mod board_ui;
 mod dashboard;
 mod defects;
 mod history;
+mod management;
 pub mod markdown;
 mod migrations;
 #[cfg(any(test, all(feature = "desktop", target_os = "macos")))]
@@ -25,6 +27,7 @@ pub use defects::{
     Defect, DefectAction, DefectDraft, DefectQuery, DefectStatus, DefectSummary, Severity,
 };
 pub use history::{Change, Edit, EditTarget, Field, RequirementsChange};
+pub use management::{DefectPatch, Editor, ProjectPatch, TaskPatch};
 pub use planning::{
     Cadence, PlanningAction, Proposal, ProposalInput, ProposedTask, Recurrence, RepositoryApp,
     TaskTemplate, TemplateAction, TemplateList,
@@ -50,6 +53,8 @@ const PROJECT_PAGE_SIZE: usize = 12;
 const EVENT_PAGE_SIZE: usize = 50;
 const VERIFICATION_PAGE_SIZE: usize = 10;
 const NOW: &str = "strftime('%Y-%m-%dT%H:%M:%fZ', 'now')";
+// Project timestamps are also concurrency tokens. Consecutive writes can share a clock tick.
+const NEXT_PROJECT_UPDATE: &str = "max(strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), strftime('%Y-%m-%dT%H:%M:%fZ',updated_at,'+0.001 seconds'))";
 const OPEN_DEADLINES: &str =
     "t.archived_at IS NULL AND t.status <> 'done' AND t.due_date IS NOT NULL";
 const TASK_FILTERS_SQL: &str = "
@@ -135,7 +140,7 @@ impl Priority {
     }
 }
 
-#[derive(Debug, Clone, Copy, Default, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize)]
 #[cfg_attr(feature = "mcp", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum InitialStatus {
@@ -144,7 +149,7 @@ pub enum InitialStatus {
     Ready,
 }
 
-#[derive(Debug, Clone, Default, Deserialize)]
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[cfg_attr(feature = "mcp", derive(schemars::JsonSchema))]
 pub struct TaskPlacement {
     #[serde(default)]
@@ -156,22 +161,16 @@ pub struct TaskPlacement {
     pub planned_date: Option<String>,
 }
 
-#[derive(Debug, Default, Deserialize)]
+#[derive(Debug, Default, PartialEq, Deserialize)]
 #[cfg_attr(feature = "mcp", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
 pub struct TaskSchedule {
     /// YYYY-MM-DD, null to clear, or omit to keep the deadline.
-    #[serde(default, deserialize_with = "date_update")]
+    #[serde(default, deserialize_with = "management::nullable")]
     pub due_date: Option<Option<String>>,
     /// YYYY-MM-DD, null to clear, or omit to keep the planned work date.
-    #[serde(default, deserialize_with = "date_update")]
+    #[serde(default, deserialize_with = "management::nullable")]
     pub planned_date: Option<Option<String>>,
-}
-
-// Serde otherwise treats both an omitted field and an explicit null as None.
-fn date_update<'de, D: serde::Deserializer<'de>>(
-    de: D,
-) -> std::result::Result<Option<Option<String>>, D::Error> {
-    Option::<String>::deserialize(de).map(Some)
 }
 
 #[derive(Debug, Deserialize)]
@@ -180,7 +179,7 @@ fn date_update<'de, D: serde::Deserializer<'de>>(
 pub struct CardChanges {
     pub priority: Option<Priority>,
     /// YYYY-MM-DD, null to clear, or omit to keep the deadline.
-    #[serde(default, deserialize_with = "date_update")]
+    #[serde(default, deserialize_with = "management::nullable")]
     pub due_date: Option<Option<String>>,
 }
 
@@ -272,18 +271,13 @@ pub struct Task {
     pub edit_revision: i64,
 }
 
-#[cfg(any(feature = "desktop", feature = "mcp"))]
-pub(crate) struct CodexLaunch {
-    pub task: Task,
-    pub launch_id: String,
-}
-
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "mcp", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
 pub struct TaskContext {
     pub branch: Option<String>,
     pub pr_url: Option<String>,
-    pub codex_url: Option<String>,
+    pub session_url: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -301,6 +295,13 @@ pub struct TaskFilters {
     pub query: Option<String>,
     pub project_id: Option<i64>,
     pub agent: Option<String>,
+}
+
+#[cfg(feature = "mcp")]
+#[derive(Serialize)]
+pub struct EditorOptions {
+    projects: Vec<ProjectOverview>,
+    tags: Vec<String>,
 }
 
 #[derive(Serialize)]
@@ -366,7 +367,7 @@ impl BoardScope {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TaskSummary {
-    pub codex_linked: bool,
+    pub session_linked: bool,
     pub has_proposal: bool,
     pub tags: Vec<String>,
     pub id: i64,
@@ -676,6 +677,27 @@ impl Store {
         Ok(connection)
     }
 
+    pub fn get_project(&self, id: i64) -> Result<Project> {
+        project_by_id(&self.connect()?, id)
+    }
+
+    #[cfg(feature = "mcp")]
+    pub fn project_overview(&self, id: i64) -> Result<ProjectOverview> {
+        project_overviews(&self.connect()?, Some(id))?
+            .pop()
+            .ok_or(Error::ProjectNotFound(id))
+    }
+
+    #[cfg(feature = "mcp")]
+    pub fn editor_options(&self) -> Result<EditorOptions> {
+        let mut connection = self.connect()?;
+        let tx = connection.transaction()?;
+        Ok(EditorOptions {
+            projects: list_projects_tx(&tx)?,
+            tags: tags::list(&tx, None)?,
+        })
+    }
+
     pub fn list_projects(&self) -> Result<Vec<Project>> {
         Ok(list_projects_tx(&self.connect()?)?
             .into_iter()
@@ -725,10 +747,37 @@ impl Store {
     }
 
     pub fn update_project(&self, id: i64, draft: ProjectDraft) -> Result<Project> {
-        let draft = draft.validated()?;
+        self.patch_project(
+            id,
+            None,
+            ProjectPatch {
+                name: Some(draft.name),
+                repository: Some(draft.repository),
+                default_branch: Some(draft.default_branch),
+                notes: Some(draft.notes),
+            },
+        )
+    }
+
+    pub fn patch_project(
+        &self,
+        id: i64,
+        expected_updated_at: Option<&str>,
+        patch: ProjectPatch,
+    ) -> Result<Project> {
         let mut connection = self.connect()?;
         let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let previous = project_by_id(&tx, id)?;
+        previous.check_version(expected_updated_at)?;
+        let draft = ProjectDraft {
+            name: patch.name.unwrap_or(previous.name),
+            repository: patch
+                .repository
+                .unwrap_or_else(|| previous.repository.clone()),
+            default_branch: patch.default_branch.unwrap_or(previous.default_branch),
+            notes: patch.notes.unwrap_or(previous.notes),
+        }
+        .validated()?;
         ensure_unique_project_name(&tx, &draft.name, Some(id))?;
         if previous.repository != draft.repository {
             expire_project_drafts(&tx, id)?;
@@ -736,7 +785,7 @@ impl Store {
         tx.execute(
             &format!(
                 "UPDATE projects SET name = ?2, repository = ?3, default_branch = ?4, notes = ?5,
-                 updated_at = {NOW} WHERE id = ?1"
+                 updated_at = {NEXT_PROJECT_UPDATE} WHERE id = ?1"
             ),
             params![
                 id,
@@ -752,8 +801,19 @@ impl Store {
     }
 
     pub fn delete_project(&self, id: i64) -> Result<()> {
+        self.delete_project_if_current(id, None)
+    }
+
+    pub fn delete_project_if_current(
+        &self,
+        id: i64,
+        expected_updated_at: Option<&str>,
+    ) -> Result<()> {
         let mut connection = self.connect()?;
         let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        if expected_updated_at.is_some() {
+            project_by_id(&tx, id)?.check_version(expected_updated_at)?;
+        }
         expire_project_drafts(&tx, id)?;
         let deleted = tx.execute("DELETE FROM projects WHERE id = ?1", [id])?;
         if deleted == 0 {
@@ -795,7 +855,7 @@ impl Store {
             draft,
             project_id,
             context,
-            source.map(|s| (s, None)),
+            (source, None),
             placement,
             attachments,
         )
@@ -815,8 +875,27 @@ impl Store {
             draft,
             project_id,
             context,
-            Some((source, Some(&request_id))),
+            (Some(source), Some(&request_id)),
             TaskPlacement::default(),
+            AttachmentChanges::default(),
+        )
+    }
+
+    pub fn create_agent_task(
+        &self,
+        draft: TaskDraft,
+        project_id: Option<i64>,
+        context: TaskContext,
+        placement: TaskPlacement,
+        request_id: &str,
+    ) -> Result<Task> {
+        let request_id = identifier(request_id)?;
+        self.insert_task(
+            draft,
+            project_id,
+            context,
+            (None, Some(&request_id)),
+            placement,
             AttachmentChanges::default(),
         )
     }
@@ -826,12 +905,10 @@ impl Store {
         draft: TaskDraft,
         project_id: Option<i64>,
         context: TaskContext,
-        source: Option<(TaskSource, Option<&str>)>,
+        (source, request_id): (Option<TaskSource>, Option<&str>),
         placement: TaskPlacement,
         attachments: AttachmentChanges,
     ) -> Result<Task> {
-        let (source, request_id) =
-            source.map_or((None, None), |(source, request)| (Some(source), request));
         let mut connection = self.connect()?;
         let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let id = Self::insert_task_in(
@@ -860,7 +937,22 @@ impl Store {
         let context = context.validated()?;
         // Compare retries against the original input even if the task has since been edited.
         let fingerprint = if request_id.is_some() {
-            let input = serde_json::to_vec(&(&draft, project_id, &context, &source))?;
+            // Request fingerprints must stay byte-stable across schema upgrades.
+            #[derive(Serialize)]
+            struct RequestContext<'a> {
+                branch: &'a Option<String>,
+                pr_url: &'a Option<String>,
+                codex_url: &'a Option<String>,
+            }
+            let context = RequestContext {
+                branch: &context.branch,
+                pr_url: &context.pr_url,
+                codex_url: &context.session_url,
+            };
+            let input = match &source {
+                Some(link) => serde_json::to_vec(&(&draft, project_id, &context, link))?,
+                None => serde_json::to_vec(&(&draft, project_id, &context, &placement))?,
+            };
             Some(serde_json::to_string(&Sha256::digest(input)[..])?)
         } else {
             None
@@ -889,7 +981,7 @@ impl Store {
         let TaskContext {
             branch,
             pr_url,
-            codex_url,
+            session_url,
         } = context;
         if request_id.is_some()
             && let Some(prior) = replayed_task(tx, None, &entry)?
@@ -911,12 +1003,12 @@ impl Store {
         }
         let id = tx.query_row(
             &format!(
-                "INSERT INTO tasks (title, description, criteria_json, project_id, branch, pr_url, codex_url,
+                "INSERT INTO tasks (title, description, criteria_json, project_id, branch, pr_url, session_url,
                     source_url, status, priority, due_date, planned_date, created_at, updated_at)
                  VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, {NOW}, {NOW}) RETURNING id"
             ),
             params![title, description, serde_json::to_string(&criteria)?, project_id, branch, pr_url,
-                codex_url, source.map(|source| source.url), status.key(), placement.priority as i64,
+                session_url, source.map(|source| source.url), status.key(), placement.priority as i64,
                 placement.due_date, placement.planned_date],
             |row| row.get(0),
         )?;
@@ -942,11 +1034,38 @@ impl Store {
         context: TaskContext,
         options: TaskEditOptions,
     ) -> Result<Task> {
-        let TaskContext {
-            branch,
-            pr_url,
-            codex_url,
-        } = context.validated()?;
+        let (title, description, criteria) = match draft {
+            Some(d) => (Some(d.title), Some(d.description), Some(d.criteria)),
+            None => (None, None, None),
+        };
+        self.patch_task(
+            id,
+            expected_revision,
+            TaskPatch {
+                title,
+                description,
+                criteria,
+                project_id: Some(project_id),
+                branch: Some(context.branch),
+                pr_url: Some(context.pr_url),
+                session_url: Some(context.session_url),
+                tags: options.tags,
+                priority: options.priority,
+                schedule: options.schedule,
+            },
+            options.attachments,
+            Editor::Human,
+        )
+    }
+
+    pub fn patch_task(
+        &self,
+        id: i64,
+        expected_revision: i64,
+        patch: TaskPatch,
+        attachments: AttachmentChanges,
+        editor: Editor,
+    ) -> Result<Task> {
         let mut connection = self.connect()?;
         let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let current = task_by_id(&tx, id)?;
@@ -958,17 +1077,50 @@ impl Store {
                 "The task was edited elsewhere. Reopen it before editing.",
             ));
         }
+        let project_id = patch
+            .project_id
+            .unwrap_or_else(|| current.project.as_ref().map(|p| p.id));
         if let Some(pid) = project_id {
             ensure_project_exists(&tx, pid)?;
         }
+        let TaskContext {
+            branch,
+            pr_url,
+            session_url,
+        } = TaskContext {
+            branch: patch
+                .branch
+                .unwrap_or_else(|| current.context.branch.clone()),
+            pr_url: patch
+                .pr_url
+                .unwrap_or_else(|| current.context.pr_url.clone()),
+            session_url: patch
+                .session_url
+                .unwrap_or_else(|| current.context.session_url.clone()),
+        }
+        .validated()?;
         let requires_criteria = current.status == Status::Ready || current.agent.is_some();
-        let draft = draft.map(|d| d.validated(requires_criteria)).transpose()?;
+        let draft =
+            if patch.title.is_some() || patch.description.is_some() || patch.criteria.is_some() {
+                Some(
+                    TaskDraft {
+                        title: patch.title.unwrap_or_else(|| current.title.clone()),
+                        description: patch
+                            .description
+                            .unwrap_or_else(|| current.description.clone()),
+                        criteria: patch.criteria.unwrap_or_else(|| current.criteria.clone()),
+                    }
+                    .validated(requires_criteria)?,
+                )
+            } else {
+                None
+            };
         let (title, description, criteria) = match &draft {
             Some(d) => (&d.title, &d.description, &d.criteria),
             None => (&current.title, &current.description, &current.criteria),
         };
         let recheck = current.status == Status::InReview && criteria != &current.criteria;
-        let schedule = options.schedule.unwrap_or_default();
+        let schedule = patch.schedule.unwrap_or_default();
         let due_date = schedule.due_date.unwrap_or(current.due_date.clone());
         let planned_date = schedule
             .planned_date
@@ -979,9 +1131,9 @@ impl Store {
         tx.execute(
             &format!(
                 "UPDATE tasks SET title = ?2, description = ?3, criteria_json = ?4,
-                 project_id = ?5, branch = ?6, pr_url = ?7, codex_url = ?8, priority = ?9, due_date = ?10, planned_date = ?11,
-                 codex_launch_id = CASE WHEN codex_url IS NOT NULL AND codex_url IS ?8
-                                   THEN codex_launch_id ELSE NULL END,
+                 project_id = ?5, branch = ?6, pr_url = ?7, session_url = ?8, priority = ?9, due_date = ?10, planned_date = ?11,
+                 session_launch_id = CASE WHEN session_url IS NOT NULL AND session_url IS ?8
+                                   THEN session_launch_id ELSE NULL END,
                  edit_revision = edit_revision + 1, updated_at = {NOW} WHERE id = ?1"
             ),
             params![
@@ -992,8 +1144,8 @@ impl Store {
                 project_id,
                 branch,
                 pr_url,
-                codex_url,
-                options.priority.unwrap_or(current.priority) as i64,
+                session_url,
+                patch.priority.unwrap_or(current.priority) as i64,
                 due_date,
                 planned_date,
             ],
@@ -1004,23 +1156,21 @@ impl Store {
                 id,
                 Decision::Return,
                 "Acceptance criteria changed. Verify the updated requirements again.",
+                editor,
             )?;
         }
-        if let Some(tags) = options.tags {
+        if let Some(tags) = patch.tags {
             let names = tags::normalize(tags)?;
             if names != current.tags {
                 tags::replace(&tx, id, &names)?;
             }
         }
-        let old_files = (!options.attachments.add.is_empty()
-            || !options.attachments.remove.is_empty())
-        .then(|| attachments::list(&tx, Some(id), None))
-        .transpose()?;
-        options
-            .attachments
-            .apply(&tx, attachments::Owner::Task(id))?;
+        let old_files = (!attachments.add.is_empty() || !attachments.remove.is_empty())
+            .then(|| attachments::list(&tx, Some(id), None))
+            .transpose()?;
+        attachments.apply(&tx, attachments::Owner::Task(id))?;
         let task = task_by_id(&tx, id)?;
-        history::task_edit(&tx, &current, &task, old_files.as_deref())?;
+        history::task_edit(&tx, &current, &task, old_files.as_deref(), editor)?;
         tx.commit()?;
         Ok(task)
     }
@@ -1055,7 +1205,7 @@ impl Store {
             ));
         }
         let task = task_by_id(&tx, id)?;
-        history::task_edit(&tx, &current, &task, None)?;
+        history::task_edit(&tx, &current, &task, None, Editor::Human)?;
         tx.commit()?;
         Ok(task)
     }
@@ -1083,7 +1233,7 @@ impl Store {
             ));
         }
         let task = task_by_id(&tx, id)?;
-        history::task_edit(&tx, &current, &task, None)?;
+        history::task_edit(&tx, &current, &task, None, Editor::Human)?;
         tx.commit()?;
         Ok(task)
     }
@@ -1208,7 +1358,7 @@ impl Store {
         };
         tx.execute(
             &format!(
-                "UPDATE tasks SET status = ?2, codex_launch_id = NULL,
+                "UPDATE tasks SET status = ?2, session_launch_id = NULL,
                  edit_revision = edit_revision + 1, updated_at = {NOW} WHERE id = ?1"
             ),
             params![id, status.key()],
@@ -1226,95 +1376,6 @@ impl Store {
             },
         )?;
         Ok(())
-    }
-
-    #[cfg(any(feature = "desktop", feature = "mcp"))]
-    pub(crate) fn prepare_codex_launch(
-        &self,
-        id: i64,
-        expected_revision: i64,
-    ) -> Result<CodexLaunch> {
-        let mut connection = self.connect()?;
-        let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let task = task_by_id(&tx, id)?;
-        if task.status != Status::Ready {
-            return Err(Error::Conflict("Only Ready tasks can start a Codex chat."));
-        }
-        ensure_unblocked(&tx, id)?;
-        if task.context.codex_url.is_some() {
-            return Err(Error::Conflict("This task already has a Codex chat link."));
-        }
-        if task.edit_revision != expected_revision {
-            return Err(Error::Conflict(
-                "The task changed. Refresh it before starting a Codex chat.",
-            ));
-        }
-        let launch_id: Option<String> = tx.query_row(
-            "SELECT codex_launch_id FROM tasks WHERE id = ?1",
-            [id],
-            |row| row.get(0),
-        )?;
-        let launch_id = match launch_id {
-            Some(launch_id) => launch_id,
-            None => {
-                let launch_id = uuid::Uuid::new_v4().to_string();
-                tx.execute(
-                    "UPDATE tasks SET codex_launch_id = ?2 WHERE id = ?1",
-                    params![id, launch_id],
-                )?;
-                launch_id
-            }
-        };
-        tx.commit()?;
-        Ok(CodexLaunch { task, launch_id })
-    }
-
-    #[cfg(feature = "mcp")]
-    pub fn link_codex_session(&self, id: i64, launch_id: &str, thread_id: &str) -> Result<Task> {
-        let launch_id = uuid::Uuid::parse_str(launch_id)
-            .ok()
-            .filter(|id| id.get_version() == Some(uuid::Version::Random))
-            .ok_or_else(|| Error::Invalid("The Codex launch ID must be a UUID v4.".into()))?;
-        let url = codex_chat_link(&format!("codex://threads/{thread_id}"))
-            .ok_or_else(|| Error::Invalid("The Codex thread ID must be a UUID.".into()))?;
-        let mut connection = self.connect()?;
-        let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let task = task_by_id(&tx, id)?;
-        let saved_launch: Option<String> = tx.query_row(
-            "SELECT codex_launch_id FROM tasks WHERE id = ?1",
-            [id],
-            |row| row.get(0),
-        )?;
-        if saved_launch.as_deref() != Some(launch_id.to_string().as_str()) {
-            return Err(Error::Conflict(
-                "This Codex draft is out of date. Start a new draft from the board.",
-            ));
-        }
-        if let Some(existing) = &task.context.codex_url {
-            return if existing == &url {
-                Ok(task)
-            } else {
-                Err(Error::Conflict(
-                    "This task is already linked to another Codex chat.",
-                ))
-            };
-        }
-        if task.status != Status::Ready {
-            return Err(Error::Conflict(
-                "Only Ready tasks can link a new Codex chat.",
-            ));
-        }
-        ensure_unblocked(&tx, id)?;
-        tx.execute(
-            &format!(
-                "UPDATE tasks SET codex_url = ?2, edit_revision = edit_revision + 1,
-                 updated_at = {NOW} WHERE id = ?1"
-            ),
-            params![id, url],
-        )?;
-        let task = task_by_id(&tx, id)?;
-        tx.commit()?;
-        Ok(task)
     }
 
     pub fn board(&self) -> Result<Vec<Lane>> {
@@ -1384,6 +1445,12 @@ impl Store {
         })
     }
 
+    pub fn week_tasks(&self, date: &str, filters: &TaskFilters) -> Result<Vec<WeekLane>> {
+        let mut connection = self.connect()?;
+        let tx = connection.transaction()?;
+        week_lanes(&tx, date, filters, &HashMap::new())
+    }
+
     pub fn week_snapshot(
         &self,
         date: &str,
@@ -1392,33 +1459,7 @@ impl Store {
     ) -> Result<DeadlineSnapshot<WeekLane>> {
         let mut connection = self.connect()?;
         let tx = connection.transaction()?;
-        validate_calendar_date(&tx, date)?;
-        // Start at the previous Monday, including the supplied date if it is a Monday.
-        let mut days = tx.prepare(
-            "WITH offsets(days) AS (VALUES (0), (1), (2), (3), (4), (5), (6))
-             SELECT date(?1, '-6 days', 'weekday 1', printf('+%d days', days))
-             FROM offsets ORDER BY days",
-        )?;
-        let dates = days
-            .query_map([date], |row| row.get::<_, Option<String>>(0))?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
-        let mut lanes = Vec::new();
-        for date in dates.into_iter().flatten() {
-            let count = usize::from(pages.get(&date).copied().unwrap_or(1).max(1));
-            let page = task_page(
-                &tx,
-                TaskSelection::Due {
-                    period: DuePeriod::DueToday,
-                    date: &date,
-                },
-                None,
-                filters,
-                PAGE_SIZE * count,
-            )?;
-            if !page.items.is_empty() {
-                lanes.push(WeekLane { date, page });
-            }
-        }
+        let lanes = week_lanes(&tx, date, filters, pages)?;
         Ok(DeadlineSnapshot {
             lanes,
             tags: tags::list(&tx, None)?,
@@ -1554,6 +1595,10 @@ impl Store {
         Ok(archived)
     }
 
+    pub fn archived_task_title(&self, id: i64, expected_revision: i64) -> Result<String> {
+        require_archived_revision(&self.connect()?, id, expected_revision)
+    }
+
     pub fn unarchive_task(&self, id: i64, expected_revision: i64) -> Result<Task> {
         let mut connection = self.connect()?;
         let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
@@ -1677,7 +1722,7 @@ impl Store {
         tx.execute(
             &format!(
                 "UPDATE tasks SET status = 'in_progress', agent = ?2, claim_id = ?3,
-                 codex_launch_id = CASE WHEN codex_url IS NOT NULL THEN codex_launch_id END,
+                 session_launch_id = CASE WHEN session_url IS NOT NULL THEN session_launch_id END,
                  updated_at = {NOW} WHERE id = ?1"
             ),
             params![id, agent, claim_id],
@@ -1840,14 +1885,20 @@ impl Store {
                 "The task changed since you opened it. Reload the latest verification.",
             ));
         }
-        apply_review(&tx, id, decision, &note)?;
+        apply_review(&tx, id, decision, &note, Editor::Human)?;
         let task = task_by_id(&tx, id)?;
         tx.commit()?;
         Ok(task)
     }
 }
 
-fn apply_review(tx: &Connection, id: i64, decision: Decision, note: &str) -> Result<()> {
+fn apply_review(
+    tx: &Connection,
+    id: i64,
+    decision: Decision,
+    note: &str,
+    editor: Editor,
+) -> Result<()> {
     let kind = match decision {
         Decision::Approve => {
             tx.execute(
@@ -1869,7 +1920,7 @@ fn apply_review(tx: &Connection, id: i64, decision: Decision, note: &str) -> Res
         id,
         Entry {
             kind,
-            actor: "Human",
+            actor: editor.name(),
             note,
             data: None,
             request_id: None,
@@ -1998,7 +2049,7 @@ const TASK_SUMMARY_SQL: &str = "SELECT t.id, t.title, t.status, t.agent, verific
                 FROM unfinished_task_dependencies AS blocker WHERE blocker.task_id = t.id), t.due_date,
              t.edit_revision, t.planned_date,
              (SELECT json_group_array(name ORDER BY name) FROM task_tags WHERE task_id = t.id),
-             t.codex_url IS NOT NULL,
+             t.session_url IS NOT NULL,
              EXISTS(SELECT 1 FROM subtask_proposals WHERE parent_id=t.id AND decision IS NULL)
          FROM tasks AS t
          LEFT JOIN projects AS p ON p.id = t.project_id
@@ -2012,7 +2063,7 @@ fn read_task_summary(row: &rusqlite::Row<'_>) -> rusqlite::Result<TaskSummary> {
     let edit_revision = row.get(11)?;
     Ok(TaskSummary {
         tags: tags::read(row, 13)?,
-        codex_linked: row.get(14)?,
+        session_linked: row.get(14)?,
         has_proposal: row.get(15)?,
         id: row.get(0)?,
         title: row.get(1)?,
@@ -2086,6 +2137,42 @@ fn project_tasks(
         )?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     Ok((task_summary_page(items, PROJECT_PAGE_SIZE), count))
+}
+
+fn week_lanes(
+    tx: &Connection,
+    date: &str,
+    filters: &TaskFilters,
+    pages: &HashMap<String, u16>,
+) -> Result<Vec<WeekLane>> {
+    validate_calendar_date(tx, date)?;
+    // Start at the previous Monday, including the supplied date if it is a Monday.
+    let mut days = tx.prepare(
+        "WITH offsets(days) AS (VALUES (0), (1), (2), (3), (4), (5), (6))
+             SELECT date(?1, '-6 days', 'weekday 1', printf('+%d days', days))
+             FROM offsets ORDER BY days",
+    )?;
+    let dates = days
+        .query_map([date], |row| row.get::<_, Option<String>>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    let mut lanes = Vec::new();
+    for date in dates.into_iter().flatten() {
+        let count = usize::from(pages.get(&date).copied().unwrap_or(1).max(1));
+        let page = task_page(
+            tx,
+            TaskSelection::Due {
+                period: DuePeriod::DueToday,
+                date: &date,
+            },
+            None,
+            filters,
+            PAGE_SIZE * count,
+        )?;
+        if !page.items.is_empty() {
+            lanes.push(WeekLane { date, page });
+        }
+    }
+    Ok(lanes)
 }
 
 fn task_page(
@@ -2292,12 +2379,12 @@ fn insert_event(connection: &Connection, id: i64, entry: Entry<'_>) -> Result<i6
     Ok(event_id)
 }
 
-// A pending Codex draft already points to the old repository. Linked sessions
+// A pending agent draft already points to the old repository. Linked sessions
 // keep their token so a retry can still return the original conversation.
 fn expire_project_drafts(tx: &Connection, id: i64) -> Result<()> {
     tx.execute(
-        "UPDATE tasks SET codex_launch_id = NULL
-         WHERE project_id = ?1 AND codex_url IS NULL AND codex_launch_id IS NOT NULL",
+        "UPDATE tasks SET session_launch_id = NULL
+         WHERE project_id = ?1 AND session_url IS NULL AND session_launch_id IS NOT NULL",
         [id],
     )?;
     Ok(())
@@ -2334,6 +2421,10 @@ fn ensure_unique_project_name(
 }
 
 fn list_projects_tx(connection: &Connection) -> Result<Vec<ProjectOverview>> {
+    project_overviews(connection, None)
+}
+
+fn project_overviews(connection: &Connection, id: Option<i64>) -> Result<Vec<ProjectOverview>> {
     // Aggregate each relationship separately so a project's defects never multiply its tasks.
     let mut statement = connection.prepare(&format!(
         "SELECT p.id, p.name, p.repository, p.default_branch, p.notes, p.created_at, p.updated_at,
@@ -2343,13 +2434,15 @@ fn list_projects_tx(connection: &Connection) -> Result<Vec<ProjectOverview>> {
          FROM projects AS p
          LEFT JOIN tasks AS t ON t.project_id = p.id
          LEFT JOIN (SELECT project_id, COUNT(*) AS pending FROM defect_overview
-                    WHERE project_id IS NOT NULL AND status = 'needs_review' GROUP BY project_id) AS d
+                    WHERE project_id IS NOT NULL AND status = 'needs_review'
+                      AND (?1 IS NULL OR project_id = ?1) GROUP BY project_id) AS d
            ON d.project_id = p.id
+         WHERE ?1 IS NULL OR p.id = ?1
          GROUP BY p.id
          ORDER BY p.archived, p.favorite DESC, p.name COLLATE NOCASE, p.id",
     ))?;
     let items = statement
-        .query_map([], |row| {
+        .query_map([id], |row| {
             let project = read_project(row)?;
             Ok(ProjectOverview {
                 repository_shortcuts: project.repository_shortcut_path().is_ok(),
@@ -2397,12 +2490,12 @@ fn require_archived_revision(
     connection: &Connection,
     id: i64,
     expected_revision: i64,
-) -> Result<()> {
-    let (archived, revision) = connection
+) -> Result<String> {
+    let (archived, revision, title) = connection
         .query_row(
-            "SELECT archived_at IS NOT NULL, edit_revision FROM tasks WHERE id = ?1",
+            "SELECT archived_at IS NOT NULL, edit_revision, title FROM tasks WHERE id = ?1",
             [id],
-            |row| Ok((row.get::<_, bool>(0)?, row.get::<_, i64>(1)?)),
+            |row| Ok((row.get::<_, bool>(0)?, row.get::<_, i64>(1)?, row.get(2)?)),
         )
         .optional()?
         .ok_or(Error::NotFound(id))?;
@@ -2416,7 +2509,7 @@ fn require_archived_revision(
             "The archive record changed. Refresh it before continuing.",
         ));
     }
-    Ok(())
+    Ok(title)
 }
 
 fn task_by_id(connection: &Connection, id: i64) -> Result<Task> {
@@ -2424,7 +2517,7 @@ fn task_by_id(connection: &Connection, id: i64) -> Result<Task> {
         .query_row(
             "SELECT t.id, t.title, t.description, t.criteria_json, t.status, t.agent,
                 t.latest_verification_id, t.created_at, t.updated_at,
-                t.branch, t.pr_url, t.codex_url, t.edit_revision, t.archived_at, t.source_url,
+                t.branch, t.pr_url, t.session_url, t.edit_revision, t.archived_at, t.source_url,
                 p.id, p.name, p.repository, p.default_branch, p.notes, p.created_at, p.updated_at,
                 (SELECT COUNT(*) FROM tasks AS pt WHERE pt.project_id = p.id), t.priority, t.due_date, d.id, t.planned_date,
                 (SELECT json_group_array(name ORDER BY name) FROM task_tags WHERE task_id = t.id)
@@ -2475,7 +2568,7 @@ fn read_task(row: &rusqlite::Row<'_>) -> rusqlite::Result<Task> {
         context: TaskContext {
             branch: row.get(9)?,
             pr_url: row.get(10)?,
-            codex_url: row.get(11)?,
+            session_url: row.get(11)?,
         },
         edit_revision: row.get(12)?,
         archived_at: row.get(13)?,
@@ -2540,6 +2633,17 @@ impl TaskDraft {
     }
 }
 
+impl Project {
+    fn check_version(&self, expected: Option<&str>) -> Result<()> {
+        if expected.is_some_and(|value| value != self.updated_at) {
+            return Err(Error::Conflict(
+                "The project changed. Read it again before continuing.",
+            ));
+        }
+        Ok(())
+    }
+}
+
 impl ProjectDraft {
     fn validated(mut self) -> Result<Self> {
         self.name = required(self.name.trim(), "Project name", 120)?;
@@ -2563,17 +2667,13 @@ impl TaskContext {
     fn validated(mut self) -> Result<Self> {
         self.branch = context_field(self.branch, "Branch", 255)?;
         self.pr_url = context_field(self.pr_url, "Pull request URL", 2_000)?;
-        self.codex_url = context_field(self.codex_url, "Codex chat URL", 2_000)?;
+        self.session_url = context_field(self.session_url, "Agent session URL", 2_000)?;
         if let Some(url) = &mut self.pr_url {
             *url = markdown::web_link(url)
                 .ok_or_else(|| Error::Invalid("Enter an HTTP(S) pull request URL.".into()))?;
         }
-        if let Some(url) = &mut self.codex_url {
-            *url = codex_chat_link(url)
-                .or_else(|| markdown::web_link(url))
-                .ok_or_else(|| {
-                    Error::Invalid("Enter an HTTP(S) URL or a codex://threads/ chat link.".into())
-                })?;
+        if let Some(url) = &mut self.session_url {
+            *url = agents::validate_session_url(url)?;
         }
         Ok(self)
     }
@@ -2586,14 +2686,6 @@ fn context_field(value: Option<String>, label: &str, max: usize) -> Result<Optio
         .filter(|text| !text.is_empty())
         .map(|text| required(text, label, max))
         .transpose()
-}
-
-pub fn codex_chat_link(value: &str) -> Option<String> {
-    let id = value
-        .strip_prefix("codex://threads/")?
-        .parse::<uuid::Uuid>()
-        .ok()?;
-    Some(format!("codex://threads/{id}"))
 }
 
 fn column_error(

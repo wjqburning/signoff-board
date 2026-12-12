@@ -1,3 +1,6 @@
+#[path = "desktop/agent_setup.rs"]
+mod agent_setup;
+use signoff_board::agents::{self, codex};
 use signoff_board::backups::{BackupAction, BackupReply, Backups};
 use signoff_board::{
     AttachmentChanges, AttachmentContent, BoardScope, BoardSnapshot, CalendarSnapshot, CardChanges,
@@ -301,17 +304,19 @@ fn ui_delete_archived_task(
 }
 
 #[tauri::command(async, rename_all = "snake_case")]
-fn ui_start_codex_task(
+fn ui_start_agent_task(
     store: State<'_, Store>,
     task_id: i64,
     expected_revision: i64,
     locale: Option<board_ui::BoardLocale>,
-) -> Result<board_ui::CodexDraftOpened, String> {
-    board_ui::start_codex_task(
+    mode: agents::LaunchMode,
+) -> Result<agents::Handoff, String> {
+    agents::start_agent_task(
         &store,
         task_id,
         expected_revision,
         locale.unwrap_or_default(),
+        mode,
     )
     .map_err(|error| error.to_string())
 }
@@ -573,14 +578,14 @@ fn ui_release_claim(
 }
 
 #[tauri::command(async)]
-fn ui_open_codex_draft(url: String, prompt: String) -> Result<board_ui::CodexDraftOpened, String> {
-    board_ui::open_codex_chat(&url, Some(&prompt)).map_err(|error| error.to_string())
+fn ui_open_codex_draft(url: String, prompt: String) -> Result<codex::CodexDraftOpened, String> {
+    codex::open_codex_chat(&url, Some(&prompt)).map_err(|error| error.to_string())
 }
 
 #[tauri::command(async)]
 fn open_link(url: String) -> Result<(), String> {
     if url.starts_with("codex:") {
-        return board_ui::open_codex_chat(&url, None)
+        return codex::open_codex_chat(&url, None)
             .map(|_| ())
             .map_err(|error| error.to_string());
     }
@@ -658,7 +663,8 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             ui_archive_task,
             ui_unarchive_task,
             ui_delete_archived_task,
-            ui_start_codex_task,
+            ui_start_agent_task,
+            agent_setup::ui_agent_setup,
             list_tasks,
             ui_get_task,
             ui_edit_history,

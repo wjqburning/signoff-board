@@ -30,7 +30,8 @@ interface ArchiveCardControls {
   report: (message: string) => void;
 }
 
-export function TaskColumn({ drop, column, onTask, onMore, busy, scope, today, controls, archiveControls }: {
+export function TaskColumn({ planDate, drop, column, onTask, onMore, busy, scope, today, controls, archiveControls }: {
+  planDate?: string;
   drop: DropTarget | null;
   column: BoardColumn;
   onTask: (id: number, focusId: string) => void;
@@ -48,7 +49,8 @@ export function TaskColumn({ drop, column, onTask, onMore, busy, scope, today, c
   const date = column.kind === "date" ? key : undefined;
   const archive = scope === "archive";
   const period = isDuePeriod(key) ? key : undefined;
-  const label = date ? weekDateFormats[locale].format(new Date(`${date}T00:00:00Z`)) : t(archive ? "Archived tasks" :
+  const otherPlan = planDate !== today ? planDate : undefined;
+  const label = otherPlan ? t("Plan for {date}", { date: otherPlan }) : date ? weekDateFormats[locale].format(new Date(`${date}T00:00:00Z`)) : t(archive ? "Archived tasks" :
     period ? todayLanes[period][0] : lanes.find(([status]) => status === key)![1]);
   const laneStatus = date ? (date < today ? "overdue" : date === today ? "due_today" : undefined) : key;
   return (
@@ -62,7 +64,7 @@ export function TaskColumn({ drop, column, onTask, onMore, busy, scope, today, c
       </div>
       {!page.items.length && <p className="lane-empty">{t(archive ? "No archived tasks match this view." :
         scope === "calendar" ? "No unfinished tasks due on this day." :
-        period ? todayLanes[period][1] : "No tasks")}</p>}
+        period && !otherPlan ? todayLanes[period][1] : "No tasks")}</p>}
       {page.items.length > 0 && (
         <div className="lane-cards">
           {page.items.map((task) => {

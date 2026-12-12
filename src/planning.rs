@@ -1,7 +1,7 @@
 use super::{
-    Error, InitialStatus, NOW, Project, Result, Status, Store, Task, TaskAction, TaskContext,
-    TaskDraft, TaskPlacement, column_error, identifier, project_by_id, required, task_by_id,
-    validate_calendar_date,
+    Error, InitialStatus, NEXT_PROJECT_UPDATE, Project, Result, Status, Store, Task, TaskAction,
+    TaskContext, TaskDraft, TaskPlacement, column_error, identifier, project_by_id, required,
+    task_by_id, validate_calendar_date,
 };
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
@@ -50,6 +50,8 @@ pub enum RepositoryApp {
     Terminal,
     Editor,
     Codex,
+    Cursor,
+    Antigravity,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
@@ -175,6 +177,10 @@ impl Project {
 
 fn open_repository(db: &Connection, project_id: i64, app: RepositoryApp) -> Result<()> {
     let project = project_by_id(db, project_id)?;
+    open_workspace(&project, app)
+}
+
+pub(crate) fn open_workspace(project: &Project, app: RepositoryApp) -> Result<()> {
     let path = project.repository_shortcut_path()?;
     if !path.is_dir() {
         return Err(Error::Conflict(
@@ -186,6 +192,8 @@ fn open_repository(db: &Connection, project_id: i64, app: RepositoryApp) -> Resu
         RepositoryApp::Terminal => "Terminal",
         RepositoryApp::Editor => "Visual Studio Code",
         RepositoryApp::Codex => "Codex",
+        RepositoryApp::Cursor => "Cursor",
+        RepositoryApp::Antigravity => "Antigravity",
     };
     if !std::process::Command::new("/usr/bin/open")
         .args(["-a", name])
@@ -255,7 +263,9 @@ impl Store {
                     "archived"
                 };
                 if tx.execute(
-                    &format!("UPDATE projects SET {column}=?1, updated_at={NOW} WHERE id=?2"),
+                    &format!(
+                        "UPDATE projects SET {column}=?1, updated_at={NEXT_PROJECT_UPDATE} WHERE id=?2"
+                    ),
                     params![value, project_id],
                 )? == 0
                 {

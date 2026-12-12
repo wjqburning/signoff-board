@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { errorMessage, type BoardHost, type NotificationStatus } from "./contract";
 import { BackupSettings, type BackupProps } from "./backups";
+import { AgentSettings } from "./agents";
 import { Choice } from "./controls";
 import { useI18n } from "./i18n";
 import { AppPage } from "./page";
@@ -66,7 +67,7 @@ export function Settings({ theme, selectTheme, notifications, ...backups }: Back
       <div className="settings-preferences">
         <Choice label={t("Theme")} value={theme} onChange={selectTheme}
           options={[
-            { value: "auto", label: t(document.documentElement.dataset.host === "desktop" ? "Follow system" : "Follow Codex") },
+            { value: "auto", label: t(document.documentElement.dataset.host === "desktop" ? "Follow system" : "Follow host") },
             { value: "light", label: t("Light") },
             { value: "dark", label: t("Dark") },
           ]} />
@@ -78,6 +79,7 @@ export function Settings({ theme, selectTheme, notifications, ...backups }: Back
           ]} />
         <NotificationSettings {...notifications} />
       </div>
+      <AgentSettings tool={backups.tool} />
       <BackupSettings {...backups} />
     </div>
   </AppPage>;

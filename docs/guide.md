@@ -132,7 +132,7 @@ prerequisites in one transaction.
 
 Use the board filters to search titles and narrow tasks by project, status, tag,
 or Agent. Tasks can store a project, a repository path or URL, a branch, a pull
-request URL, and a Codex chat link. **Edit task** is available on all unarchived
+request URL, and an agent session link. **Edit task** is available on all unarchived
 tasks. Ready and Agent-owned tasks must keep at least one criterion. Editing a
 completed task preserves its status. Changing criteria during **Human Review**
 returns the task to **Ready** for another verification. Other edits keep the
@@ -176,7 +176,7 @@ all linked tasks. Favorite a project to pin it. Archiving a project hides it
 from the active project list and frequent projects while keeping linked
 records and history. Use **Show archived projects** to restore it.
 For a local absolute directory on macOS, **Open repository** offers Finder,
-Terminal, Visual Studio Code and Codex. The selected app must be installed.
+Terminal, Visual Studio Code, Codex, Cursor and Antigravity. The selected app must be installed.
 
 Open a project to see its tasks, including archived ones, and defects in every
 status. Each column has its own search by title or number (for example, `#42`),
@@ -270,6 +270,42 @@ Supporting hosts use this to limit which tools agents can call.
 Treat clients and local processes with direct
 access to the service or database as trusted.
 
+### View cards in a conversation
+
+Try “Show task #18 as a Signoff card” or “Show today's plan”. The agent calls `show_card`. Clients with inline MCP Apps support can display the card in the conversation. The client controls placement. Text-only clients still receive a summary and structured data. Use `open_board` for the full board.
+
+| View | Example arguments for `show_card` |
+| --- | --- |
+| Inspect, edit or advance a task | `{"card":{"kind":"task","id":18}}` |
+| Check a defect or convert it to a task | `{"card":{"kind":"defect","id":7}}` |
+| Review a task's evidence, approve or return with a reason | `{"card":{"kind":"review","id":18}}` |
+| List tasks planned for a local date | `{"card":{"kind":"plan","date":"2026-12-12"}}` |
+| List claimable tasks, excluding blocked work | `{"card":{"kind":"ready"}}` |
+| See project progress, unfinished work, pending defects and overdue tasks | `{"card":{"kind":"project","id":1}}` |
+
+`show_card` is read-only. After creating a task, reporting a defect or submitting evidence, the agent can display a card using the record ID. Cards fetch current data when opened or refreshed. Old messages do not poll in the background. Each review card refers to one submission. Open task details to inspect any newer submission. Only a person can sign off or convert a defect in the card.
+
+### Manage the board through MCP
+
+These tools are available in builds after v0.1.0. Restart the MCP client after replacing the helper. You can ask it to “list overdue tasks in this project” or “plan task #18 for tomorrow and keep its deadline”.
+
+| Goal | Tools |
+| --- | --- |
+| Search by text or number across projects, tasks and defects | `global_search` |
+| Inspect project tasks and defects, create or edit a project | `get_project`, `create_project`, `update_project` |
+| Create a task without a source link, change its fields or plan its dates | `create_task`, `edit_task` |
+| Change project or priority in bulk, archive completed tasks and restore cards | `batch_tasks`, `list_archived_tasks`, `unarchive_task` |
+| List planned, due or overdue tasks and view the week's deadlines | `list_due_tasks`, `get_week` |
+| Find, inspect or edit a defect | `list_defects`, `get_defect`, `edit_defect` |
+| Append screenshots, logs or files to a task or defect | `add_attachments` |
+| Request a human decision | `convert_defect`, `close_defect`, `delete_archived_task`, `delete_project` |
+
+- **Create** with a title and a fresh UUID v4 in `request_id`. The task starts in Planning by default. To delegate immediately, set `placement.status` to `ready`, supply `placement.priority` and include at least one acceptance criterion. Retry the same request with the same UUID.
+- **Edit** using the latest `edit_revision` from `get_task` or `get_defect` as `expected_revision`. For projects use `project.updated_at` as `expected_updated_at`. Send only the fields you want to change. On conflict, read again before deciding whether the edit still applies. The board attributes task and defect edits to Agent.
+- **Plan** using local dates in `YYYY-MM-DD`. For example, `"changes":{"schedule":{"planned_date":"2026-12-15"}}` leaves the deadline intact. Use `null` to clear one date. For `list_due_tasks` choose `planned_today`, `due_today` or `overdue`. Continue with `next_before_id` as `before_id`. For a week, continue each date with `due_today`.
+- **Attach** with `target` set to `{"task":18}` or `{"defect":7}`, the latest `expected_revision` and a `files` array of names and base64 data. The tool cannot read local paths or remove files. The board's [attachment limits](#screenshots-logs-and-files) apply.
+- **Confirm** each conversion, closure or permanent deletion in the MCP client's confirmation form. A declined, cancelled, expired or unsupported prompt makes no change. If the client cannot show the form, use the board. Only archived tasks can be deleted. Deleting a project unlinks its tasks and defects. Task sign-off and claim release stay in the board.
+
 ### Create a task from a source
 
 In **New task**, paste a Codex chat link (`codex://threads/<id>`), a GitHub
@@ -286,9 +322,28 @@ task draft. Use the same request ID when retrying the same creation.
 Open **Source** in the task details to return to the original chat, Issue, or
 pull request. The source remains available after editing or archiving the task.
 
+### Hand off a task
+
+**Settings → Agent management** saves your default agent and handoff method locally in each host. Cards use that default. In task details, choose another agent for one handoff. The task stays **Ready** until an agent explicitly claims it.
+
+| Client | Handoff | Desktop MCP setup |
+| --- | --- | --- |
+| Codex | Open an unsent draft or copy instructions | `codex mcp add` |
+| Claude Code | Copy instructions, optionally open Terminal | `claude mcp add --scope user` |
+| Cursor | Copy instructions, optionally open Cursor | `~/.cursor/mcp.json` |
+| Gemini CLI | Copy instructions, optionally open Terminal | `~/.gemini/settings.json` |
+| Antigravity | Copy instructions, optionally open Antigravity | CLI config at `~/.gemini/config/mcp_config.json` |
+| Other MCP client | Copy instructions | Copy the preview into your client's stdio configuration |
+
+Opening a project folder requires macOS and a local repository directory. The board never types commands in Terminal. If clipboard access fails, select the instructions on the card or detail page. Paste them into a client connected to the same board. Where a real HTTP(S) session URL is available, the agent can use `link_agent_session` before claiming. You can also edit **Agent session URL** yourself. On a returned task with a web session, copy the retry prompt and open the linked session.
+
+The desktop setup uses the installed CLI for Codex and Claude Code. JSON clients need valid JSON. Close the client before changing its settings. A conflicting entry blocks registration. Other clients may require manual setup. See the client documentation for configuration details.
+
+[Codex](https://developers.openai.com/codex/mcp/) · [Claude Code](https://code.claude.com/docs/en/mcp) · [Cursor](https://cursor.com/docs/context/mcp) · [Gemini CLI](https://geminicli.com/docs/tools/mcp-server/) · [Antigravity CLI](https://antigravity.google/docs/mcp/)
+
 ### Start a Codex chat from a task
 
-Choose **Start in Codex** on an unblocked **Ready** card without a linked
+With Codex selected and draft mode enabled, choose **Hand off to agent** on an unblocked **Ready** card without a linked
 chat or in its details. The Codex desktop app opens a draft with the task
 description and numbered acceptance criteria.
 If the task specifies a local repository directory or a Git remote that Codex
@@ -296,7 +351,7 @@ recognizes, the draft opens in that workspace. For long tasks, the draft
 instructs Codex to read the full brief from the board tool.
 
 Send the draft in Codex. The Agent uses the Signoff Board MCP connection to
-write the chat link back to the task, then claims the task. **Open Codex chat**
+write the chat link back to the task, then claims the task. **Open agent session**
 appears in the task details and returns you to that working chat. **Source**
 continues to link to the original chat or GitHub item. Both apps must use
 the same Signoff Board database.
@@ -317,5 +372,5 @@ The interface follows the system language by default. In **Settings**, choose
 **简体中文**, **English**, or **Follow system**. Task content and verification
 evidence are displayed in the language they were written in.
 
-The default theme follows Codex in the sidebar and the system on desktop.
+The default theme follows the host in the sidebar and the system on desktop.
 Choose **Light** or **Dark** in **Settings** to set the board's theme manually.
