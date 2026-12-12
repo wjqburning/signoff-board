@@ -2,7 +2,8 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: ['**']
+    tags: ['v[0-9]+.[0-9]+.[0-9]+']
   pull_request:
 
 permissions:
@@ -10,11 +11,14 @@ permissions:
 
 jobs:
   macos:
+    if: github.event.deleted != true
     runs-on: macos-15
     env:
       RUSTUP_TOOLCHAIN: stable
     steps:
       - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: 24.21.0
@@ -22,10 +26,13 @@ jobs:
           cache-dependency-path: frontend/package-lock.json
       - name: Install Rust
         run: rustup toolchain install stable --profile minimal --component rustfmt,clippy
+      - run: npm --prefix frontend ci
+      - name: Build the shared UI
+        if: github.ref_type != 'tag'
+        run: npm --prefix frontend run build
       - name: Build the shared UI and macOS app
-        run: |
-          npm --prefix frontend ci
-          npm --prefix frontend run bundle
+        if: github.ref_type == 'tag'
+        run: npm --prefix frontend run bundle
       - name: Check formatting and lint
         run: |
           cargo fmt --all -- --check
@@ -36,11 +43,38 @@ jobs:
         run: |
           cargo build --locked --bin signoff-mcp
           python3 scripts/smoke_mcp.py target/debug/signoff-mcp
-      - name: Zip the verified macOS app
+      - name: Test the bundled MCP and build the DMG
+        if: github.ref_type == 'tag'
         run: |
-          ditto -c -k --keepParent 'dist/Signoff Board.app' dist/Signoff-Board-macos.zip
+          python3 scripts/smoke_mcp.py "dist/Signoff Board.app/Contents/MacOS/signoff-mcp"
+          scripts/package-dmg.sh "$GITHUB_REF_NAME"
       - uses: actions/upload-artifact@v4
+        if: github.ref_type == 'tag'
         with:
-          name: Signoff-Board-macos
-          path: dist/Signoff-Board-macos.zip
+          name: macos-dmg
+          path: dist/*.dmg
           if-no-files-found: error
+
+  publish:
+    needs: macos
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    runs-on: macos-15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: macos-dmg
+      - name: Publish GitHub Release
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          tag_sha=$(gh api "repos/$GH_REPO/commits?sha=$GITHUB_REF&per_page=1" --jq '.[0].sha')
+          if [[ "$tag_sha" != "$GITHUB_SHA" ]]; then
+            echo "The tag no longer points to the tested commit." >&2
+            exit 1
+          fi
+          gh release create "$GITHUB_REF_NAME" ./*.dmg \
+            --verify-tag --generate-notes --title "Signoff Board $GITHUB_REF_NAME" \
+            --notes "For Apple Silicon Macs. Open the DMG and drag Signoff Board to Applications. This build is ad-hoc signed and has not been notarized by Apple."

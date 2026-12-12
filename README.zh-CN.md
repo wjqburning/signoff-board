@@ -19,7 +19,9 @@
 
 > **已有看板？** 启动新版桌面应用或 MCP 服务前，请先[备份数据](docs/data.zh-CN.md#升级已有看板)。任一端首次启动时都可能升级数据库。
 
-安装稳定版 Rust、Node.js 24、npm 11.19.0，并按平台准备好 [Tauri 所需的依赖](https://v2.tauri.app/start/prerequisites/)。Linux 还需安装 OpenSSL 开发头文件，以支持 GitHub 内容预览。
+使用 Apple Silicon 的 Mac 可以在版本发布后从 [Releases](https://github.com/wjqburning/signoff-board/releases) 下载 DMG。打开镜像，将 **Signoff Board** 拖到「应用程序」。应用使用本地临时签名，未经 Apple 公证，macOS 可能会阻止首次启动。
+
+从源码构建时，请安装稳定版 Rust、Node.js 24、npm 11.19.0，并按平台准备好 [Tauri 所需的依赖](https://v2.tauri.app/start/prerequisites/)。Linux 还需安装 OpenSSL 开发头文件，以支持 GitHub 内容预览。
 
 在仓库根目录运行以下命令。
 
@@ -41,11 +43,30 @@ macOS 默认在本机签名。打包完成后，用以下命令打开应用。
 open "dist/Signoff Board.app"
 ```
 
-打包脚本也支持在 Windows 上生成 NSIS 安装程序，在 Linux 上生成 Debian 软件包。产物采用构建机器的处理器架构，保存在 `target/<rust-target>/release/bundle/`。CI 构建 macOS 版，本地测试主要覆盖 Apple Silicon。
+打包脚本也支持在 Windows 上生成 NSIS 安装程序，在 Linux 上生成 Debian 软件包。产物采用构建机器的处理器架构，保存在 `target/<rust-target>/release/bundle/`。
+
+### 发布 macOS 版本
+
+推送分支或提交拉取请求时，CI 在 macOS 上构建界面，运行 Rust 检查、测试和 MCP 冒烟测试。只有推送 `vX.Y.Z` 格式的标签才会触发发布。标签必须与 `Cargo.toml` 中的应用版本一致。升级版本时，请先将版本变更和更新后的 `Cargo.lock` 一起提交，再给通过测试的提交打标签。
+
+例如，发布 `0.1.0` 版时，在对应的提交上执行以下命令。
+
+```sh
+git tag v0.1.0
+git push origin refs/tags/v0.1.0
+```
+
+CI 会重新运行检查，测试应用内的 MCP 服务并校验磁盘镜像。全部通过后，GitHub Releases 会发布 Apple Silicon 版 DMG 和自动生成的发布说明。若上传失败，请在重试前检查是否有未发布的草稿。
 
 ## 连接 Codex
 
-以下两种方式**选一种**即可。如果已经打包了 macOS 应用，直接注册应用内的 MCP 服务。
+以下方式**选一种**即可。如果通过 DMG 安装，请注册「应用程序」中自带的 MCP 服务。
+
+```sh
+codex mcp add signoff-board -- "/Applications/Signoff Board.app/Contents/MacOS/signoff-mcp"
+```
+
+如果在本机打包了 macOS 应用，请使用 `dist/` 下的版本。
 
 ```sh
 codex mcp add signoff-board -- "$PWD/dist/Signoff Board.app/Contents/MacOS/signoff-mcp"

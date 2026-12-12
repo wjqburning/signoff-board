@@ -22,7 +22,11 @@ Both views share one SQLite database on your machine.
 > **Upgrading an existing board?** [Back up your data](docs/data.md#upgrade-an-existing-board)
 > before starting a newer desktop app or MCP server. Either process can upgrade the database.
 
-Install stable Rust, Node.js 24, npm 11.19.0 and the [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/).
+On an Apple Silicon Mac, download the DMG from [Releases](https://github.com/wjqburning/signoff-board/releases)
+when available. Open it and drag **Signoff Board** to **Applications**.
+The app has an ad hoc signature and no Apple notarization, so macOS may block it on first launch.
+
+To build from source, install stable Rust, Node.js 24, npm 11.19.0 and the [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/).
 On Linux, also install the OpenSSL development headers for GitHub previews.
 Run these commands from the repository root.
 
@@ -49,11 +53,34 @@ open "dist/Signoff Board.app"
 
 The packaging script also targets NSIS on Windows and Debian packages on Linux.
 Bundles use the host architecture and appear under `target/<rust-target>/release/bundle/`.
-CI builds the macOS app. Local testing has focused on Apple Silicon.
+
+### Publish a macOS release
+
+Branch pushes and pull requests run the UI build, Rust checks, tests and MCP
+smoke test on macOS. Only a pushed `vX.Y.Z` tag triggers a release.
+The tag must match the app version from `Cargo.toml`. Commit any version change
+with its updated `Cargo.lock` before tagging the tested commit.
+
+For example, to publish version `0.1.0`, run these commands on that commit.
+
+```sh
+git tag v0.1.0
+git push origin refs/tags/v0.1.0
+```
+
+CI repeats the checks, tests the bundled MCP helper and verifies the disk image.
+It then publishes the Apple Silicon DMG and generated release notes on GitHub.
+If an upload fails, check for an unpublished draft before retrying.
 
 ## Connect Codex
 
-Register **one** MCP server. If you packaged the macOS app, use its bundled helper.
+Register **one** MCP server. If you installed the DMG, use the bundled helper.
+
+```sh
+codex mcp add signoff-board -- "/Applications/Signoff Board.app/Contents/MacOS/signoff-mcp"
+```
+
+For a locally packaged macOS app, use the copy under `dist/`.
 
 ```sh
 codex mcp add signoff-board -- "$PWD/dist/Signoff Board.app/Contents/MacOS/signoff-mcp"
