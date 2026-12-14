@@ -6,7 +6,7 @@
 
 ## Database location
 
-Both views use the same local SQLite file. Set `SIGNOFF_BOARD_DB` to the same
+The desktop app and local MCP server use the same local SQLite file. Set `SIGNOFF_BOARD_DB` to the same
 absolute path for both processes to use a separate data file.
 
 | Platform | Default database |
@@ -17,13 +17,44 @@ absolute path for both processes to use a separate data file.
 
 ## Upgrade an existing board
 
-1. Stop the desktop app and all MCP processes that use the database.
-2. Make a consistent SQLite backup of the database and keep it with the previous binaries.
-3. Upgrade the desktop app and MCP helper together. The first process to start applies pending migrations in one transaction. If a migration fails, SQLite rolls back the transaction. Correct the error and retry.
-4. Verify the board and create a new backup. Version 18 imports only schema 18 backups. Restore older snapshots with the matching binaries first, then upgrade.
+**v0.1.0 uses schema 17. The development source uses schema 31.** Either the desktop app or MCP server can migrate a board on open. To try a development build, set `SIGNOFF_BOARD_DB` for both processes to the same separate absolute path. Use a new path for an empty board. For a migration rehearsal, use a working copy of a backup and keep the original untouched.
 
-To roll back, stop both clients and restore the pre-upgrade backup with the
-previous binaries. Keep a separate copy of any work done after the upgrade.
+1. Pause agent writes. Submit or copy important drafts and close other views. Each client upgrades its own local drafts on first open. Older clients may be unable to read the new drafts.
+2. Export current data from **Settings → Backup and restore** in the old app. Verify the backup, quit the app and stop every MCP server using that file. Alternatively use SQLite's backup facility after stopping both processes. Keep the previous binaries and pre-upgrade snapshot.
+3. Replace the app and helper together. Check the registered helper path. Start just one process. All pending migrations run in one transaction and completed versions are skipped. A failure rolls back the transaction. Resolve the cause before retrying.
+4. [Check the migration](#verify-an-upgrade), start the remaining clients, compare the same project, task and latest review, then make a new backup.
+
+Restart each connected agent client so it launches the updated MCP server. Check the executable path and `SIGNOFF_BOARD_DB` if you see different records. A test board can contain the same task IDs as your regular board. Verify the project name and latest evidence before reviewing a submission.
+
+**Older backups and rollback.** Import checks both schema and version. To recover an older export, restore it to an isolated board using the matching binaries, then upgrade as above. To roll back, preserve any new work separately, stop both processes and restore the pre-upgrade copy with the old binaries.
+
+## Task file formats
+
+[Task import and export](guide.md#task-import-and-export) reuses task content. Only `title` is required. Optional fields are `description`, `criteria`, `tags`, `priority` (`low`, `normal`, `high`), `planned_date`, `due_date` (`YYYY-MM-DD`) and `project` (name). Exports also contain `status`, `archived` and `in_inbox` for reference. Import assigns new IDs.
+
+- Markdown accepts `- [ ]`, `- [x]` and plain bullet lists. Indent fields by two spaces and continuation lines by four. Repeat `criterion` for each acceptance check.
+- JSON expects an array of objects with string arrays for `criteria` and `tags`.
+- CSV requires English field names in the header. List columns accept JSON arrays, or comma-separated tags and newline-separated criteria. Quote cells containing commas, quotes or line breaks and double any embedded quotes. Export escapes spreadsheet formula prefixes with a leading apostrophe and import reverses this convention.
+
+The same task in all three formats follows.
+
+```markdown
+- [ ] Review logs
+  - priority: high
+  - tags: api, logs
+  - criterion: Check errors
+```
+
+```json
+[{"title":"Review logs","priority":"high","tags":["api","logs"],"criteria":["Check errors"]}]
+```
+
+```csv
+title,priority,tags,criteria
+Review logs,high,"api,logs",Check errors
+```
+
+Task files omit project configuration, defects, relationships, branch and session links, attachments, comments, claim credentials and review history. Use a SQLite backup below for a full migration.
 
 ## Backup and restore
 
@@ -38,7 +69,7 @@ remove them. Allow enough space for a full copy including attachments.
 **Back up now** saves a local snapshot. **Export current data** or **Export**
 on an existing copy writes a standalone, unencrypted SQLite file to Downloads.
 Keep a copy on another disk for protection against disk failure. Files contain
-project details, task and defect history, Agent claims and attachments. Theme,
+project details, task comments, task and defect history, Agent claims, execution snapshots and attachments. Theme,
 language and notification settings are separate. Keep the filename intact so
 the board can verify the SHA-256 checksum on import.
 
@@ -49,12 +80,26 @@ Pause Agents, submit any drafts you want to keep and close other board windows. 
 restore**, check the counts and select **Confirm restore** within ten minutes.
 If the board changed, preview again. The board saves a safety copy before
 replacing records in a single transaction. To undo, restore the **Before
-restore** copy. Unsaved drafts are discarded.
+restore** copy. The restoring client clears its drafts for this board.
+
+**After restoring**, the board advances task and defect edit revisions and invalidates launch tokens for sessions that were never linked. Refresh other clients and have agents reread task details, claim status and revisions. Generate fresh handoff drafts for unlinked sessions.
+
+### What the backup covers
+
+| Location | Contents |
+| --- | --- |
+| SQLite snapshot | Submitted projects, tasks, defects, reviews, Markdown comments, attachments, templates, recurrence rules, Git link paths and delivery records. |
+| Local to the client | Drafts, custom views, theme, language, layout and default agent preferences. Notification settings and cursors live separately in `<database>.notifications.json`. |
+| Outside the board | Git repositories, worktree contents, external chat transcripts, MR or PR pages, remote test reports and client MCP configuration. Only links, paths or excerpts saved on the board appear in the snapshot. |
+
+Connect only trusted clients. Project and task reads can expose repository paths, notes, comments and delivery details to an agent. Remove credentials and sensitive information before submitting logs or screenshots.
+
+Each approved `read_project_document` call sends the selected document from local Git HEAD, its repository-relative path and the commit ID to the client. The board does not save the response. Text later saved in project notes is visible to agents reading the project or its tasks and is included in backups. Check for secrets before sharing a document.
 
 ## Local drafts
 
-The desktop app saves unfinished task, subtask, defect and project forms locally,
-including pasted screenshots, files and logs. It also saves review notes,
+The desktop app saves unfinished task, quick entry, subtask, defect and project forms locally,
+including pasted screenshots, files and logs. It also saves task comments with their quotes and files, review notes,
 claim release reasons and defect verification feedback. Wait for **Draft saved
 locally** before quitting. After relaunch, open the same form to resume. For a
 subtask, open **New subtask** on its parent. Forms opened from a project have
@@ -71,29 +116,43 @@ client's drafts for that board.
 
 ## Migration notes
 
-The claim-release migration preserves existing task history and criteria
-snapshots. The archive migration leaves
-existing tasks on the board until you archive them. The planning migration gives
-existing tasks normal priority and preserves their status, claims, and history.
-The relationships migration adds empty relationship tables, and the deadline
-migration leaves dates unset for existing tasks.
+[Migration order](../src/migrations.rs) follows SQLite `user_version`. Check only the versions crossed by your upgrade. Compare against a consistent pre-upgrade snapshot before adding records. The conditions for new fields apply immediately after migration.
 
-Schema 12 keeps prior reports
-ungraded. Reports linked to completed tasks start in **Awaiting verification**,
-including archived tasks. Other linked reports remain **Converted** and unlinked
-reports remain in **Needs review**. Schema 13 adds an empty attachment table.
-Existing Markdown and links stay unchanged. Schema 14 adds a nullable planned
-date and an index for open plans. Existing tasks keep their deadlines and start
-with no planned date. Schema 15 begins recording edits and verification briefs.
-Older verifications retain their original criteria. Their past titles and
-descriptions are unknown. Schema 16 creates an empty task tag table and index.
-Existing tasks start without tags.
+| Schema | Expected change and checks |
+| --- | --- |
+| 1–11 | Early versions add task context, claim release, archiving, sources, sessions, projects, planning, relationships, deadlines and defects. Existing cards stay active when archiving is added. Planning preserves status, claims and history and assigns normal priority. Relationships start empty and deadlines unset. |
+| 12 | Existing defects start without severity. Those linked to completed tasks, including archived ones, await verification. Other linked reports are converted. Unlinked ones need review. |
+| 13 | The attachment table starts empty. Existing Markdown and links are unchanged. |
+| 14 | Planned dates start unset. Existing due dates are preserved. |
+| 15 | Edits and verification snapshots start here. Older submissions retain their original criteria. Historical titles and descriptions remain unknown. |
+| 16 | The tag table and index start empty. |
+| 17 | Adds project favorites and archive flags, manual positions, templates, recurrence and subtask proposals. Existing projects start active and unpinned. Card order stays unchanged until dragged. |
+| 18 | `tasks.codex_url` and `tasks.codex_launch_id` become `session_url` and `session_launch_id`. Compare task counts and non-null counts for each old and new column. Edit history changes field names while preserving user-entered values. |
+| 19 | `task_comments` starts empty. Existing `attachments.comment_id` values are null. Check task and file counts. |
+| 20 | Rebuilds tasks and events for cancellation and reopening. Check IDs, sequences, totals by status, event counts, comment references and attachment ownership. Existing `canceled_defect_id` values are null. |
+| 21 | Indexes existing defect titles and descriptions in `defect_terms`. Check report counts, edit revisions and duplicate links. Short reports can have no terms. |
+| 22 | `projects.target_environments` starts as `[]`. `task_git_links` starts empty. Compare project and task counts, repositories, branches and notes. |
+| 23 | `task_events.delivery_reviews_json` starts null. Later MR or PR links stay separate from the submitted report. Compare event counts and `data_json` by ID. |
+| 24 | `task_events.delivery_environments_json` starts null. Check event counts and both `data_json` and `delivery_reviews_json` by ID. No historical environment state is inferred. |
+| 25 | `projects.environment_branches` starts as `{}`. Check project counts, ordered target environments, default release branches and historical delivery records. |
+| 26 | Add `task_events.delivery_reports_json` and an index on reported rounds. Existing rows start null. No inferred rollbacks or dependency results. Compare event counts, original reports, review links and environment states by ID. |
+| 27 | Add `task_events.environment_observations_json` for incremental updates on verification events only. Existing rows start null. No evidence is inferred. Compare event counts, environment states and rollback reports by ID. |
+| 28 | Add pending handoffs and a current agent activity view. Pending handoffs start empty and are cleared on restore. Existing progress events keep null `data_json` for normal running updates. Check event counts and claims. Old launch tokens create no waiting entries. |
+| 29 | Add `pending_agent_launches.is_transfer` and `task_comments.previous_session_url`. Verify unchanged pending and comment counts. Existing flags are 0 and previous links are null. Restore preserves handoff notes and previous session links but clears pending launches. Issue new instructions before claiming. |
+| 30 | Add `task_inbox`. Verify that it starts empty and existing task counts, statuses and projects are unchanged. Check inbox task IDs after same-version restore. |
+| 31 | Add `task_unblocks` and a reverse dependency index. Verify the table starts empty and existing dependencies remain intact. Completing or removing the final prerequisite creates one signal. Reblocking or starting clears it. A same-version restore reinstates the saved signals. |
 
-Schema 17 adds project favorites and archive
-flags, manual board positions, task templates, recurrence rules and subtask
-proposals. Existing projects start active and unpinned. Existing cards keep
-their default ordering until dragged.
+For integrations crossing schema 18, read and write `context.session_url` and `changes.session_url`. Read `session_linked` on task summaries. The Codex-specific callback still uses `link_codex_session`.
 
-Schema 18 renames `tasks.codex_url` and `tasks.codex_launch_id` to `session_url` and `session_launch_id`. It preserves links and tokens and updates session field names in edit history once. Compare the number of tasks and non-null values in both columns before and after upgrading. Check `PRAGMA integrity_check` and `PRAGMA foreign_key_check`. Update MCP clients to use `context.session_url`, `changes.session_url` and `session_linked`. The Codex draft callback still accepts `link_codex_session`.
+### Verify an upgrade
 
-Each UI host upgrades its own local drafts on first open. Close all older views first. Submit or copy any important drafts before upgrading because SQLite backups exclude drafts and earlier clients cannot read the newer draft format.
+Run these read-only checks on the upgraded copy using a SQLite client. A current development board should report `31`, then `ok`. The last two queries should return no rows. The final query requires schema 21 or later.
+
+```sql
+PRAGMA user_version;
+PRAGMA integrity_check;
+PRAGMA foreign_key_check;
+SELECT defect_id FROM defect_terms GROUP BY defect_id HAVING count(*) > 96;
+```
+
+If any result is unexpected, keep other clients stopped and preserve both copies for investigation. Do not edit `user_version` to force an import or downgrade.

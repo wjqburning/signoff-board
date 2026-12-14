@@ -2,6 +2,44 @@
 
 **English** · [简体中文](CHANGELOG.zh-CN.md) · [Home](README.md)
 
+## Unreleased
+
+These changes are in the development source. For installer features, see the corresponding release below. The [roadmap](TODO.md) tracks proposed work.
+
+### Working with agents
+
+- Find available work with `list_follow_ups`, including return feedback, release reasons and the last cleared prerequisite. macOS can alert you about overdue, unblocked, returned and released tasks.
+- Inspect local worktrees from project and task details. See linked tasks and agents, shared paths, switched branches, missing directories, local changes and worktrees retained after completion. Authorized agents can use the `worktree_status` action of `task_git`.
+- Expand the task dependency graph in task details to see parent links, blocking chains and the impact of each critical prerequisite. Agents can read the same graph with `get_task_graph`.
+- Calendar shows planned dates and deadlines together. Drag either marker independently or edit the date on a task to move it across months.
+- Calendar legend labels stay on one line in Chinese, including in narrow windows. The instructions can wrap independently.
+- See daily or weekly statistics by project in Dashboard. Copy the Markdown draft or give an agent the report request to summarize commits, reviews and verified fixes with source links using `get_work_report`.
+- Exchange task content in Markdown, JSON and CSV from Settings. Review project matches and duplicates before creating Planning tasks.
+- Compare delivery times, review pass rates and rework by submitting agent in daily and weekly reports. Failed defect retests add rework and preserve the original review outcome.
+- Save ideas directly to the inbox from Quick task or a chat card. Use `list_inbox` to find unsorted work. Assigning a project or date moves a task to Planning with the same ID and history.
+- Resume a linked session or confirm a transfer to another agent in task details. The task keeps the handoff note, previous chat link and evidence. A transfer revokes the old claim and requires the latest instructions to claim the task.
+- Agents can report execution state and Markdown notes with `update_progress`. Dashboard and chat cards show progress. Questions, blockers and failed attempts enter the review queue. After an hour without running updates, status becomes unknown and the claim stays active.
+- Open the review queue, inspect agent status, preview a task or verify a defect in chat. Risks and blocked checks appear first. Retrying the same creation card keeps one task. Stale verification cards cannot close a defect.
+- Review replies to returned items, expand previous evidence and spot new material and unresolved issues. After checking an explicit retest of the current defect, choose **Approve and close defect**.
+- Use `patch_delivery_environments` to submit changes and Markdown evidence for several environments at once. Each revision is checked separately. Retries skip successful entries. Task details and review cards show unknown baselines and each observation’s state.
+- Agents can append rollback and dependency reports through `record_delivery_report`. Task details and review cards show Markdown evidence, historical baselines and recheck reminders. Reports leave merge, deployment and review states unchanged.
+- Agents can share Markdown evidence across criteria and distinguish failures, unrun checks and blockers. Each retest keeps its own report. Compare a round with local commits, later changes and agent-reported CI results.
+- Agents can request one committed project document at a time through `read_project_document` and propose Markdown project conventions and acceptance standards. Review the proposed settings on creation and see before-and-after values when changes affect existing tasks. Task criteria stay intact.
+- Authorize `task_git` for a claimed task to discover existing worktrees, link a verified feature branch, read committed change statistics and compare local environment refs. Ambiguous selections and manual baselines need separate confirmation.
+- During an active claim, an agent can request one screenshot or a text excerpt by attachment ID with `read_evidence`. Confirm each read in the MCP client. Evidence can come from the task, its linked defect or a specific comment on the task.
+- Review the before and after values when an agent changes the title, description or criteria through MCP. Each new claim or manual start records the original requirements in the timeline.
+- Use `prepare_task` to confirm an agent’s plan, additional criteria and prerequisites together. Keep an existing Planning card or convert a pending defect into a single Ready task. Claims remain blocked until all prerequisites are complete.
+- Preview MCP setup on desktop. Choose a prefilled Codex draft or copy handoff instructions for another client. MCP Apps hosts can display task, review, project, defect, ready queue and daily plan cards in conversations.
+- Manage projects, tasks and defects through MCP, query schedules, attach files and post comments. Defect conversion, verification closure and permanent deletion require a human decision. Task approval applies to a specific submission.
+- Write Markdown in project notes, progress, discussions and verification evidence. Use tables for test results. Follow activity, edits, reviews and quoted records on the task timeline.
+- Work through pending decisions in the review queue. Save custom views, capture tasks with a shortcut, cancel tasks, reopen completed ordinary tasks and compare duplicate reports before merging them.
+
+### Git delivery and upgrades
+
+- Link existing worktrees and branches, inspect a local summary and review code in an external IDE. Report deliveries by review round, add MR or PR links later and track pushes, merges and deployments separately for each environment.
+- Map environments to branches per project. Compare local commits, equivalent patches and file changes without overwriting reported delivery states.
+- SQLite moves from schema 17 in v0.1.0 to 31. [Back up and upgrade both clients together](docs/data.md#upgrade-an-existing-board). External integrations should [check the session field and task summary changes](docs/data.md#migration-notes) introduced in schema 18.
+
 ## [0.1.0](https://github.com/wjqburning/signoff-board/releases/tag/v0.1.0) · 2026-12-12
 
 First public release. The desktop app and Codex sidebar share the same local SQLite board. You can use the desktop app on its own.

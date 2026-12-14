@@ -7,18 +7,21 @@
 [![下载最新版](https://img.shields.io/badge/下载-最新版-1d634d)](https://github.com/wjqburning/signoff-board/releases/latest)
 [![主分支构建状态](https://github.com/wjqburning/signoff-board/actions/workflows/ci.yml/badge.svg?branch=main&event=push)](https://github.com/wjqburning/signoff-board/actions/workflows/ci.yml)
 
-验收看板是一款面向个人开发者的本地任务管理工具。你可以自己推进任务，也可以交给编程 Agent，按验收条件逐条检查结果。桌面应用和 Codex 侧栏共用本机的 SQLite 数据库，任务、缺陷和验收记录在两端都能查看。
+验收看板是个人开发者用的本地任务管理工具。你定目标和验收条件，编程 Agent 通过 MCP 领取任务、更新进度、提交 Markdown 证据。你可以逐项核对结果，通过或退回，也可以自己开始和完成任务。桌面应用和接入同一看板的 MCP 客户端共用本机 SQLite 数据库。
 
-[快速开始](#快速开始) · [连接 Agent](#连接-agent) · [使用指南](docs/guide.zh-CN.md) · [备份与升级](docs/data.zh-CN.md) · [更新日志](CHANGELOG.zh-CN.md) · [功能清单](TODO.zh-CN.md)
+[快速开始](#快速开始) · [连接 Agent](#连接-agent) · [使用指南](docs/guide.zh-CN.md) · [备份与升级](docs/data.zh-CN.md) · [更新日志](CHANGELOG.zh-CN.md) · [开发计划](TODO.zh-CN.md)
+
+> **版本说明**　[v0.1.0 安装包](https://github.com/wjqburning/signoff-board/releases/tag/v0.1.0)支持领取、上报进度和人工验收。本文也介绍[尚未发布的源码功能](CHANGELOG.zh-CN.md#尚未发布)，包括多客户端配置、会话卡片、待处理中心和 Git 交付跟踪。使用 v0.1.0 时可查阅[对应版本的指南](https://github.com/wjqburning/signoff-board/blob/v0.1.0/docs/guide.zh-CN.md)。
 
 ![工作台示例，展示演示项目、计划任务和待验收任务](docs/images/dashboard.zh-CN.png)
 
 | 想做什么 | 从哪里开始 |
 | --- | --- |
 | 自己完成任务 | 新建一张**待规划**卡片，选择**自己开始**，做完后选择**标记完成**。 |
-| 交给 Agent | 填写验收条件，选择**设为待领取**。Agent 提交后，逐条核对证据。 |
+| 交给 Agent | 在 MCP 客户端确认 Agent 提出的计划，或手动填写条件并选择**设为待领取**。提交后逐条核对证据。 |
 | 跟踪缺陷 | 确认问题后转为任务。修复完成后，验证通过再关闭缺陷。 |
 | 安排本周工作 | 用计划执行日期安排哪天做，用截止日期记录最晚哪天完成。 |
+| 在会话里验收 | 请 Agent 展示[待处理中心](docs/guide.zh-CN.md#在会话中查看卡片)，打开待验收任务，核对证据后通过或退回。 |
 
 ## 快速开始
 
@@ -57,7 +60,7 @@
 
 从源码构建时，请安装稳定版 Rust、Node.js 24、npm 11.19.0，并按平台准备好 [Tauri 所需的依赖](https://v2.tauri.app/start/prerequisites/)。Linux 还需安装 OpenSSL 开发头文件，以支持 GitHub 内容预览。
 
-在仓库根目录运行以下命令。
+下面的命令在仓库根目录运行。**启动前先选数据库**。默认会打开本机现有看板。若要隔离试用，请在启动应用的终端运行 `export SIGNOFF_BOARD_DB="$HOME/signoff-dev/board.sqlite3"`，PowerShell 用 `$env:SIGNOFF_BOARD_DB = "$HOME\signoff-dev\board.sqlite3"`。在 MCP 客户端配置中也为服务设置相同的绝对路径。
 
 ```sh
 npm --prefix frontend ci
@@ -75,7 +78,9 @@ macOS 默认在本机签名。打包完成后，用以下命令打开应用。
 open "dist/Signoff Board.app"
 ```
 
-打包脚本在 Windows 上生成 NSIS 安装程序，在 Linux 上生成 DEB、RPM 和 AppImage。Linux 构建依赖见 [CI 环境配置](.github/actions/setup/action.yml)。产物采用构建机器的处理器架构，保存在 `target/<rust-target>/release/bundle/`。
+macOS 的 `bundle` 命令生成应用目录。需要本地 DMG 时，再运行 `bash scripts/package-dmg.sh vX.Y.Z`，将版本号替换为与应用一致的版本。脚本会在 `dist/` 创建并校验镜像。
+
+打包脚本在 Windows 上生成 NSIS 安装程序，在 Linux 上生成 DEB、RPM 和 AppImage。Linux 构建依赖见 [CI 环境配置](.github/actions/setup/action.yml)。产物采用构建机器的处理器架构，保存在 `target/<rust-target>/<release-or-debug>/bundle/`。
 
 ### 发布版本
 
@@ -83,18 +88,20 @@ open "dist/Signoff Board.app"
 
 只有推送 `vX.Y.Z` 格式的标签才会触发发布。标签必须与 `Cargo.toml` 中的应用版本一致。升级版本时，请先将版本变更和更新后的 `Cargo.lock` 一起提交，再给通过测试的提交打标签。
 
-例如，发布 `0.1.0` 版时，在对应的提交上执行以下命令。
+使用新的版本号，确认本地和远端都没有同名标签。将 `X.Y.Z` 换成实际版本号后再执行发布命令。
 
 ```sh
-git tag v0.1.0
-git push origin refs/tags/v0.1.0
+git tag vX.Y.Z
+git push origin refs/tags/vX.Y.Z
 ```
 
 CI 会并行测试和打包，安装两个 DMG、Windows 安装包和 DEB，并在 Ubuntu 上解包 RPM 和 AppImage。每个包都会启动桌面应用，检查界面能否刷新临时看板，并验证内置 MCP 服务。所有检查通过且标签仍指向本次测试的提交后，CI 会生成并校验 `SHA256SUMS`，连同六个安装包和发布说明一起发布。若上传失败，请在重试前检查是否有未发布的草稿。
 
 ## 连接 Agent
 
-在桌面端打开**设置 → Agent 管理**，选择默认客户端，点击**预览 MCP 配置**。核对内置服务路径和配置位置，再点击**配置 MCP**。重启客户端后，可以让它列出看板里的项目。已使用 Codex 插件时，更新原插件指向的服务即可，无需重复注册。
+**v0.1.0**　按下方[连接 Codex](#连接-codex)的步骤手动注册随包提供的服务。其他 stdio MCP 客户端可直接使用同一可执行文件的绝对路径。
+
+**开发版**　在桌面端打开**设置 → Agent 管理**，选择默认客户端，点击**预览 MCP 配置**。核对内置服务路径和配置位置，再点击**配置 MCP**。重启客户端后，可以让它列出看板里的项目。已使用 Codex 插件时，更新原插件指向的服务即可，无需重复注册。
 
 [任务交接指南](docs/guide.zh-CN.md#交给-agent)介绍了 Codex、Claude Code、Cursor、Gemini CLI、Antigravity 和其他 stdio MCP 客户端的用法。桌面端与 MCP 服务要同步升级，升级前请先[备份现有数据](docs/data.zh-CN.md)。
 
@@ -121,15 +128,15 @@ cargo build --locked --no-default-features --features mcp --bin signoff-mcp
 codex mcp add signoff-board -- "$PWD/target/debug/signoff-mcp"
 ```
 
-重启 Codex 后，可以让它打开验收看板，或在侧栏选择**验收看板**。MCP 服务运行期间可以关闭桌面窗口。
+重启 Codex 后，先让它列出项目，核对是否与桌面端一致。支持 MCP Apps 的客户端还可以打开完整看板。MCP 服务运行期间可以关闭桌面窗口。
 
 ## 文档
 
-- [使用指南](docs/guide.zh-CN.md)介绍日常计划、项目、任务、缺陷和附件。
+- [使用指南](docs/guide.zh-CN.md)介绍[当前分工](docs/guide.zh-CN.md#当前分工)、日常计划、项目、任务、缺陷和附件。
 - [Agent 协作流程](docs/guide.zh-CN.md#agent-协作流程)介绍领取、进度更新、提交证据和人工验收。
 - [通过 MCP 管理看板](docs/guide.zh-CN.md#通过-mcp-管理看板)介绍编辑、日程、搜索、附件和人工确认。
 - [本地数据与升级](docs/data.zh-CN.md)列出数据库路径、备份与恢复步骤、草稿规则和迁移说明。
-- [功能清单与验收记录](TODO.zh-CN.md)列出已完成功能和待人工验证的项目。
+- [开发计划与验收记录](TODO.zh-CN.md)区分开发顺序、已实现功能和待实测项目。
 
 ## 开发
 
@@ -166,6 +173,17 @@ cargo test --locked
 cargo build --locked --bin signoff-mcp
 python3 scripts/smoke_mcp.py target/debug/signoff-mcp
 ```
+
+使用 Node.js 24 还可单独运行以下检查。它们不在当前 CI 流程中。
+
+```sh
+node scripts/test_quick_task.cjs
+node scripts/test_timeline.cjs
+node scripts/test_board_snapshot.cjs
+node scripts/test_git_evidence.cjs
+```
+
+本机如有 Chrome，且 Node 能加载 Playwright，还可运行 `node scripts/test_views.cjs`、`node scripts/test_calendar.cjs`、`node scripts/test_task_graph.cjs`、`node scripts/test_worktrees.cjs`、`node scripts/test_work_report.cjs`、`node scripts/test_task_transfer.cjs` 和 `node scripts/smoke_cards.cjs target/debug/signoff-mcp`。后者使用临时库和模拟宿主，真实客户端的交互仍需[单独验收](TODO.zh-CN.md#验证要求)。
 
 ## 许可证
 

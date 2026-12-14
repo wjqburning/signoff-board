@@ -7,20 +7,21 @@
 [![Download the latest release](https://img.shields.io/badge/Download-Latest%20release-1d634d)](https://github.com/wjqburning/signoff-board/releases/latest)
 [![CI on main](https://github.com/wjqburning/signoff-board/actions/workflows/ci.yml/badge.svg?branch=main&event=push)](https://github.com/wjqburning/signoff-board/actions/workflows/ci.yml)
 
-A local task manager for developers who work on their own and with coding agents.
-Plan work, triage defects and review evidence from the desktop or the Codex sidebar.
-Both views share one SQLite database on your machine.
+Signoff Board is a local task manager for individual developers. Define the goal and acceptance criteria. A coding agent can claim the task through MCP, post progress and submit Markdown evidence. Review the results and approve or return the work, or start and finish tasks yourself. The desktop app and connected MCP clients share a local SQLite board.
 
-[Quick start](#quick-start) · [Connect an agent](#connect-an-agent) · [User guide](docs/guide.md) · [Backups and upgrades](docs/data.md) · [Changelog](CHANGELOG.md) · [Feature checklist](TODO.md)
+[Quick start](#quick-start) · [Connect an agent](#connect-an-agent) · [User guide](docs/guide.md) · [Backups and upgrades](docs/data.md) · [Changelog](CHANGELOG.md) · [Roadmap](TODO.md)
+
+> **Choose your version.** The [v0.1.0 installers](https://github.com/wjqburning/signoff-board/releases/tag/v0.1.0) support claims, progress reports and human review. This README also covers [unreleased source changes](CHANGELOG.md#unreleased), including multi-client setup, conversation cards, the review queue and Git delivery tracking. See the [v0.1.0 guide](https://github.com/wjqburning/signoff-board/blob/v0.1.0/docs/guide.md) for that release.
 
 ![Dashboard with sample projects, planned work and tasks awaiting review](docs/images/dashboard.png)
 
 | What you want to do | Where to start |
 | --- | --- |
 | Work on a task yourself | Create a **Planning** card, choose **Start myself**, then **Mark complete**. |
-| Delegate to an agent | Add acceptance criteria, choose **Mark ready**, then review the evidence for each criterion. |
+| Delegate to an agent | Confirm the agent’s proposed plan in your MCP client or set criteria and choose **Mark ready** yourself. Review the evidence after submission. |
 | Track a bug | Confirm the report, convert it to a task and verify the fix before closing the defect. |
 | Plan your week | Set a planned date for the work and a separate due date for the deadline. |
+| Review work in chat | Ask for the [review queue](docs/guide.md#view-cards-in-a-conversation), open a submission and check the evidence before approving or returning it. |
 
 ## Quick start
 
@@ -62,7 +63,7 @@ System notifications and repository shortcuts are currently macOS-only.
 
 To build from source, install stable Rust, Node.js 24, npm 11.19.0 and the [Tauri prerequisites](https://v2.tauri.app/start/prerequisites/).
 On Linux, also install the OpenSSL development headers for GitHub previews.
-Run these commands from the repository root.
+Run these commands from the repository root. **Choose a database before launch.** The default opens your local board. To try a separate board, first run `export SIGNOFF_BOARD_DB="$HOME/signoff-dev/board.sqlite3"` in the launching shell or `$env:SIGNOFF_BOARD_DB = "$HOME\signoff-dev\board.sqlite3"` in PowerShell. Set the same absolute path for the helper in the MCP client configuration.
 
 ```sh
 npm --prefix frontend ci
@@ -82,10 +83,12 @@ On macOS the script signs the app locally by default. Run this command to open i
 open "dist/Signoff Board.app"
 ```
 
+The macOS `bundle` command produces an app bundle. To create a local DMG, run `bash scripts/package-dmg.sh vX.Y.Z` with the matching app version. The script creates and verifies the image in `dist/`.
+
 The packaging script produces an NSIS installer on Windows and DEB, RPM and
 AppImage packages on Linux. See the [CI setup](.github/actions/setup/action.yml)
 for the Linux build dependencies.
-Bundles use the host architecture and appear under `target/<rust-target>/release/bundle/`.
+Bundles use the host architecture and appear under `target/<rust-target>/<release-or-debug>/bundle/`.
 
 ### Publish a release
 
@@ -98,11 +101,11 @@ Only a pushed `vX.Y.Z` tag triggers a release.
 The tag must match the app version from `Cargo.toml`. Commit any version change
 with its updated `Cargo.lock` before tagging the tested commit.
 
-For example, to publish version `0.1.0`, run these commands on that commit.
+Choose an unused version and check for an existing tag locally and on the remote. Replace `X.Y.Z` with the actual version before running the release commands.
 
 ```sh
-git tag v0.1.0
-git push origin refs/tags/v0.1.0
+git tag vX.Y.Z
+git push origin refs/tags/vX.Y.Z
 ```
 
 CI runs the tests and package builds in parallel. It installs the DMGs, Windows setup and DEB, and extracts the RPM and AppImage on Ubuntu. For each package it checks that the desktop UI refreshes a temporary board and the bundled MCP helper works. After all checks pass and the tag still points to the tested commit, CI generates and verifies `SHA256SUMS`, then publishes it with the six installers and release notes.
@@ -110,7 +113,9 @@ If an upload fails, check for an unpublished draft before retrying.
 
 ## Connect an agent
 
-Open **Settings → Agent management** in the desktop app. Choose a default client and select **Preview MCP setup**. Check the helper path and destination before choosing **Configure MCP**. Restart the client and ask it to list your projects. If you already use the Codex plugin, update its helper in place and skip registration.
+**v0.1.0** users can [connect Codex manually](#connect-codex) or register the bundled executable by absolute path in another stdio MCP client.
+
+**Development builds** offer **Settings → Agent management** in the desktop app. Choose a default client and select **Preview MCP setup**. Check the helper path and destination before choosing **Configure MCP**. Restart the client and ask it to list your projects. If you already use the Codex plugin, update its helper in place and skip registration.
 
 The [handoff guide](docs/guide.md#hand-off-a-task) covers Codex, Claude Code, Cursor, Gemini CLI, Antigravity and other stdio MCP clients. Use a matching desktop and helper version. [Back up existing boards before upgrading](docs/data.md#upgrade-an-existing-board).
 
@@ -142,16 +147,16 @@ cargo build --locked --no-default-features --features mcp --bin signoff-mcp
 codex mcp add signoff-board -- "$PWD/target/debug/signoff-mcp"
 ```
 
-Restart Codex and ask it to open Signoff Board, or select **验收看板** in the sidebar.
+Restart Codex and ask it to list projects. Compare them with the desktop board. Clients that support MCP Apps can also open the full board.
 The desktop window can be closed while the MCP server is running.
 
 ## Documentation
 
-- [Using the board](docs/guide.md) covers daily planning, projects, tasks, defects and attachments.
+- [Using the board](docs/guide.md) covers [current responsibilities](docs/guide.md#current-responsibilities), daily planning, projects, tasks, defects and attachments.
 - [Agent workflow](docs/guide.md#agent-workflow) explains claims, progress, verification and human review.
 - [Manage the board through MCP](docs/guide.md#manage-the-board-through-mcp) lists editing, planning, search, attachment and confirmation tools.
 - [Local data](docs/data.md) lists database paths, backup and restore steps, local drafts and migrations.
-- [Feature checklist and test notes](TODO.md) tracks completed features and remaining manual checks.
+- [Roadmap and test notes](TODO.md) covers priorities, implemented features and remaining manual checks.
 
 ## Development
 
@@ -164,7 +169,7 @@ workflow and database operations. The desktop and MCP entry points live in `src/
 
 Start `npm --prefix frontend run watch` in a terminal to rebuild the frontend
 when files under `frontend/src/` change. Register the helper with the absolute
-path to the generated HTML. This example uses the local macOS app bundle:
+path to the generated HTML. This example uses the local macOS app bundle.
 
 ```sh
 codex mcp add signoff-board \
@@ -173,7 +178,7 @@ codex mcp add signoff-board \
 ```
 
 Restart Codex once to load the helper and its configuration. For the desktop app,
-set the same source path when launching it from the repo root:
+set the same source path when launching it from the repo root.
 
 ```sh
 SIGNOFF_BOARD_UI_SOURCE="$PWD/frontend/dist/board.html" cargo run --locked --bin signoff-board
@@ -197,6 +202,17 @@ cargo test --locked
 cargo build --locked --bin signoff-mcp
 python3 scripts/smoke_mcp.py target/debug/signoff-mcp
 ```
+
+Run these additional checks with Node.js 24. They run separately from the current CI workflow.
+
+```sh
+node scripts/test_quick_task.cjs
+node scripts/test_timeline.cjs
+node scripts/test_board_snapshot.cjs
+node scripts/test_git_evidence.cjs
+```
+
+With Chrome and a resolvable Playwright installation, also run `node scripts/test_views.cjs`, `node scripts/test_calendar.cjs`, `node scripts/test_task_graph.cjs`, `node scripts/test_worktrees.cjs`, `node scripts/test_work_report.cjs`, `node scripts/test_task_transfer.cjs`, and `node scripts/smoke_cards.cjs target/debug/signoff-mcp`. The card test uses a temporary database and a simulated host. [Test real clients separately](TODO.md#verification-requirements).
 
 ## License
 
