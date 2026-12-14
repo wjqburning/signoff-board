@@ -63,6 +63,14 @@ fn validate(db: &Connection) -> Result<Counts> {
             return Err(Error::Conflict("The backup failed its integrity check."));
         }
     }
+    let mut projects =
+        db.prepare("SELECT target_environments, environment_branches FROM incoming.projects")?;
+    let mut rows = projects.query([])?;
+    while let Some(row) = rows.next()? {
+        let mut names: Vec<String> = crate::read_project_json(row, 0)?;
+        let mut branches = crate::read_project_json(row, 1)?;
+        crate::git_links::validate_environments(&mut names, &mut branches)?;
+    }
     let mut plans = db.prepare("SELECT plan_json FROM incoming.subtask_proposals")?;
     for plan in plans.query_map([], |r| r.get::<_, String>(0))? {
         crate::planning::validate_plan(serde_json::from_str(&plan?)?)?;
@@ -78,26 +86,68 @@ fn validate(db: &Connection) -> Result<Counts> {
         }
         .validated(false)?;
     }
+    let mut links = db.prepare("SELECT previous_session_url FROM incoming.task_comments WHERE previous_session_url IS NOT NULL")?;
+    for link in links.query_map([], |row| row.get::<_, String>(0))? {
+        crate::agents::validate_session_url(&link?)?;
+    }
     let mut edits =
         db.prepare("SELECT id, actor, created_at, changes_json FROM incoming.edit_history")?;
     for edit in edits.query_map([], crate::history::read_edit)? {
         edit?;
     }
-    let mut events = db.prepare(
-        "SELECT id,kind,actor,note,data_json,created_at,verification_criteria_json,verification_brief_json
-        FROM incoming.task_events WHERE kind='agent_verification'",
-    )?;
+    let mut events = db.prepare(&format!(
+        "SELECT {} FROM incoming.task_events WHERE kind='agent_verification'
+         OR (kind IN ('progress', 'claimed', 'manual_started') AND data_json IS NOT NULL)",
+        crate::EVENT_COLUMNS
+    ))?;
     for event in events.query_map([], crate::read_event)? {
-        let event = event?;
-        if event.verification.is_none() || event.verification_criteria.is_none() {
-            return Err(Error::Conflict("The backup contains invalid task data."));
+        let mut event = event?;
+        if event.progress_state.is_some() {
+            continue;
         }
+        if let Some(snapshot) = event.execution_snapshot {
+            snapshot.validated(event.kind == "claimed")?;
+            continue;
+        }
+        let verification = event
+            .verification
+            .as_mut()
+            .ok_or(Error::Conflict("The backup contains invalid task data."))?;
+        verification.normalize()?;
+        crate::delivery::reports::validate_records(
+            &event.delivery_reports,
+            verification,
+            &event.actor,
+        )?;
+        crate::delivery::environments::validate_records(
+            &mut event.delivery_environments,
+            verification,
+        )?;
+        crate::delivery::updates::validate_observations(
+            &mut event.environment_observations,
+            verification,
+            &event.delivery_environments,
+            &event.actor,
+        )?;
+        let criteria = event
+            .verification_criteria
+            .ok_or(Error::Conflict("The backup contains invalid task data."))?;
+        verification.validate_criteria(criteria.len())?;
     }
     let invalid: bool = db.query_row(
         "SELECT EXISTS(SELECT 1 FROM incoming.tasks t
             WHERE t.latest_verification_id IS NOT NULL AND NOT EXISTS (
                 SELECT 1 FROM incoming.task_events e WHERE e.id=t.latest_verification_id
-                AND e.task_id=t.id AND e.kind='agent_verification'))",
+                AND e.task_id=t.id AND e.kind='agent_verification'))
+          OR EXISTS(SELECT 1 FROM incoming.task_comments c
+              LEFT JOIN incoming.task_events e ON e.id=c.event_id
+              LEFT JOIN incoming.edit_history h ON h.id=c.edit_id
+              LEFT JOIN incoming.task_comments r ON r.id=c.reply_id
+              WHERE (c.event_id IS NOT NULL AND e.task_id IS NOT c.task_id)
+                 OR (c.edit_id IS NOT NULL AND h.task_id IS NOT c.task_id)
+                 OR (c.reply_id IS NOT NULL AND r.task_id IS NOT c.task_id))
+          OR EXISTS(SELECT 1 FROM incoming.attachments a
+              JOIN incoming.task_comments c ON a.comment_id=c.id WHERE a.task_id IS NOT c.task_id)",
         [],
         |r| r.get(0),
     )?;
@@ -178,34 +228,44 @@ pub(super) fn restore(
         |r| r.get(0),
     )?;
     tx.execute_batch(
-        "DELETE FROM main.task_templates;
+        "DELETE FROM main.pending_agent_launches;
+         DELETE FROM main.task_templates;
          DELETE FROM main.recurrences;
          DELETE FROM main.subtask_proposals;
+         DELETE FROM main.task_comments;
          DELETE FROM main.edit_history;
          DELETE FROM main.attachments;
          DELETE FROM main.task_dependencies;
+         DELETE FROM main.task_unblocks;
          DELETE FROM main.task_parents;
+         DELETE FROM main.task_git_links;
+         DELETE FROM main.task_inbox;
          DELETE FROM main.task_tags;
+         DELETE FROM main.defect_terms;
          DELETE FROM main.defects;
          DELETE FROM main.task_events;
          DELETE FROM main.tasks;
          DELETE FROM main.projects;
          INSERT INTO main.projects SELECT * FROM incoming.projects;
          INSERT INTO main.tasks SELECT * FROM incoming.tasks;
+         INSERT INTO main.task_git_links SELECT * FROM incoming.task_git_links;
          -- Pending launches belong to the original board state, not the restored one.
          UPDATE main.tasks SET session_launch_id = NULL
            WHERE session_url IS NULL AND session_launch_id IS NOT NULL;
          INSERT INTO main.task_templates SELECT * FROM incoming.task_templates;
          INSERT INTO main.recurrences SELECT * FROM incoming.recurrences;
          INSERT INTO main.subtask_proposals SELECT * FROM incoming.subtask_proposals;
+         INSERT INTO main.task_inbox SELECT * FROM incoming.task_inbox;
          INSERT INTO main.task_tags SELECT * FROM incoming.task_tags;
          INSERT INTO main.task_events SELECT * FROM incoming.task_events;
          INSERT INTO main.defects SELECT * FROM incoming.defects;
+         INSERT INTO main.defect_terms SELECT * FROM incoming.defect_terms;
          INSERT INTO main.task_parents SELECT * FROM incoming.task_parents;
          INSERT INTO main.task_dependencies SELECT * FROM incoming.task_dependencies;
-         INSERT INTO main.attachments SELECT * FROM incoming.attachments;
-
+         INSERT INTO main.task_unblocks SELECT * FROM incoming.task_unblocks;
          INSERT INTO main.edit_history SELECT * FROM incoming.edit_history;
+         INSERT INTO main.task_comments SELECT * FROM incoming.task_comments ORDER BY id;
+         INSERT INTO main.attachments SELECT * FROM incoming.attachments;
 
          -- Do not reuse identifiers deleted on either side of the restore.
          INSERT INTO main.sqlite_sequence(name,seq)

@@ -1,14 +1,16 @@
 import { DraftSlot, useDraftForm, useInitialDraft } from "./drafts";
 import { EditHistory } from "./edit-history";
-import { AttachmentList, useAttachments } from "./attachments";
+import { DefectEvidence } from "./defect-duplicates";
+import { useAttachments } from "./attachments";
 import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type FormEvent, type Ref } from "react";
-import { Choice, LinkArea, Markdown, Time } from "./controls";
+import { Choice, Time } from "./controls";
 import {
   severityLabels, errorMessage, type AttachmentChanges, type Defect, type DefectAction, type Severity, type DefectDraft, type DefectRoute, type DefectSummary, type DefectView, type OpenLink,
-  type Page, type ProjectOverview, type DefectOrigin, type Tool,
+  type Page, type ProjectOverview, type DefectOrigin, type QueueKey, type Tool,
 } from "./contract";
 import { DefectStatusFilter, FilterPanel } from "./filter-panel";
 import { useI18n } from "./i18n";
+import { PreparationPrompt } from "./agents";
 import { DefectBadges, DefectCard } from "./cards";
 import { EditIcon } from "./icons";
 import { MarkdownField } from "./markdown-field";
@@ -155,6 +157,12 @@ function VerifyDefect({ pending, onAction, closed }: DecisionProps & { closed: b
   </>;
 }
 
+export function RepairDecision({ defect, pending, onAction }: DecisionProps & { defect: Defect }) {
+  return <DraftSlot id={"repair:" + defect.id} base={defect.edit_revision}>
+    <VerifyDefect closed={defect.status === "closed"} pending={pending} onAction={onAction} />
+  </DraftSlot>;
+}
+
 function DefectDecisions({ defect, pending, onAction }: DecisionProps & { defect: Defect }) {
   const { t } = useI18n();
   return <fieldset className="defect-decisions" disabled={pending}>
@@ -165,26 +173,11 @@ function DefectDecisions({ defect, pending, onAction }: DecisionProps & { defect
         <button type="button" onClick={() => onAction({ kind: "ignore" })}>{t("Ignore")}</button>
         <button type="button" onClick={() => onAction({ kind: "false_positive" })}>{t("False positive")}</button>
       </div>
-      <details>
-        <summary>{t("Mark as duplicate")}</summary>
-        <form className="defect-duplicate" onSubmit={(event) => {
-          event.preventDefault();
-          const original_id = Number(new FormData(event.currentTarget).get("original_id"));
-          if (!pending && Number.isSafeInteger(original_id)) onAction({ kind: "duplicate", original_id });
-        }}>
-          <label className="field">{t("Original defect number")}
-            <input name="original_id" type="number" min="1" max={Number.MAX_SAFE_INTEGER} required />
-          </label>
-          <button type="submit">{t("Mark as duplicate")}</button>
-        </form>
-      </details>
     </>}
     {defect.task_id === null && defect.status !== "needs_review" &&
-      <div><button type="button" onClick={() => onAction({ kind: "restore" })}>{t("Restore to Needs review")}</button></div>}
+      <div><button type="button" onClick={() => onAction({ kind: "restore" })}>{t(defect.status === "duplicate" ? "Undo merge" : "Restore to Needs review")}</button></div>}
     {(defect.status === "awaiting_verification" || defect.status === "closed") &&
-      <DraftSlot id={"repair:" + defect.id} base={defect.edit_revision}>
-        <VerifyDefect closed={defect.status === "closed"} pending={pending} onAction={onAction} />
-      </DraftSlot>}
+      <RepairDecision defect={defect} pending={pending} onAction={onAction} />}
     {defect.task_id !== null && <SeverityChoice value={defect.severity}
       onChange={(severity) => onAction({ kind: "set_severity", severity })} />}
   </fieldset>;
@@ -197,7 +190,7 @@ export interface DefectsHandle {
   canRefresh: () => boolean;
 }
 
-export function Defects({ view, pageId, viewRef, active, pending, projects, defaultProject, tool, openLink, onChange, onTask, onBackToOrigin, onPendingChange, onChanged }: {
+export function Defects({ view, pageId, viewRef, active, pending, projects, defaultProject, tool, openLink, onChange, onTask, onBackToOrigin, onPendingChange, onChanged, onResolved }: {
   view: DefectView;
   pageId: string;
   viewRef: Ref<DefectsHandle>;
@@ -212,6 +205,7 @@ export function Defects({ view, pageId, viewRef, active, pending, projects, defa
   onBackToOrigin: (origin: DefectOrigin) => void;
   onPendingChange: (pending: boolean) => void;
   onChanged: () => void;
+  onResolved: (item: QueueKey, origin: DefectOrigin) => Promise<void>;
 }) {
   const { t, diagnostic } = useI18n();
   const { route } = view;
@@ -276,12 +270,13 @@ export function Defects({ view, pageId, viewRef, active, pending, projects, defa
     setFailure({ route, message });
   }
 
-  async function run(action: () => Promise<void>) {
+  async function run(action: () => Promise<void>, resolved?: QueueKey) {
     onPendingChange(true);
     setFailure(undefined);
     try {
       await action();
-      onChanged();
+      if (resolved && view.origin) await onResolved(resolved, view.origin);
+      else onChanged();
     } catch (cause) {
       report(errorMessage(cause));
     } finally {
@@ -305,6 +300,8 @@ export function Defects({ view, pageId, viewRef, active, pending, projects, defa
 
   const previousDefect = route.kind === "detail" ? route.fromDuplicate : undefined;
   const origin = route.kind === "edit" || previousDefect ? undefined : view.origin;
+  const queued = origin?.page === "dashboard" ? origin.queueItem : undefined;
+  const queueItem = queued && queued.id === defect?.id && queued.kind === defect.status ? queued : undefined;
   const draftId = defect ? "defect:edit:" + defect.id : origin?.page === "project-detail" ? "defect:project:" + origin.project.id : "defect:new";
   function decide(item: Defect, action: DefectAction, clear?: () => void) {
     if (pending) return;
@@ -316,7 +313,7 @@ export function Defects({ view, pageId, viewRef, active, pending, projects, defa
       // An older poll must not replace the result of this decision.
       request.current = undefined;
       setData({ view, result: { defect: updated } });
-    });
+    }, action.kind === "set_severity" ? undefined : queueItem);
   }
 
   function back() {
@@ -329,16 +326,18 @@ export function Defects({ view, pageId, viewRef, active, pending, projects, defa
   }
 
   return <AppPage id={pageId} title={title} titleRef={heading}
-    back={{ label: t(route.kind === "edit" || previousDefect ? "Back to defect" : origin?.page === "card" ? "Back to card" : origin?.page === "search" ? "Back to search" : origin?.page === "dashboard" ? "Back to dashboard" : origin ? "Back to project" : "Back to defects"), onClick: back, disabled: pending }}
+    back={{ label: t(route.kind === "edit" || previousDefect ? "Back to defect" : origin?.page === "card" ? "Back to card" : origin?.page === "search" ? "Back to search" : queued ? "Back to review queue" : origin?.page === "dashboard" ? "Back to dashboard" : origin ? "Back to project" : "Back to defects"), onClick: back, disabled: pending }}
     actions={route.kind === "detail" && defect && <>
       <button type="button" disabled={pending} onClick={() => go({ ...route, kind: "edit", id: defect.id })}>
         <EditIcon />{t("Edit defect")}
       </button>
       {defect.status === "needs_review" && <button type="button" className="primary" disabled={pending} onClick={() => void run(async () => {
         const task = await tool("ui_convert_defect", { defect_id: defect.id, expected_revision: defect.edit_revision });
-        setData(undefined);
-        onTask(task.id);
-      })}>{t("Convert to task")}</button>}
+        if (!queueItem) {
+          setData(undefined);
+          onTask(task.id);
+        }
+      }, queueItem)}>{t("Convert to task")}</button>}
     {defect.task_id !== null && <button id="open-defect-task" disabled={pending} type="button" className={defect.status === "awaiting_verification" ? undefined : "primary"} onClick={() => {
       if (defect.task_id !== null) onTask(defect.task_id);
     }}>{t("Open task {task}", { task: `#${defect.task_id}` })}</button>}
@@ -354,23 +353,13 @@ export function Defects({ view, pageId, viewRef, active, pending, projects, defa
         {currentProject && <span className="card-chip card-project">{currentProject.name}</span>}
         <span className="detail-meta"><Time timestamp={defect.created_at} /></span>
       </div>
-      {defect.possible_duplicates.length > 0 && <section className="detail-section">
-        <h3>{t("Possible duplicates")}</h3>
-        <div className="actions">{defect.possible_duplicates.map(item =>
-          <button key={item.id} type="button" disabled={pending}
-            onClick={() => go({ kind: "detail", id: item.id, fromDuplicate: defect.id })}>
-            #{item.id} {item.title}
-          </button>)}</div>
-      </section>}
-      {defect.duplicate_of !== null && <div>
-        <button type="button" disabled={pending} onClick={() => {
-          if (defect.duplicate_of !== null) go({ kind: "detail", id: defect.duplicate_of, fromDuplicate: defect.id });
-        }}>{t("Original defect {defect}", { defect: `#${defect.duplicate_of}` })}</button>
-      </div>}
-      {defect.description_html && <LinkArea openLink={openLink} report={report}>
-        <Markdown html={defect.description_html} />
-      </LinkArea>}
-      <AttachmentList files={defect.attachments} tool={tool} owner="defect" />
+      {defect.status === "needs_review" && <PreparationPrompt kind="defect" item={defect} disabled={pending} />}
+      <DefectEvidence key={"evidence:" + defect.id + ":" + defect.edit_revision} defect={defect}
+        projects={projects} pending={pending} tool={tool} openLink={openLink} report={report}
+        onOpen={id => go({ kind: "detail", id, fromDuplicate: defect.id })}
+        onMerge={original => decide(defect, {
+          kind: "duplicate", original_id: original.id, original_revision: original.edit_revision,
+        })} />
       <EditHistory key={defect.id + ":" + defect.edit_revision} tool={tool} target={{ defect: defect.id }} />
       <DefectDecisions key={defect.id} defect={defect} pending={pending} onAction={(action, clear) => decide(defect, action, clear)} />
     </section>}

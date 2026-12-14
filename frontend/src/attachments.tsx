@@ -43,9 +43,9 @@ export function useAttachments(files: Attachment[], tool: Tool, pending: boolean
     }));
   }
 
-  async function changes(): Promise<AttachmentChanges> {
+  async function changes(logName = "log-" + Date.now() + ".log"): Promise<AttachmentChanges> {
     const incoming = [...added];
-    if (log.trim()) incoming.push(new File([log], "log-" + Date.now() + ".log", { type: "text/plain" }));
+    if (log.trim()) incoming.push(new File([log], logName, { type: "text/plain" }));
     const problem = validate([...owned, ...incoming]);
     if (problem) throw new Error(problem);
     const add = [];

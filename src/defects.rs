@@ -1,8 +1,11 @@
+pub(crate) mod matching;
+
 use super::{
     Attachment, AttachmentChanges, DefectPatch, Editor, Error, NOW, PAGE_SIZE, PROJECT_PAGE_SIZE,
     Page, ProjectFilters, Result, Store, Task, TaskContext, TaskDraft, TaskPlacement, attachments,
     ensure_project_exists, identifier, optional, required, task_by_id,
 };
+use matching::DuplicateCandidate;
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -70,6 +73,8 @@ impl DefectStatus {
 #[cfg_attr(feature = "mcp", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct DefectQuery {
+    /// Only reports merged into this original defect.
+    pub duplicate_of: Option<i64>,
     pub status: Option<DefectStatus>,
     pub severity: Option<Severity>,
     pub before_id: Option<i64>,
@@ -83,12 +88,21 @@ pub enum DefectAction {
     Ignore,
     FalsePositive,
     Defer,
-    Duplicate { original_id: i64 },
+    Duplicate {
+        original_id: i64,
+        original_revision: i64,
+    },
     Restore,
     Verify,
-    Return { reason: String },
-    Reopen { reason: String },
-    SetSeverity { severity: Severity },
+    Return {
+        reason: String,
+    },
+    Reopen {
+        reason: String,
+    },
+    SetSeverity {
+        severity: Severity,
+    },
 }
 
 #[derive(Deserialize, Serialize)]
@@ -129,7 +143,8 @@ pub struct DefectSummary {
 
 #[derive(Serialize)]
 pub struct Defect {
-    pub possible_duplicates: Vec<DefectSummary>,
+    pub possible_duplicates: Vec<DuplicateCandidate>,
+    pub merged_count: i64,
     pub attachments: Vec<Attachment>,
     #[serde(flatten)]
     pub summary: DefectSummary,
@@ -152,9 +167,16 @@ impl Store {
     pub fn list_defects(&self, filters: DefectQuery) -> Result<Page<DefectSummary>> {
         let (query, defect_id) = super::title_search(filters.query.as_deref(), "Defect search")?;
         let connection = self.connect()?;
+        // A plain equality lets SQLite use the partial defects_by_original index.
+        let original_filter = if filters.duplicate_of.is_some() {
+            "duplicate_of = :original"
+        } else {
+            ":original IS NULL"
+        };
         let mut statement = connection.prepare(&format!(
             "SELECT {SUMMARY_COLUMNS} FROM defect_overview
              WHERE id < coalesce(:before, 9223372036854775807)
+               AND {original_filter}
                AND (:status IS NULL OR status = :status)
                AND (:severity IS NULL OR severity = :severity)
                AND (:query IS NULL OR instr(lower(title), lower(:query)) > 0 OR id = :number)
@@ -164,6 +186,7 @@ impl Store {
             .query_map(
                 rusqlite::named_params! {
                     ":before": filters.before_id,
+                    ":original": filters.duplicate_of,
                     ":status": filters.status.map(DefectStatus::key),
                     ":severity": filters.severity.map(|value| value as i64),
                     ":query": query,
@@ -173,7 +196,7 @@ impl Store {
                 read_summary,
             )?
             .collect::<rusqlite::Result<Vec<_>>>()?;
-        Ok(defect_page(items, PAGE_SIZE))
+        Ok(Page::from_rows(items, PAGE_SIZE, |defect| defect.id))
     }
 
     pub fn get_defect(&self, id: i64) -> Result<Defect> {
@@ -246,6 +269,7 @@ impl Store {
             params![draft.title, draft.description, draft.project_id, agent, request_id, hash, draft.severity.map(|value| value as i64)],
             |row| row.get(0),
         )?;
+        matching::index(&tx, id, &draft.title, &draft.description)?;
         attachments.apply(&tx, attachments::Owner::Defect(id))?;
         let defect = defect_by_id(&tx, id)?;
         tx.commit()?;
@@ -283,7 +307,7 @@ impl Store {
     ) -> Result<Defect> {
         let mut connection = self.connect()?;
         let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let defect = defect_by_id(&tx, id)?;
+        let defect = defect_record(&tx, id)?;
         defect.check_revision(expected_revision)?;
         let draft = DefectDraft {
             title: patch.title.unwrap_or_else(|| defect.summary.title.clone()),
@@ -308,6 +332,9 @@ impl Store {
                 draft.severity.map(|value| value as i64)
             ],
         )?;
+        if draft.title != defect.summary.title || draft.description != defect.description {
+            matching::index(&tx, id, &draft.title, &draft.description)?;
+        }
         attachments.apply(&tx, attachments::Owner::Defect(id))?;
         let updated = defect_by_id(&tx, id)?;
         crate::history::defect_edit(&tx, &defect, &updated, editor)?;
@@ -323,7 +350,18 @@ impl Store {
     ) -> Result<Defect> {
         let mut connection = self.connect()?;
         let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let defect = defect_by_id(&tx, id)?;
+        let updated = Self::act_on_defect_in(&tx, id, expected_revision, action)?;
+        tx.commit()?;
+        Ok(updated)
+    }
+
+    pub(super) fn act_on_defect_in(
+        tx: &rusqlite::Transaction<'_>,
+        id: i64,
+        expected_revision: i64,
+        action: DefectAction,
+    ) -> Result<Defect> {
+        let defect = defect_record(tx, id)?;
         defect.check_revision(expected_revision)?;
         let status = defect.summary.status;
         if let DefectAction::SetSeverity { severity } = action {
@@ -339,17 +377,23 @@ impl Store {
                     Some(DefectStatus::FalsePositive)
                 }
                 (DefectStatus::NeedsReview, DefectAction::Defer) => Some(DefectStatus::Deferred),
-                (DefectStatus::NeedsReview, DefectAction::Duplicate { original_id }) => {
+                (
+                    DefectStatus::NeedsReview,
+                    DefectAction::Duplicate {
+                        original_id,
+                        original_revision,
+                    },
+                ) => {
                     let valid: bool = tx.query_row(
                         "SELECT ?1 <> ?2
-                           AND EXISTS (SELECT 1 FROM defects WHERE id = ?2 AND duplicate_of IS NULL)
+                           AND EXISTS (SELECT 1 FROM defects WHERE id = ?2 AND duplicate_of IS NULL AND edit_revision = ?3)
                            AND NOT EXISTS (SELECT 1 FROM defects WHERE duplicate_of = ?1)",
-                        params![id, original_id],
+                        params![id, original_id, original_revision],
                         |row| row.get(0),
                     )?;
                     if !valid {
                         return Err(Error::Conflict(
-                            "Choose another existing original defect. Duplicate chains are not allowed.",
+                            "Check the original defect again. It may have changed, or the merge would create a duplicate chain.",
                         ));
                     }
                     duplicate_of = Some(original_id);
@@ -379,7 +423,7 @@ impl Store {
                          edit_revision = edit_revision + 1, updated_at = {NOW} WHERE id = ?1 AND status = 'done'"
                     ), [task_id])?;
                     super::insert_event(
-                        &tx,
+                        tx,
                         task_id,
                         super::Entry {
                             kind: "returned",
@@ -403,19 +447,29 @@ impl Store {
                 params![id, resolution.map(DefectStatus::key), duplicate_of],
             )?;
         }
-        let updated = defect_by_id(&tx, id)?;
-        crate::history::defect_edit(&tx, &defect, &updated, Editor::Human)?;
-        tx.commit()?;
+        let updated = defect_by_id(tx, id)?;
+        crate::history::defect_edit(tx, &defect, &updated, Editor::Human)?;
         Ok(updated)
     }
 
     pub fn convert_defect(&self, id: i64, expected_revision: i64) -> Result<Task> {
         let mut connection = self.connect()?;
         let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let defect = defect_by_id(&tx, id)?;
+        let task_id = Self::convert_defect_in(&tx, id, expected_revision)?;
+        let task = task_by_id(&tx, task_id)?;
+        tx.commit()?;
+        Ok(task)
+    }
+
+    pub(super) fn convert_defect_in(
+        tx: &rusqlite::Transaction<'_>,
+        id: i64,
+        expected_revision: i64,
+    ) -> Result<i64> {
+        let defect = defect_record(tx, id)?;
         // A retry, including a simultaneous conversion from the other UI, returns the same task.
         if let Some(task_id) = defect.summary.task_id {
-            return task_by_id(&tx, task_id);
+            return Ok(task_id);
         }
         defect.check_revision(expected_revision)?;
         if defect.summary.status != DefectStatus::NeedsReview {
@@ -424,7 +478,7 @@ impl Store {
             ));
         }
         let task_id = Self::insert_task_in(
-            &tx,
+            tx,
             TaskDraft {
                 title: defect.summary.title,
                 description: defect.description,
@@ -443,9 +497,7 @@ impl Store {
             "UPDATE defects SET task_id = ?2, edit_revision = edit_revision + 1 WHERE id = ?1",
             params![id, task_id],
         )?;
-        let task = task_by_id(&tx, task_id)?;
-        tx.commit()?;
-        Ok(task)
+        Ok(task_id)
     }
 }
 
@@ -485,24 +537,21 @@ pub(super) fn project_page(
             read_summary,
         )?
         .collect::<rusqlite::Result<Vec<_>>>()?;
-    Ok((defect_page(items, PROJECT_PAGE_SIZE), count))
-}
-
-fn defect_page(mut items: Vec<DefectSummary>, page_size: usize) -> Page<DefectSummary> {
-    let has_more = items.len() > page_size;
-    items.truncate(page_size);
-    let next_before_id = if has_more {
-        items.last().map(|defect| defect.id)
-    } else {
-        None
-    };
-    Page {
-        items,
-        next_before_id,
-    }
+    Ok((
+        Page::from_rows(items, PROJECT_PAGE_SIZE, |defect| defect.id),
+        count,
+    ))
 }
 
 fn defect_by_id(connection: &Connection, id: i64) -> Result<Defect> {
+    let mut defect = defect_record(connection, id)?;
+    if defect.summary.status == DefectStatus::NeedsReview && defect.merged_count == 0 {
+        defect.possible_duplicates = matching::candidates(connection, &defect.summary)?;
+    }
+    Ok(defect)
+}
+
+pub(super) fn defect_record(connection: &Connection, id: i64) -> Result<Defect> {
     let (summary, description, edit_revision) = connection
         .query_row(
             &format!(
@@ -514,20 +563,13 @@ fn defect_by_id(connection: &Connection, id: i64) -> Result<Defect> {
         )
         .optional()?
         .ok_or(Error::DefectNotFound(id))?;
-    let mut possible_duplicates = Vec::new();
-    if summary.status == DefectStatus::NeedsReview {
-        let mut stmt = connection.prepare(&format!(
-            "SELECT {SUMMARY_COLUMNS} FROM defect_overview
-            WHERE id<>?1 AND project_id IS ?2 AND duplicate_of IS NULL
-            AND (instr(lower(title),lower(?3)) OR instr(lower(?3),lower(title)))
-            ORDER BY lower(title)=lower(?3) DESC, id DESC LIMIT 5"
-        ))?;
-        possible_duplicates = stmt
-            .query_map(params![id, summary.project_id, summary.title], read_summary)?
-            .collect::<rusqlite::Result<_>>()?;
-    }
     Ok(Defect {
-        possible_duplicates,
+        possible_duplicates: Vec::new(),
+        merged_count: connection.query_row(
+            "SELECT count(*) FROM defects WHERE duplicate_of=?1",
+            [id],
+            |row| row.get(0),
+        )?,
         summary,
         description,
         edit_revision,

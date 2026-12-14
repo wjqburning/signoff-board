@@ -1,12 +1,36 @@
 pub mod agents;
 mod attachments;
+#[cfg(feature = "mcp")]
+pub use attachments::evidence::{Evidence, EvidenceRequest};
 #[cfg(any(feature = "desktop", feature = "mcp", test))]
 pub mod backups;
 mod batch;
+mod board_queries;
 #[cfg(any(feature = "desktop", feature = "mcp"))]
 pub mod board_ui;
+mod comments;
+mod comparison;
+#[cfg(any(feature = "desktop", feature = "mcp"))]
+pub mod reports;
+pub use comparison::{EvidenceChange, PreviousEvidence, RoundComparison};
 mod dashboard;
 mod defects;
+mod delivery;
+pub use delivery::environments::{
+    DeploymentStatus, EnvironmentRecord, EnvironmentState, EnvironmentUpdate, MergeStatus,
+};
+pub use delivery::reports::{DeliveryReport, ReportKind, ReportRecord, ReportReminder};
+pub use delivery::updates::{EnvironmentBatch, EnvironmentObservation, EnvironmentResult};
+pub use delivery::{CiRun, CiStatus, GitDelivery, PushStatus};
+#[cfg(any(feature = "mcp", test))]
+pub mod follow_up;
+mod git_links;
+#[cfg(feature = "mcp")]
+pub use git_links::agent::{GitResult, GitSession, TaskGit};
+#[cfg(feature = "mcp")]
+pub use git_links::document::{ProjectDocument, ProjectDocumentRequest};
+pub use git_links::status::WorktreePage;
+pub use git_links::{GitDeliveryCheck, GitLink, GitSummary, GitWorktree, GitWorktrees, RoundAudit};
 mod history;
 mod management;
 pub mod markdown;
@@ -14,15 +38,30 @@ mod migrations;
 #[cfg(any(test, all(feature = "desktop", target_os = "macos")))]
 pub mod notifications;
 mod planning;
+mod preparation;
+mod project_setup;
+mod requirements;
+pub use preparation::PrepareTask;
+pub use requirements::AgentTaskEdit;
 mod search;
 mod source;
 mod tags;
+pub mod task_graph;
+#[cfg(any(feature = "desktop", feature = "mcp"))]
+pub mod transfer;
+mod verification;
+pub use verification::{
+    CheckOutcome, CriterionResult, DefectRetest, FeedbackResponse, Verification,
+};
 
 pub use attachments::{Attachment, AttachmentChanges, AttachmentContent, SavedAttachment, Upload};
 pub use batch::{BatchAction, BatchResult, BatchTasks, TaskVersion};
+pub use comments::{CommentDraft, CommentReceipt, CommentReference, TaskComment};
 pub use dashboard::{
-    AgentActivity, DashboardGroup, DashboardPages, DashboardSnapshot, PendingCounts,
+    AgentActivity, AgentState, AgentStatus, DashboardGroup, DashboardPages, DashboardSnapshot,
+    PendingCounts, QueueItem, QueueKey, QueueKind, QueueQuery, ReviewQueue,
 };
+pub use defects::matching::{DuplicateCandidate, MatchReason};
 pub use defects::{
     Defect, DefectAction, DefectDraft, DefectQuery, DefectStatus, DefectSummary, Severity,
 };
@@ -36,18 +75,19 @@ pub use search::{SearchHit, SearchResults};
 pub use source::{SourceKind, TaskSource};
 
 use std::{
-    collections::HashMap,
+    collections::BTreeMap,
     env, fs,
     path::{Path, PathBuf},
     str::FromStr,
     time::Duration,
 };
 
-use rusqlite::{Connection, OptionalExtension, TransactionBehavior, named_params, params};
+use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use thiserror::Error;
 
+const MAX_CRITERIA: usize = 20;
 const PAGE_SIZE: usize = 50;
 const PROJECT_PAGE_SIZE: usize = 12;
 const EVENT_PAGE_SIZE: usize = 50;
@@ -57,12 +97,6 @@ const NOW: &str = "strftime('%Y-%m-%dT%H:%M:%fZ', 'now')";
 const NEXT_PROJECT_UPDATE: &str = "max(strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), strftime('%Y-%m-%dT%H:%M:%fZ',updated_at,'+0.001 seconds'))";
 const OPEN_DEADLINES: &str =
     "t.archived_at IS NULL AND t.status <> 'done' AND t.due_date IS NOT NULL";
-const TASK_FILTERS_SQL: &str = "
-    (:query IS NULL OR instr(lower(t.title), lower(:query)) > 0)
-    AND (:project_id IS NULL OR t.project_id = :project_id)
-    AND (:agent IS NULL OR t.agent = :agent)
-    AND (:tag IS NULL OR t.id IN (SELECT task_id FROM task_tags WHERE name = :tag))";
-
 #[derive(Debug, Error)]
 pub enum Error {
     #[error("{0}")]
@@ -96,15 +130,17 @@ pub enum Status {
     InProgress,
     InReview,
     Done,
+    Canceled,
 }
 
 impl Status {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Planned,
         Self::Ready,
         Self::InProgress,
         Self::InReview,
         Self::Done,
+        Self::Canceled,
     ];
 
     fn key(self) -> &'static str {
@@ -114,6 +150,7 @@ impl Status {
             Self::InProgress => "in_progress",
             Self::InReview => "in_review",
             Self::Done => "done",
+            Self::Canceled => "canceled",
         }
     }
 }
@@ -144,6 +181,7 @@ impl Priority {
 #[cfg_attr(feature = "mcp", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum InitialStatus {
+    Inbox,
     Planned,
     #[default]
     Ready,
@@ -155,13 +193,14 @@ pub struct TaskPlacement {
     #[serde(default)]
     pub tags: Vec<String>,
     pub status: InitialStatus,
+    #[serde(default)]
     pub priority: Priority,
     pub parent_task_id: Option<i64>,
     pub due_date: Option<String>,
     pub planned_date: Option<String>,
 }
 
-#[derive(Debug, Default, PartialEq, Deserialize)]
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[cfg_attr(feature = "mcp", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct TaskSchedule {
@@ -193,7 +232,7 @@ pub struct TaskEditOptions {
     pub schedule: Option<TaskSchedule>,
 }
 
-#[derive(Debug, Clone, Copy, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 #[cfg_attr(feature = "mcp", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum TaskAction {
@@ -201,6 +240,11 @@ pub enum TaskAction {
     MarkReady,
     Start,
     Complete,
+    Cancel {
+        reason: String,
+        expected_event_id: Option<i64>,
+    },
+    Reopen,
 }
 
 impl FromStr for Status {
@@ -222,6 +266,11 @@ pub struct Project {
     pub repository: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub default_branch: Option<String>,
+    #[serde(default)]
+    pub target_environments: Vec<String>,
+    /// Default Git target branch keyed by exact target environment name.
+    #[serde(default)]
+    pub environment_branches: BTreeMap<String, String>,
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub notes: String,
     #[serde(default)]
@@ -232,16 +281,24 @@ pub struct Project {
 
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "mcp", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
 pub struct ProjectDraft {
     pub name: String,
     pub repository: Option<String>,
     pub default_branch: Option<String>,
+    #[serde(default)]
+    pub target_environments: Vec<String>,
+    /// Default Git target branch keyed by exact target environment name.
+    #[serde(default)]
+    pub environment_branches: BTreeMap<String, String>,
     #[serde(default)]
     pub notes: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Task {
+    pub in_inbox: bool,
+    pub requires_launch_id: bool,
     pub tags: Vec<String>,
     pub id: i64,
     pub title: String,
@@ -315,6 +372,7 @@ pub struct BoardSnapshot {
 
 #[derive(Serialize)]
 pub struct ProjectOverview {
+    pub notes_excerpt: String,
     pub repository_shortcuts: bool,
     pub favorite: bool,
     pub archived: bool,
@@ -353,13 +411,15 @@ pub struct ProjectSnapshot {
 pub enum BoardScope {
     #[default]
     Board,
+    Inbox,
     Archive,
 }
 
 impl BoardScope {
-    fn archive_filter(self) -> &'static str {
+    fn lane_filter(self) -> &'static str {
         match self {
-            Self::Board => "archived_at IS NULL",
+            Self::Board => "archived_at IS NULL AND t.id NOT IN (SELECT task_id FROM task_inbox)",
+            Self::Inbox => "t.id IN (SELECT task_id FROM task_inbox)",
             Self::Archive => "archived_at IS NOT NULL",
         }
     }
@@ -367,6 +427,8 @@ impl BoardScope {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TaskSummary {
+    pub in_inbox: bool,
+    pub requires_launch_id: bool,
     pub session_linked: bool,
     pub has_proposal: bool,
     pub tags: Vec<String>,
@@ -394,7 +456,7 @@ pub struct TaskSummary {
     pub waiting_on: Vec<TaskReference>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct TaskReference {
     pub id: i64,
     pub title: String,
@@ -424,11 +486,23 @@ pub struct VerificationBrief {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TaskEvent {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub progress_state: Option<ProgressState>,
     pub id: i64,
     pub kind: String,
     pub actor: String,
     pub note: String,
     pub verification: Option<Verification>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub execution_snapshot: Option<TaskDraft>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub delivery_environments: Vec<EnvironmentRecord>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub delivery_reports: Vec<ReportRecord>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub environment_observations: Vec<EnvironmentObservation>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub delivery_reminders: Vec<ReportReminder>,
     pub created_at: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub verification_criteria: Option<Vec<String>>,
@@ -440,6 +514,22 @@ pub struct TaskEvent {
 pub struct Page<T> {
     pub items: Vec<T>,
     pub next_before_id: Option<i64>,
+}
+
+impl<T> Page<T> {
+    // Queries fetch one extra row. The cursor must refer to the last visible row.
+    fn from_rows(mut items: Vec<T>, limit: usize, id: impl FnOnce(&T) -> i64) -> Self {
+        let next_before_id = if items.len() > limit {
+            items.truncate(limit);
+            items.last().map(id)
+        } else {
+            None
+        };
+        Self {
+            items,
+            next_before_id,
+        }
+    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -497,6 +587,16 @@ pub struct WeekLane {
 #[derive(Serialize)]
 pub struct CalendarDay {
     pub date: String,
+    pub planned: Option<CalendarMarker>,
+    pub due: Option<CalendarMarker>,
+}
+
+/// First task by priority for one date field, plus the full filtered count.
+#[derive(Serialize)]
+pub struct CalendarMarker {
+    pub id: i64,
+    pub title: String,
+    pub edit_revision: i64,
     pub count: i64,
 }
 
@@ -512,6 +612,9 @@ pub struct CalendarSnapshot {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TaskDetail {
+    pub agent_activity: Option<AgentActivity>,
+    pub git_links: Vec<GitLink>,
+    pub comments: Page<TaskComment>,
     pub recurrence: Option<Recurrence>,
     pub proposal: Option<Proposal>,
     pub attachments: Vec<Attachment>,
@@ -520,6 +623,12 @@ pub struct TaskDetail {
     pub relations: TaskRelations,
     pub events: Page<TaskEvent>,
     pub latest_verification: Option<TaskEvent>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub return_items: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub comparison: Option<RoundComparison>,
+    #[serde(default)]
+    pub can_close_defect: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub latest_return: Option<TaskEvent>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -532,85 +641,12 @@ pub struct TaskDetail {
     pub earlier_verifications: Option<Page<TaskEvent>>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[cfg_attr(feature = "mcp", derive(schemars::JsonSchema))]
-pub struct CriterionResult {
-    /// The 1-based position of the acceptance criterion on the task.
-    pub criterion: usize,
-    pub passed: bool,
-    /// What was checked and how. Include commands, observations, or references.
-    pub evidence: String,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
-#[cfg_attr(feature = "mcp", derive(schemars::JsonSchema))]
-pub struct Verification {
-    /// Report only observed changes and actual test outcomes for this round.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub files: Vec<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub commits: Vec<String>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub tests: Vec<String>,
-    pub summary: String,
-    pub checks: Vec<CriterionResult>,
-    /// Optional commit, PR, branch, report, or artifact references.
-    pub references: Vec<String>,
-}
-
-impl Verification {
-    pub fn passed(&self) -> bool {
-        self.checks.iter().all(|result| result.passed)
-    }
-
-    fn validate_criteria(&self, criterion_count: usize) -> Result<()> {
-        if self.checks.len() != criterion_count
-            || !self
-                .checks
-                .iter()
-                .map(|check| check.criterion)
-                .eq(1..=criterion_count)
-        {
-            return Err(Error::Invalid(
-                "Provide exactly one check for every acceptance criterion, numbered from 1.".into(),
-            ));
-        }
-        Ok(())
-    }
-
-    fn normalize(&mut self) -> Result<()> {
-        for entries in [&mut self.files, &mut self.commits, &mut self.tests] {
-            if entries.len() > 200 {
-                return Err(Error::Invalid(
-                    "Use at most 200 entries per change section.".into(),
-                ));
-            }
-            for entry in entries {
-                *entry = required(entry, "Change summary entry", 2000)?;
-            }
-        }
-        self.summary = required(&self.summary, "Verification summary", 8_000)?;
-        self.checks.sort_by_key(|check| check.criterion);
-        for check in &mut self.checks {
-            check.evidence = required(&check.evidence, "Check evidence", 16_000)?;
-        }
-        if self.references.len() > 20 {
-            return Err(Error::Invalid(
-                "Use at most 20 verification references.".into(),
-            ));
-        }
-        for reference in &mut self.references {
-            *reference = required(reference, "Reference", 2_000)?;
-        }
-        Ok(())
-    }
-}
-
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "mcp", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum Decision {
     Approve,
+    ApproveAndClose,
     Return,
 }
 
@@ -628,9 +664,20 @@ struct Entry<'a> {
     claim_id: Option<&'a str>,
 }
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[cfg_attr(feature = "mcp", derive(schemars::JsonSchema))]
+#[serde(rename_all = "snake_case")]
+pub enum ProgressState {
+    #[default]
+    Running,
+    WaitingInput,
+    Blocked,
+    Failed,
+}
+
 enum AgentUpdate<'a> {
-    Progress(&'a str),
-    Verification(Verification, Option<i64>),
+    Progress(&'a str, ProgressState),
+    Verification(&'a mut Verification, Option<i64>),
 }
 
 impl Store {
@@ -693,16 +740,19 @@ impl Store {
         let mut connection = self.connect()?;
         let tx = connection.transaction()?;
         Ok(EditorOptions {
-            projects: list_projects_tx(&tx)?,
+            projects: project_overviews(&tx, None)?,
             tags: tags::list(&tx, None)?,
         })
     }
 
     pub fn list_projects(&self) -> Result<Vec<Project>> {
-        Ok(list_projects_tx(&self.connect()?)?
-            .into_iter()
-            .map(|item| item.project)
-            .collect())
+        let db = self.connect()?;
+        let mut statement = db.prepare(&format!(
+            "SELECT {PROJECT_FIELDS}, {PROJECT_TASK_COUNT} FROM projects AS p ORDER BY {PROJECT_ORDER}"
+        ))?;
+        Ok(statement
+            .query_map([], |row| read_project(row, 0))?
+            .collect::<rusqlite::Result<_>>()?)
     }
 
     pub fn project_snapshot(
@@ -715,7 +765,8 @@ impl Store {
         let mut connection = self.connect()?;
         let tx = connection.transaction()?;
         let project = project_by_id(&tx, project_id)?;
-        let (tasks, task_count) = project_tasks(&tx, &project, before_task, filters)?;
+        let (tasks, task_count) =
+            board_queries::project_tasks(&tx, &project, before_task, filters)?;
         let (defects, defect_count) =
             defects::project_page(&tx, project_id, before_defect, filters)?;
         Ok(ProjectSnapshot {
@@ -729,16 +780,23 @@ impl Store {
     }
 
     pub fn create_project(&self, draft: ProjectDraft) -> Result<Project> {
-        let draft = draft.validated()?;
+        self.insert_project(draft.validated()?)
+    }
+
+    fn insert_project(&self, draft: ProjectDraft) -> Result<Project> {
         let mut connection = self.connect()?;
         let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         ensure_unique_project_name(&tx, &draft.name, None)?;
         let id: i64 = tx.query_row(
             &format!(
-                "INSERT INTO projects (name, repository, default_branch, notes, created_at, updated_at)
-                 VALUES (?1, ?2, ?3, ?4, {NOW}, {NOW}) RETURNING id"
+                "INSERT INTO projects (name, repository, default_branch, notes, target_environments, environment_branches, created_at, updated_at)
+                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, {NOW}, {NOW}) RETURNING id"
             ),
-            params![draft.name, draft.repository, draft.default_branch, draft.notes],
+            params![
+                draft.name, draft.repository, draft.default_branch, draft.notes,
+                serde_json::to_string(&draft.target_environments)?,
+                serde_json::to_string(&draft.environment_branches)?
+            ],
             |row| row.get(0),
         )?;
         let project = project_by_id(&tx, id)?;
@@ -754,6 +812,8 @@ impl Store {
                 name: Some(draft.name),
                 repository: Some(draft.repository),
                 default_branch: Some(draft.default_branch),
+                target_environments: Some(draft.target_environments),
+                environment_branches: Some(draft.environment_branches),
                 notes: Some(draft.notes),
             },
         )
@@ -769,22 +829,23 @@ impl Store {
         let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let previous = project_by_id(&tx, id)?;
         previous.check_version(expected_updated_at)?;
-        let draft = ProjectDraft {
-            name: patch.name.unwrap_or(previous.name),
-            repository: patch
-                .repository
-                .unwrap_or_else(|| previous.repository.clone()),
-            default_branch: patch.default_branch.unwrap_or(previous.default_branch),
-            notes: patch.notes.unwrap_or(previous.notes),
-        }
-        .validated()?;
+        let draft = patch.apply(&previous)?;
+        Self::write_project(tx, previous, draft)
+    }
+
+    fn write_project(
+        tx: rusqlite::Transaction<'_>,
+        previous: Project,
+        draft: ProjectDraft,
+    ) -> Result<Project> {
+        let id = previous.id;
         ensure_unique_project_name(&tx, &draft.name, Some(id))?;
         if previous.repository != draft.repository {
             expire_project_drafts(&tx, id)?;
         }
         tx.execute(
             &format!(
-                "UPDATE projects SET name = ?2, repository = ?3, default_branch = ?4, notes = ?5,
+                "UPDATE projects SET name = ?2, repository = ?3, default_branch = ?4, notes = ?5, target_environments = ?6, environment_branches = ?7,
                  updated_at = {NEXT_PROJECT_UPDATE} WHERE id = ?1"
             ),
             params![
@@ -792,7 +853,9 @@ impl Store {
                 draft.name,
                 draft.repository,
                 draft.default_branch,
-                draft.notes
+                draft.notes,
+                serde_json::to_string(&draft.target_environments)?,
+                serde_json::to_string(&draft.environment_branches)?
             ],
         )?;
         let project = project_by_id(&tx, id)?;
@@ -875,7 +938,7 @@ impl Store {
             draft,
             project_id,
             context,
-            (Some(source), Some(&request_id)),
+            (Some(source), Some((&request_id, Editor::Agent))),
             TaskPlacement::default(),
             AttachmentChanges::default(),
         )
@@ -894,7 +957,7 @@ impl Store {
             draft,
             project_id,
             context,
-            (None, Some(&request_id)),
+            (None, Some((&request_id, Editor::Agent))),
             placement,
             AttachmentChanges::default(),
         )
@@ -905,7 +968,7 @@ impl Store {
         draft: TaskDraft,
         project_id: Option<i64>,
         context: TaskContext,
-        (source, request_id): (Option<TaskSource>, Option<&str>),
+        (source, request_id): (Option<TaskSource>, Option<(&str, Editor)>),
         placement: TaskPlacement,
         attachments: AttachmentChanges,
     ) -> Result<Task> {
@@ -926,16 +989,28 @@ impl Store {
         project_id: Option<i64>,
         context: TaskContext,
         source: Option<TaskSource>,
-        request_id: Option<&str>,
+        request: Option<(&str, Editor)>,
         placement: TaskPlacement,
     ) -> Result<i64> {
+        let inbox = matches!(placement.status, InitialStatus::Inbox);
+        if inbox
+            && (project_id.is_some()
+                || placement.parent_task_id.is_some()
+                || placement.planned_date.is_some()
+                || placement.due_date.is_some())
+        {
+            return Err(Error::Invalid(
+                "Save scheduled, project or child tasks in Planning.".into(),
+            ));
+        }
         let status = match placement.status {
-            InitialStatus::Planned => Status::Planned,
+            InitialStatus::Inbox | InitialStatus::Planned => Status::Planned,
             InitialStatus::Ready => Status::Ready,
         };
         let draft = draft.validated(status == Status::Ready)?;
         let context = context.validated()?;
         // Compare retries against the original input even if the task has since been edited.
+        let request_id = request.map(|(id, _)| id);
         let fingerprint = if request_id.is_some() {
             // Request fingerprints must stay byte-stable across schema upgrades.
             #[derive(Serialize)]
@@ -959,11 +1034,7 @@ impl Store {
         };
         let entry = Entry {
             kind: "created",
-            actor: if request_id.is_some() {
-                "Agent"
-            } else {
-                "Human"
-            },
+            actor: request.map_or(Editor::Human, |(_, actor)| actor).name(),
             note: if source.is_some() {
                 "Task created from a source link."
             } else {
@@ -1012,6 +1083,9 @@ impl Store {
                 placement.due_date, placement.planned_date],
             |row| row.get(0),
         )?;
+        if inbox {
+            tx.execute("INSERT INTO task_inbox(task_id) VALUES (?1)", [id])?;
+        }
         if !placement.tags.is_empty() {
             tags::replace(tx, id, &tags::normalize(placement.tags)?)?;
         }
@@ -1068,111 +1142,13 @@ impl Store {
     ) -> Result<Task> {
         let mut connection = self.connect()?;
         let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let current = task_by_id(&tx, id)?;
-        if current.archived_at.is_some() {
-            return Err(Error::Conflict("This task is archived."));
-        }
-        if current.edit_revision != expected_revision {
+        let edit = requirements::TaskEdit::read(&tx, id, expected_revision, patch)?;
+        if matches!(editor, Editor::Agent) && edit.changes.requirements_changed() {
             return Err(Error::Conflict(
-                "The task was edited elsewhere. Reopen it before editing.",
+                "Request human confirmation for requirement changes.",
             ));
         }
-        let project_id = patch
-            .project_id
-            .unwrap_or_else(|| current.project.as_ref().map(|p| p.id));
-        if let Some(pid) = project_id {
-            ensure_project_exists(&tx, pid)?;
-        }
-        let TaskContext {
-            branch,
-            pr_url,
-            session_url,
-        } = TaskContext {
-            branch: patch
-                .branch
-                .unwrap_or_else(|| current.context.branch.clone()),
-            pr_url: patch
-                .pr_url
-                .unwrap_or_else(|| current.context.pr_url.clone()),
-            session_url: patch
-                .session_url
-                .unwrap_or_else(|| current.context.session_url.clone()),
-        }
-        .validated()?;
-        let requires_criteria = current.status == Status::Ready || current.agent.is_some();
-        let draft =
-            if patch.title.is_some() || patch.description.is_some() || patch.criteria.is_some() {
-                Some(
-                    TaskDraft {
-                        title: patch.title.unwrap_or_else(|| current.title.clone()),
-                        description: patch
-                            .description
-                            .unwrap_or_else(|| current.description.clone()),
-                        criteria: patch.criteria.unwrap_or_else(|| current.criteria.clone()),
-                    }
-                    .validated(requires_criteria)?,
-                )
-            } else {
-                None
-            };
-        let (title, description, criteria) = match &draft {
-            Some(d) => (&d.title, &d.description, &d.criteria),
-            None => (&current.title, &current.description, &current.criteria),
-        };
-        let recheck = current.status == Status::InReview && criteria != &current.criteria;
-        let schedule = patch.schedule.unwrap_or_default();
-        let due_date = schedule.due_date.unwrap_or(current.due_date.clone());
-        let planned_date = schedule
-            .planned_date
-            .unwrap_or(current.planned_date.clone());
-        for date in due_date.iter().chain(&planned_date) {
-            validate_calendar_date(&tx, date)?;
-        }
-        tx.execute(
-            &format!(
-                "UPDATE tasks SET title = ?2, description = ?3, criteria_json = ?4,
-                 project_id = ?5, branch = ?6, pr_url = ?7, session_url = ?8, priority = ?9, due_date = ?10, planned_date = ?11,
-                 session_launch_id = CASE WHEN session_url IS NOT NULL AND session_url IS ?8
-                                   THEN session_launch_id ELSE NULL END,
-                 edit_revision = edit_revision + 1, updated_at = {NOW} WHERE id = ?1"
-            ),
-            params![
-                id,
-                title,
-                description,
-                serde_json::to_string(&criteria)?,
-                project_id,
-                branch,
-                pr_url,
-                session_url,
-                patch.priority.unwrap_or(current.priority) as i64,
-                due_date,
-                planned_date,
-            ],
-        )?;
-        if recheck {
-            apply_review(
-                &tx,
-                id,
-                Decision::Return,
-                "Acceptance criteria changed. Verify the updated requirements again.",
-                editor,
-            )?;
-        }
-        if let Some(tags) = patch.tags {
-            let names = tags::normalize(tags)?;
-            if names != current.tags {
-                tags::replace(&tx, id, &names)?;
-            }
-        }
-        let old_files = (!attachments.add.is_empty() || !attachments.remove.is_empty())
-            .then(|| attachments::list(&tx, Some(id), None))
-            .transpose()?;
-        attachments.apply(&tx, attachments::Owner::Task(id))?;
-        let task = task_by_id(&tx, id)?;
-        history::task_edit(&tx, &current, &task, old_files.as_deref(), editor)?;
-        tx.commit()?;
-        Ok(task)
+        edit.save(tx, attachments, editor)
     }
 
     pub fn edit_task_card(
@@ -1205,7 +1181,7 @@ impl Store {
             ));
         }
         let task = task_by_id(&tx, id)?;
-        history::task_edit(&tx, &current, &task, None, Editor::Human)?;
+        history::task_changes(&current, &task)?.save_task(&tx, &task, None, Editor::Human)?;
         tx.commit()?;
         Ok(task)
     }
@@ -1233,7 +1209,7 @@ impl Store {
             ));
         }
         let task = task_by_id(&tx, id)?;
-        history::task_edit(&tx, &current, &task, None, Editor::Human)?;
+        history::task_changes(&current, &task)?.save_task(&tx, &task, None, Editor::Human)?;
         tx.commit()?;
         Ok(task)
     }
@@ -1270,30 +1246,8 @@ impl Store {
         }
         match action {
             DependencyAction::Add => {
-                if id == blocker_id {
-                    return Err(Error::Conflict("A task cannot wait for itself."));
-                }
-                task_by_id(&tx, blocker_id)?;
-                let circular = tx.query_row(
-                    "WITH RECURSIVE prerequisites(id) AS (
-                        SELECT ?2
-                        UNION
-                        SELECT d.blocker_id FROM task_dependencies AS d
-                        JOIN prerequisites AS p ON d.task_id = p.id
-                    ) SELECT EXISTS (SELECT 1 FROM prerequisites WHERE id = ?1)",
-                    params![id, blocker_id],
-                    |row| row.get::<_, bool>(0),
-                )?;
-                if circular {
-                    return Err(Error::Conflict(
-                        "This prerequisite would create a dependency cycle.",
-                    ));
-                }
-                tx.execute(
-                    "INSERT INTO task_dependencies (task_id, blocker_id) VALUES (?1, ?2)
-                     ON CONFLICT (task_id, blocker_id) DO NOTHING",
-                    params![id, blocker_id],
-                )?;
+                Self::check_prerequisites(&tx, Some(id), &[blocker_id])?;
+                Self::add_prerequisites(&tx, id, &[blocker_id])?;
             }
             DependencyAction::Remove => {
                 tx.execute(
@@ -1305,6 +1259,68 @@ impl Store {
         let relations = task_relations(&tx, id)?;
         tx.commit()?;
         Ok(relations)
+    }
+
+    fn check_prerequisites(
+        db: &Connection,
+        id: Option<i64>,
+        ids: &[i64],
+    ) -> Result<Vec<TaskReference>> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        if id.is_some_and(|id| ids.contains(&id)) {
+            return Err(Error::Conflict("A task cannot wait for itself."));
+        }
+        let json = serde_json::to_string(ids)?;
+        let mut query = db.prepare(
+            "SELECT t.id, t.title, t.status FROM tasks t
+             WHERE t.id IN (SELECT value FROM json_each(?1)) ORDER BY t.id",
+        )?;
+        let mut rows = query.query([&json])?;
+        let mut tasks = Vec::new();
+        while let Some(row) = rows.next()? {
+            tasks.push(read_task_reference(row)?);
+        }
+        for &blocker_id in ids {
+            if !tasks.iter().any(|task| task.id == blocker_id) {
+                return Err(Error::NotFound(blocker_id));
+            }
+        }
+        if tasks.iter().any(|task| task.status == Status::Canceled) {
+            return Err(Error::Conflict(
+                "A canceled task cannot be added as a prerequisite.",
+            ));
+        }
+        if let Some(id) = id
+            && db.query_row(
+                "WITH RECURSIVE prerequisites(id) AS (
+                SELECT value FROM json_each(?2)
+                UNION
+                SELECT d.blocker_id FROM task_dependencies AS d
+                JOIN prerequisites AS p ON d.task_id = p.id
+            ) SELECT EXISTS (SELECT 1 FROM prerequisites WHERE id = ?1)",
+                params![id, json],
+                |row| row.get::<_, bool>(0),
+            )?
+        {
+            return Err(Error::Conflict(
+                "This prerequisite would create a dependency cycle.",
+            ));
+        }
+        Ok(tasks)
+    }
+
+    fn add_prerequisites(tx: &Connection, id: i64, ids: &[i64]) -> Result<()> {
+        if !ids.is_empty() {
+            tx.execute(
+                "INSERT INTO task_dependencies (task_id, blocker_id)
+                 SELECT ?1, value FROM json_each(?2) WHERE true
+                 ON CONFLICT (task_id, blocker_id) DO NOTHING",
+                params![id, serde_json::to_string(ids)?],
+            )?;
+        }
+        Ok(())
     }
 
     pub fn advance_task(
@@ -1333,7 +1349,12 @@ impl Store {
                 "The task changed. Refresh it before moving it.",
             ));
         }
+        let mut note = String::new();
         let (status, kind) = match (action, task.status) {
+            (TaskAction::Plan, Status::Planned) if task.in_inbox => {
+                tx.execute("DELETE FROM task_inbox WHERE task_id = ?1", [id])?;
+                (Status::Planned, "planned")
+            }
             (TaskAction::Plan, Status::Ready) => (Status::Planned, "planned"),
             (TaskAction::MarkReady, Status::Planned) => {
                 if task.criteria.is_empty() {
@@ -1350,236 +1371,77 @@ impl Store {
             (TaskAction::Complete, Status::InProgress) if task.agent.is_none() => {
                 (Status::Done, "manual_completed")
             }
+            (TaskAction::Reopen, Status::Done) if task.defect_id.is_none() => {
+                (Status::Planned, "reopened")
+            }
+            (
+                TaskAction::Cancel {
+                    reason,
+                    expected_event_id,
+                },
+                status,
+            ) if status != Status::Done => {
+                note = required(&reason, "Cancellation reason", 8_000)?;
+                // Claims and reviews can change without changing the edit revision.
+                let last: Option<i64> = tx.query_row(
+                    "SELECT max(id) FROM task_events WHERE task_id = ?1",
+                    [id],
+                    |row| row.get(0),
+                )?;
+                if last != expected_event_id {
+                    return Err(Error::Conflict(
+                        "The task changed. Refresh it before moving it.",
+                    ));
+                }
+                tx.execute("DELETE FROM recurrences WHERE task_id = ?1", [id])?;
+                tx.execute(
+                    "UPDATE subtask_proposals SET decision = 'rejected' WHERE parent_id = ?1 AND decision IS NULL",
+                    [id],
+                )?;
+                detach_defect(tx, id)?;
+                (Status::Canceled, "canceled")
+            }
             _ => {
                 return Err(Error::Conflict(
                     "This action is unavailable for the current task status.",
                 ));
             }
         };
-        tx.execute(
-            &format!(
-                "UPDATE tasks SET status = ?2, session_launch_id = NULL,
-                 edit_revision = edit_revision + 1, updated_at = {NOW} WHERE id = ?1"
-            ),
-            params![id, status.key()],
-        )?;
-        insert_event(
+        let snapshot = (kind == "manual_started")
+            .then(|| serde_json::to_string(&TaskDraft::from(&task)))
+            .transpose()?;
+        Self::record_transition(
             tx,
-            id,
+            &task,
+            status,
             Entry {
                 kind,
                 actor: "Human",
-                note: "",
-                data: None,
+                note: &note,
+                data: snapshot.as_deref(),
                 request_id: None,
                 claim_id: None,
             },
-        )?;
-        Ok(())
-    }
-
-    pub fn board(&self) -> Result<Vec<Lane>> {
-        let mut connection = self.connect()?;
-        let tx = connection.transaction()?;
-        board_lanes(
-            &tx,
-            None,
-            &TaskFilters::default(),
-            &HashMap::new(),
-            BoardScope::Board,
         )
     }
 
-    pub fn board_snapshot(
-        &self,
-        status: Option<Status>,
-        filters: &TaskFilters,
-        pages: &HashMap<Status, u16>,
-        scope: BoardScope,
-    ) -> Result<BoardSnapshot> {
-        let mut connection = self.connect()?;
-        let tx = connection.transaction()?;
-        let lanes = board_lanes(&tx, status, filters, pages, scope)?;
-        Ok(BoardSnapshot {
-            lanes,
-            tags: tags::list(&tx, None)?,
-            pending: dashboard::pending_counts(&tx)?,
-            projects: list_projects_tx(&tx)?,
-            agents: list_agents(&tx, scope)?,
-        })
-    }
-
-    pub fn today_snapshot(
-        &self,
-        date: &str,
-        filters: &TaskFilters,
-        pages: &HashMap<DuePeriod, u16>,
-    ) -> Result<DeadlineSnapshot<DueLane>> {
-        let mut connection = self.connect()?;
-        let tx = connection.transaction()?;
-        validate_calendar_date(&tx, date)?;
-        let lanes = [
-            DuePeriod::PlannedToday,
-            DuePeriod::Overdue,
-            DuePeriod::DueToday,
-        ]
-        .into_iter()
-        .map(|period| {
-            let count = usize::from(pages.get(&period).copied().unwrap_or(1).max(1));
-            task_page(
-                &tx,
-                TaskSelection::Due { period, date },
-                None,
-                filters,
-                PAGE_SIZE * count,
-            )
-            .map(|page| DueLane { period, page })
-        })
-        .collect::<Result<_>>()?;
-        Ok(DeadlineSnapshot {
-            lanes,
-            tags: tags::list(&tx, None)?,
-            pending: dashboard::pending_counts(&tx)?,
-            projects: list_projects_tx(&tx)?,
-            agents: list_agents(&tx, BoardScope::Board)?,
-        })
-    }
-
-    pub fn week_tasks(&self, date: &str, filters: &TaskFilters) -> Result<Vec<WeekLane>> {
-        let mut connection = self.connect()?;
-        let tx = connection.transaction()?;
-        week_lanes(&tx, date, filters, &HashMap::new())
-    }
-
-    pub fn week_snapshot(
-        &self,
-        date: &str,
-        filters: &TaskFilters,
-        pages: &HashMap<String, u16>,
-    ) -> Result<DeadlineSnapshot<WeekLane>> {
-        let mut connection = self.connect()?;
-        let tx = connection.transaction()?;
-        let lanes = week_lanes(&tx, date, filters, pages)?;
-        Ok(DeadlineSnapshot {
-            lanes,
-            tags: tags::list(&tx, None)?,
-            pending: dashboard::pending_counts(&tx)?,
-            projects: list_projects_tx(&tx)?,
-            agents: list_agents(&tx, BoardScope::Board)?,
-        })
-    }
-
-    pub fn calendar_snapshot(
-        &self,
-        date: &str,
-        filters: &TaskFilters,
-        pages: u16,
-    ) -> Result<CalendarSnapshot> {
-        let mut connection = self.connect()?;
-        let tx = connection.transaction()?;
-        validate_calendar_date(&tx, date)?;
-        let days = tx
-            .prepare(&format!(
-                "SELECT t.due_date, count(*) FROM tasks AS t
-             WHERE {OPEN_DEADLINES} AND {TASK_FILTERS_SQL}
-               AND t.due_date BETWEEN date(:date, 'start of month')
-                   AND coalesce(date(:date, 'start of month', '+1 month', '-1 day'), '9999-12-31')
-             GROUP BY t.due_date ORDER BY t.due_date",
-            ))?
-            .query_map(
-                named_params! {
-                    ":date": date,
-                    ":query": filters.query.as_deref().map(str::trim),
-                    ":project_id": filters.project_id,
-                    ":agent": filters.agent,
-                    ":tag": filters.tag.as_deref().map(str::trim),
-                },
-                |row| {
-                    Ok(CalendarDay {
-                        date: row.get(0)?,
-                        count: row.get(1)?,
-                    })
-                },
-            )?
-            .collect::<rusqlite::Result<_>>()?;
-        let page = task_page(
-            &tx,
-            TaskSelection::Due {
-                period: DuePeriod::DueToday,
-                date,
-            },
-            None,
-            filters,
-            PAGE_SIZE * usize::from(pages.max(1)),
-        )?;
-        Ok(CalendarSnapshot {
-            days,
-            page,
-            tags: tags::list(&tx, None)?,
-            pending: dashboard::pending_counts(&tx)?,
-            projects: list_projects_tx(&tx)?,
-            agents: list_agents(&tx, BoardScope::Board)?,
-        })
-    }
-
-    pub fn list_due_tasks(
-        &self,
-        date: &str,
-        period: DuePeriod,
-        before_id: Option<i64>,
-        filters: &TaskFilters,
-    ) -> Result<Page<TaskSummary>> {
-        let connection = self.connect()?;
-        validate_calendar_date(&connection, date)?;
-        task_page(
-            &connection,
-            TaskSelection::Due { period, date },
-            before_id,
-            filters,
-            PAGE_SIZE,
-        )
-    }
-
-    pub fn list(&self, status: Status, before_id: Option<i64>) -> Result<Page<TaskSummary>> {
-        self.list_board_tasks(status, before_id, &TaskFilters::default(), true)
-    }
-
-    pub fn list_board_tasks(
-        &self,
+    fn record_transition(
+        tx: &Connection,
+        task: &Task,
         status: Status,
-        before_id: Option<i64>,
-        filters: &TaskFilters,
-        include_blocked: bool,
-    ) -> Result<Page<TaskSummary>> {
-        task_page(
-            &self.connect()?,
-            TaskSelection::Lane {
-                status,
-                scope: BoardScope::Board,
-                claimable_only: status == Status::Ready && !include_blocked,
-            },
-            before_id,
-            filters,
-            PAGE_SIZE,
-        )
-    }
-
-    pub fn list_archived(
-        &self,
-        before_id: Option<i64>,
-        filters: &TaskFilters,
-    ) -> Result<Page<TaskSummary>> {
-        task_page(
-            &self.connect()?,
-            TaskSelection::Lane {
-                status: Status::Done,
-                scope: BoardScope::Archive,
-                claimable_only: false,
-            },
-            before_id,
-            filters,
-            PAGE_SIZE,
-        )
+        entry: Entry<'_>,
+    ) -> Result<()> {
+        tx.execute(
+            &format!(
+                "UPDATE tasks SET status = ?2, session_launch_id = NULL, agent = NULL, claim_id = NULL,
+                 archived_at = CASE WHEN ?2 = 'canceled' THEN {NOW} END,
+                 canceled_defect_id = CASE WHEN ?2 = 'canceled' THEN ?3 END,
+                 edit_revision = edit_revision + 1, updated_at = {NOW} WHERE id = ?1"
+            ),
+            params![task.id, status.key(), task.defect_id],
+        )?;
+        insert_event(tx, task.id, entry)?;
+        Ok(())
     }
 
     pub fn archive_task(&self, id: i64) -> Result<Task> {
@@ -1603,10 +1465,12 @@ impl Store {
         let mut connection = self.connect()?;
         let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         require_archived_revision(&tx, id, expected_revision)?;
-        tx.execute(
-            "UPDATE tasks SET archived_at = NULL, edit_revision = edit_revision + 1 WHERE id = ?1",
+        if tx.execute(
+            "UPDATE tasks SET archived_at = NULL, edit_revision = edit_revision + 1 WHERE id = ?1 AND status = 'done'",
             [id],
-        )?;
+        )? == 0 {
+            return Err(Error::Conflict("Canceled tasks cannot be unarchived."));
+        }
         let restored = task_by_id(&tx, id)?;
         tx.commit()?;
         Ok(restored)
@@ -1616,12 +1480,12 @@ impl Store {
         let mut connection = self.connect()?;
         let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         require_archived_revision(&tx, id, expected_revision)?;
-        // The original report remains available for review and its old revision can no longer convert it.
-        tx.execute(
-            "UPDATE defects SET task_id = NULL, resolution = NULL, edit_revision = edit_revision + 1 WHERE task_id = ?1",
-            [id],
-        )?;
+        detach_defect(&tx, id)?;
+        // Remove the whole discussion before its cited events, without cascading down reply chains.
+        tx.execute("DELETE FROM task_comments WHERE task_id = ?1", [id])?;
         tx.execute("DELETE FROM task_events WHERE task_id = ?1", [id])?;
+        // Remove links while the unblock trigger can still distinguish canceled from done.
+        tx.execute("DELETE FROM task_dependencies WHERE blocker_id = ?1", [id])?;
         tx.execute("DELETE FROM tasks WHERE id = ?1", [id])?;
         tx.commit()?;
         Ok(())
@@ -1641,16 +1505,23 @@ impl Store {
         let mut connection = self.connect()?;
         let tx = connection.transaction()?;
         let task = task_by_id(&tx, id)?;
-        let latest_verification = task
+        let mut latest_verification = task
             .latest_verification_id
-            .map(|event_id| {
-                tx.query_row(
-                "SELECT id, kind, actor, note, data_json, created_at, verification_criteria_json, verification_brief_json
-                 FROM task_events WHERE id = ?1",
-                [event_id], read_event,
-            )
-            })
+            .map(|event_id| verification_event(&tx, id, event_id))
             .transpose()?;
+        let latest_return = latest_event_of_kind(&tx, id, "returned")?;
+        let return_items = verification::return_items(&tx, id, latest_return.as_ref())?;
+        let comparison = comparison::compare(
+            &tx,
+            id,
+            latest_verification.as_ref(),
+            latest_return.as_ref().filter(|_| !return_items.is_empty()),
+        )?;
+        let can_close_defect = task.status == Status::InReview
+            && eligible_retest(&tx, id, latest_verification.as_ref())?.is_some();
+        if let Some(event) = &mut latest_verification {
+            event.delivery_reminders = delivery::reports::reminders(&tx, &task, event)?;
+        }
         let earlier_verifications = latest_verification
             .as_ref()
             .filter(|_| verification_pages > 0)
@@ -1666,6 +1537,9 @@ impl Store {
             .transpose()?;
         let active_claim_event_id = active_claim_event_id(&tx, id)?;
         Ok(TaskDetail {
+            agent_activity: dashboard::activities(&tx, &[id])?.remove(&id),
+            git_links: git_links::list(&tx, id)?,
+            comments: comments::page(&tx, id, None)?,
             recurrence: planning::recurrence(&tx, id)?,
             proposal: planning::proposal(&tx, id)?,
             attachments: attachments::list(&tx, Some(id), task.defect_id)?,
@@ -1681,7 +1555,10 @@ impl Store {
                 EVENT_PAGE_SIZE * usize::from(activity_pages.max(1)),
             )?,
             latest_verification,
-            latest_return: latest_event_of_kind(&tx, id, "returned")?,
+            latest_return,
+            return_items,
+            comparison,
+            can_close_defect,
             latest_release: latest_event_of_kind(&tx, id, "released")?,
             earlier_verifications,
         })
@@ -1698,12 +1575,22 @@ impl Store {
     }
 
     pub fn claim(&self, id: i64, agent: &str, claim_id: &str) -> Result<Task> {
+        self.claim_with_launch(id, agent, claim_id, None)
+    }
+
+    pub fn claim_with_launch(
+        &self,
+        id: i64,
+        agent: &str,
+        claim_id: &str,
+        launch_id: Option<&str>,
+    ) -> Result<Task> {
         let agent = required(agent.trim(), "Agent name", 120)?;
         let claim_id = identifier(claim_id)?;
         let mut connection = self.connect()?;
         let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let current = task_by_id(&tx, id)?;
-        let entry = Entry {
+        let mut entry = Entry {
             kind: "claimed",
             actor: &agent,
             note: "",
@@ -1718,6 +1605,22 @@ impl Store {
         if current.status != Status::Ready {
             return Err(Error::Conflict("This task is already claimed or closed."));
         }
+        if current.requires_launch_id || launch_id.is_some() {
+            let token = launch_id.ok_or(Error::Conflict(
+                "Use the latest handoff prompt to claim this task.",
+            ))?;
+            let valid: bool = tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM pending_agent_launches h JOIN tasks t ON t.id=h.task_id
+                               WHERE t.id=?1 AND t.session_launch_id=?2)",
+                params![id, identifier(token)?],
+                |row| row.get(0),
+            )?;
+            if !valid {
+                return Err(Error::Conflict(
+                    "This agent draft is out of date. Start a new draft from the board.",
+                ));
+            }
+        }
         ensure_unblocked(&tx, id)?;
         tx.execute(
             &format!(
@@ -1727,6 +1630,8 @@ impl Store {
             ),
             params![id, agent, claim_id],
         )?;
+        let snapshot = serde_json::to_string(&TaskDraft::from(&current))?;
+        entry.data = Some(&snapshot);
         insert_event(&tx, id, entry)?;
         let task = task_by_id(&tx, id)?;
         tx.commit()?;
@@ -1734,8 +1639,24 @@ impl Store {
     }
 
     pub fn progress(&self, id: i64, claim_id: &str, request_id: &str, note: &str) -> Result<Task> {
+        self.report_progress(id, claim_id, request_id, note, ProgressState::Running)
+    }
+
+    pub fn report_progress(
+        &self,
+        id: i64,
+        claim_id: &str,
+        request_id: &str,
+        note: &str,
+        state: ProgressState,
+    ) -> Result<Task> {
         let note = required(note, "Progress note", 8_000)?;
-        self.agent_write(id, claim_id, request_id, AgentUpdate::Progress(&note))
+        self.agent_write(
+            id,
+            claim_id,
+            request_id,
+            AgentUpdate::Progress(&note, state),
+        )
     }
 
     pub fn release_claim(&self, id: i64, claim_event_id: i64, reason: &str) -> Result<Task> {
@@ -1743,27 +1664,7 @@ impl Store {
         let mut connection = self.connect()?;
         let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         task_by_id(&tx, id)?;
-        if active_claim_event_id(&tx, id)? != Some(claim_event_id) {
-            return Err(Error::Conflict(
-                "The task or its claim changed. Refresh to see its current status.",
-            ));
-        }
-        tx.execute(
-            &format!("UPDATE tasks SET status = 'ready', agent = NULL, claim_id = NULL, updated_at = {NOW} WHERE id = ?1"),
-            [id],
-        )?;
-        insert_event(
-            &tx,
-            id,
-            Entry {
-                kind: "released",
-                actor: "Human",
-                note: &reason,
-                data: None,
-                request_id: None,
-                claim_id: None,
-            },
-        )?;
+        release_assignment(&tx, id, claim_event_id, &reason)?;
         let task = task_by_id(&tx, id)?;
         tx.commit()?;
         Ok(task)
@@ -1784,14 +1685,14 @@ impl Store {
         id: i64,
         claim_id: &str,
         request_id: &str,
-        verification: Verification,
+        mut verification: Verification,
         requirements_change_id: Option<i64>,
     ) -> Result<Task> {
         self.agent_write(
             id,
             claim_id,
             request_id,
-            AgentUpdate::Verification(verification, requirements_change_id),
+            AgentUpdate::Verification(&mut verification, requirements_change_id),
         )
     }
 
@@ -1812,7 +1713,14 @@ impl Store {
             verification.normalize()?;
         }
         let (kind, note, data) = match &update {
-            AgentUpdate::Progress(note) => ("progress", *note, None),
+            // Ordinary progress has always had a NULL payload. Keep retries byte-stable.
+            AgentUpdate::Progress(note, state) => (
+                "progress",
+                *note,
+                (*state != ProgressState::Running)
+                    .then(|| serde_json::to_string(state))
+                    .transpose()?,
+            ),
             AgentUpdate::Verification(verification, _) => (
                 "agent_verification",
                 verification.summary.as_str(),
@@ -1841,6 +1749,8 @@ impl Store {
                 ));
             }
             result.validate_criteria(current.criteria.len())?;
+            result.validate_context(&tx, id)?;
+            delivery::check_links(&tx, &current, &result.deliveries)?;
         }
         let event_id = insert_event(&tx, id, entry)?;
         if let AgentUpdate::Verification(result, _) = update {
@@ -1872,7 +1782,7 @@ impl Store {
         note: &str,
     ) -> Result<Task> {
         let note = match decision {
-            Decision::Approve => optional(note, "Review note", 8_000)?,
+            Decision::Approve | Decision::ApproveAndClose => optional(note, "Review note", 8_000)?,
             Decision::Return => required(note, "Return reason", 8_000)?,
         };
         let mut connection = self.connect()?;
@@ -1885,11 +1795,62 @@ impl Store {
                 "The task changed since you opened it. Reload the latest verification.",
             ));
         }
+        let retest = if decision == Decision::ApproveAndClose {
+            let event = verification_event(&tx, id, verification_id)?;
+            Some(
+                eligible_retest(&tx, id, Some(&event))?.ok_or(Error::Conflict(
+                    "This review has no current defect retest. Refresh before continuing.",
+                ))?,
+            )
+        } else {
+            None
+        };
         apply_review(&tx, id, decision, &note, Editor::Human)?;
+        if let Some(retest) = retest {
+            Self::act_on_defect_in(
+                &tx,
+                retest.defect_id,
+                retest.expected_revision,
+                DefectAction::Verify,
+            )?;
+        }
         let task = task_by_id(&tx, id)?;
         tx.commit()?;
         Ok(task)
     }
+}
+
+fn verification_event(db: &Connection, task_id: i64, event_id: i64) -> Result<TaskEvent> {
+    Ok(db.query_row(
+        &format!("SELECT {EVENT_COLUMNS} FROM task_events WHERE id=?1 AND task_id=?2 AND kind='agent_verification'"),
+        params![event_id, task_id], read_event,
+    )?)
+}
+
+fn eligible_retest(
+    db: &Connection,
+    task_id: i64,
+    event: Option<&TaskEvent>,
+) -> Result<Option<DefectRetest>> {
+    if let Some(event) = event
+        && let Some(result) = &event.verification
+        && let Some(retest) = &result.defect_retest
+        && result.passed()
+        && retest.is_current(db, task_id)?
+    {
+        result.validate_criteria(event.verification_criteria.as_ref().map_or(0, Vec::len))?;
+        result.validate_references()?;
+        return Ok(Some(retest.clone()));
+    }
+    Ok(None)
+}
+
+fn detach_defect(tx: &Connection, task_id: i64) -> Result<()> {
+    tx.execute(
+        "UPDATE defects SET task_id = NULL, resolution = NULL, edit_revision = edit_revision + 1 WHERE task_id = ?1",
+        [task_id],
+    )?;
+    Ok(())
 }
 
 fn apply_review(
@@ -1900,7 +1861,7 @@ fn apply_review(
     editor: Editor,
 ) -> Result<()> {
     let kind = match decision {
-        Decision::Approve => {
+        Decision::Approve | Decision::ApproveAndClose => {
             tx.execute(
                 &format!("UPDATE tasks SET status = 'done', updated_at = {NOW} WHERE id = ?1"),
                 [id],
@@ -1992,96 +1953,6 @@ fn validate_calendar_date(connection: &Connection, value: &str) -> Result<()> {
     Ok(())
 }
 
-fn list_agents(connection: &Connection, scope: BoardScope) -> Result<Vec<String>> {
-    let scope_filter = scope.archive_filter();
-    Ok(connection.prepare(&format!(
-        "SELECT DISTINCT agent FROM tasks WHERE {scope_filter} AND agent IS NOT NULL ORDER BY agent COLLATE NOCASE"
-    ))?.query_map([], |row| row.get(0))?.collect::<rusqlite::Result<_>>()?)
-}
-
-fn board_lanes(
-    connection: &Connection,
-    status: Option<Status>,
-    filters: &TaskFilters,
-    pages: &HashMap<Status, u16>,
-    scope: BoardScope,
-) -> Result<Vec<Lane>> {
-    let status = match scope {
-        BoardScope::Board => status,
-        BoardScope::Archive => Some(Status::Done),
-    };
-    Status::ALL
-        .into_iter()
-        .filter(|lane| status.is_none_or(|filter| filter == *lane))
-        .map(|status| {
-            let count = usize::from(pages.get(&status).copied().unwrap_or(1).max(1));
-            task_page(
-                connection,
-                TaskSelection::Lane {
-                    status,
-                    scope,
-                    claimable_only: false,
-                },
-                None,
-                filters,
-                PAGE_SIZE * count,
-            )
-            .map(|page| Lane { status, page })
-        })
-        .collect()
-}
-
-enum TaskSelection<'a> {
-    Lane {
-        status: Status,
-        scope: BoardScope,
-        claimable_only: bool,
-    },
-    Due {
-        period: DuePeriod,
-        date: &'a str,
-    },
-}
-
-const TASK_SUMMARY_SQL: &str = "SELECT t.id, t.title, t.status, t.agent, verification.created_at, t.project_id, p.name, t.archived_at, t.priority,
-             (SELECT json_group_array(json_object('id', blocker.id, 'title', blocker.title, 'status', blocker.status)
-                                       ORDER BY blocker.id)
-                FROM unfinished_task_dependencies AS blocker WHERE blocker.task_id = t.id), t.due_date,
-             t.edit_revision, t.planned_date,
-             (SELECT json_group_array(name ORDER BY name) FROM task_tags WHERE task_id = t.id),
-             t.session_url IS NOT NULL,
-             EXISTS(SELECT 1 FROM subtask_proposals WHERE parent_id=t.id AND decision IS NULL)
-         FROM tasks AS t
-         LEFT JOIN projects AS p ON p.id = t.project_id
-         LEFT JOIN task_events AS verification
-           ON t.status = 'in_review' AND verification.id = t.latest_verification_id";
-
-fn read_task_summary(row: &rusqlite::Row<'_>) -> rusqlite::Result<TaskSummary> {
-    let status: String = row.get(2)?;
-    let waiting_on: String = row.get(9)?;
-    let archived_at: Option<String> = row.get(7)?;
-    let edit_revision = row.get(11)?;
-    Ok(TaskSummary {
-        tags: tags::read(row, 13)?,
-        session_linked: row.get(14)?,
-        has_proposal: row.get(15)?,
-        id: row.get(0)?,
-        title: row.get(1)?,
-        status: status.parse().map_err(|error| column_error(2, error))?,
-        agent: row.get(3)?,
-        submitted_for_review_at: row.get(4)?,
-        project_id: row.get(5)?,
-        project: row.get(6)?,
-        archived_revision: archived_at.as_ref().map(|_| edit_revision),
-        archived_at,
-        edit_revision,
-        planned_date: row.get(12)?,
-        priority: Priority::read(row, 8)?,
-        due_date: row.get(10)?,
-        waiting_on: serde_json::from_str(&waiting_on).map_err(|error| column_error(9, error))?,
-    })
-}
-
 fn title_search(query: Option<&str>, label: &str) -> Result<(Option<String>, Option<i64>)> {
     let query = query
         .map(|text| optional(text.trim(), label, 160))
@@ -2093,178 +1964,6 @@ fn title_search(query: Option<&str>, label: &str) -> Result<(Option<String>, Opt
     Ok((query, number))
 }
 
-fn project_tasks(
-    connection: &Connection,
-    project: &Project,
-    before: Option<i64>,
-    filters: &ProjectFilters,
-) -> Result<(Page<TaskSummary>, i64)> {
-    const MATCH: &str = "t.project_id = ?1 AND (?2 IS NULL OR t.status = ?2)
-        AND (?3 IS NULL OR t.priority = ?3)
-        AND (?4 IS NULL OR instr(lower(t.title), lower(?4)) > 0 OR t.id = ?5)
-        AND (?6 IS NULL OR t.id IN (SELECT task_id FROM task_tags WHERE name = ?6))";
-    let (query, number) = title_search(filters.task_query.as_deref(), "Task search")?;
-    let status = filters.task_status.map(Status::key);
-    let priority = filters.priority.map(|value| value as i64);
-    let project_id = project.id;
-    let tag = filters.tag.as_deref().map(str::trim);
-    let count = if tag.is_none() && status.is_none() && priority.is_none() && query.is_none() {
-        project.task_count
-    } else {
-        connection.query_row(
-            &format!("SELECT COUNT(*) FROM tasks t WHERE {MATCH}"),
-            params![project_id, status, priority, query, number, tag],
-            |row| row.get(0),
-        )?
-    };
-    let mut statement = connection.prepare(&format!(
-        "{TASK_SUMMARY_SQL} WHERE {MATCH} AND t.id < coalesce(?7, 9223372036854775807)
-         ORDER BY t.id DESC LIMIT ?8"
-    ))?;
-    let items = statement
-        .query_map(
-            params![
-                project_id,
-                status,
-                priority,
-                query,
-                number,
-                tag,
-                before,
-                (PROJECT_PAGE_SIZE + 1) as i64
-            ],
-            read_task_summary,
-        )?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    Ok((task_summary_page(items, PROJECT_PAGE_SIZE), count))
-}
-
-fn week_lanes(
-    tx: &Connection,
-    date: &str,
-    filters: &TaskFilters,
-    pages: &HashMap<String, u16>,
-) -> Result<Vec<WeekLane>> {
-    validate_calendar_date(tx, date)?;
-    // Start at the previous Monday, including the supplied date if it is a Monday.
-    let mut days = tx.prepare(
-        "WITH offsets(days) AS (VALUES (0), (1), (2), (3), (4), (5), (6))
-             SELECT date(?1, '-6 days', 'weekday 1', printf('+%d days', days))
-             FROM offsets ORDER BY days",
-    )?;
-    let dates = days
-        .query_map([date], |row| row.get::<_, Option<String>>(0))?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    let mut lanes = Vec::new();
-    for date in dates.into_iter().flatten() {
-        let count = usize::from(pages.get(&date).copied().unwrap_or(1).max(1));
-        let page = task_page(
-            tx,
-            TaskSelection::Due {
-                period: DuePeriod::DueToday,
-                date: &date,
-            },
-            None,
-            filters,
-            PAGE_SIZE * count,
-        )?;
-        if !page.items.is_empty() {
-            lanes.push(WeekLane { date, page });
-        }
-    }
-    Ok(lanes)
-}
-
-fn task_page(
-    connection: &Connection,
-    selection: TaskSelection<'_>,
-    before_id: Option<i64>,
-    filters: &TaskFilters,
-    page_size: usize,
-) -> Result<Page<TaskSummary>> {
-    const PRIORITY_ORDER: (&str, &str) = (
-        "(:before IS NULL OR (t.priority, t.id) < ((SELECT priority FROM tasks WHERE id = :before), :before))",
-        PRIORITY_SORT,
-    );
-    let (selection_key, selection_filter, cursor_filter, order, claimable_only) = match selection {
-        TaskSelection::Lane {
-            status,
-            scope,
-            claimable_only,
-        } => {
-            let scope_filter = scope.archive_filter();
-            let (cursor_filter, order) = match (scope, status) {
-                (BoardScope::Board, Status::Ready) => (
-                    "(:before IS NULL OR (t.priority,coalesce(t.board_position,t.id),t.id) < (SELECT priority,coalesce(board_position,id),id FROM tasks WHERE id=:before))",
-                    "t.priority DESC, coalesce(t.board_position,t.id) DESC, t.id DESC",
-                ),
-                (BoardScope::Board, _) => (
-                    "(:before IS NULL OR (coalesce(t.board_position,t.id),t.id) < (SELECT coalesce(board_position,id),id FROM tasks WHERE id=:before))",
-                    "coalesce(t.board_position,t.id) DESC, t.id DESC",
-                ),
-                (BoardScope::Archive, _) => (
-                    "(:before IS NULL OR (t.archived_at, t.id) < ((SELECT archived_at FROM tasks WHERE id = :before), :before))",
-                    "t.archived_at DESC, t.id DESC",
-                ),
-            };
-            (
-                status.key(),
-                format!("t.status = :selection AND {scope_filter}"),
-                cursor_filter,
-                order,
-                claimable_only,
-            )
-        }
-        TaskSelection::Due { period, date } => {
-            let (cursor, order) = match period {
-                DuePeriod::PlannedToday => PRIORITY_ORDER,
-                DuePeriod::Overdue | DuePeriod::DueToday => (
-                    "(:before IS NULL OR (t.due_date, -t.priority, -t.id) >
-                        (SELECT due_date, -priority, -id FROM tasks WHERE id = :before))",
-                    DEADLINE_SORT,
-                ),
-            };
-            (date, period.filter(), cursor, order, false)
-        }
-    };
-    let mut statement = connection.prepare(&format!(
-        "{TASK_SUMMARY_SQL}
-         WHERE {selection_filter} AND {cursor_filter} AND {TASK_FILTERS_SQL}
-           AND (NOT :claimable OR NOT EXISTS (SELECT 1 FROM unfinished_task_dependencies WHERE task_id = t.id))
-         ORDER BY {order} LIMIT :limit",
-    ))?;
-    let items = statement
-        .query_map(
-            named_params! {
-                ":selection": selection_key,
-                ":before": before_id,
-                ":limit": (page_size + 1) as i64,
-                ":query": filters.query.as_deref().map(str::trim),
-                ":project_id": filters.project_id,
-                ":agent": filters.agent,
-                ":tag": filters.tag.as_deref().map(str::trim),
-                ":claimable": claimable_only,
-            },
-            read_task_summary,
-        )?
-        .collect::<rusqlite::Result<Vec<_>>>()?;
-    Ok(task_summary_page(items, page_size))
-}
-
-fn task_summary_page(mut items: Vec<TaskSummary>, page_size: usize) -> Page<TaskSummary> {
-    let has_more = items.len() > page_size;
-    items.truncate(page_size);
-    let next_before_id = if has_more {
-        items.last().map(|item| item.id)
-    } else {
-        None
-    };
-    Page {
-        items,
-        next_before_id,
-    }
-}
-
 fn event_page(
     connection: &Connection,
     task_id: i64,
@@ -2272,12 +1971,12 @@ fn event_page(
     kind: Option<&str>,
     page_size: usize,
 ) -> Result<Page<TaskEvent>> {
-    let mut statement = connection.prepare(
-        "SELECT id, kind, actor, note, data_json, created_at, verification_criteria_json, verification_brief_json FROM task_events
+    let mut statement = connection.prepare(&format!(
+        "SELECT {EVENT_COLUMNS} FROM task_events
          WHERE task_id = ?1 AND id < ?2 AND (?3 IS NULL OR kind = ?3)
-         ORDER BY id DESC LIMIT ?4",
-    )?;
-    let mut items = statement
+         ORDER BY id DESC LIMIT ?4"
+    ))?;
+    let items = statement
         .query_map(
             params![
                 task_id,
@@ -2288,26 +1987,53 @@ fn event_page(
             read_event,
         )?
         .collect::<rusqlite::Result<Vec<_>>>()?;
-    let has_more = items.len() > page_size;
-    items.truncate(page_size);
-    let next_before_id = if has_more {
-        items.last().map(|item| item.id)
-    } else {
-        None
-    };
-    Ok(Page {
-        items,
-        next_before_id,
-    })
+    Ok(Page::from_rows(items, page_size, |event| event.id))
 }
 
 fn latest_event_of_kind(connection: &Connection, id: i64, kind: &str) -> Result<Option<TaskEvent>> {
-    Ok(connection.query_row(
-        "SELECT id, kind, actor, note, data_json, created_at, verification_criteria_json, verification_brief_json FROM task_events
-         WHERE task_id = ?1 AND kind = ?2 ORDER BY id DESC LIMIT 1",
-        params![id, kind],
-        read_event,
-    ).optional()?)
+    Ok(connection
+        .query_row(
+            &format!(
+                "SELECT {EVENT_COLUMNS} FROM task_events
+                 WHERE task_id = ?1 AND kind = ?2 ORDER BY id DESC LIMIT 1"
+            ),
+            params![id, kind],
+            read_event,
+        )
+        .optional()?)
+}
+
+fn release_assignment(
+    tx: &rusqlite::Transaction<'_>,
+    id: i64,
+    claim_event_id: i64,
+    reason: &str,
+) -> Result<()> {
+    if active_claim_event_id(tx, id)? != Some(claim_event_id) {
+        return Err(Error::Conflict(
+            "The task or its claim changed. Refresh to see its current status.",
+        ));
+    }
+    tx.execute(
+        &format!(
+            "UPDATE tasks SET status = 'ready', agent = NULL, claim_id = NULL,
+                  updated_at = {NOW} WHERE id = ?1"
+        ),
+        [id],
+    )?;
+    insert_event(
+        tx,
+        id,
+        Entry {
+            kind: "released",
+            actor: "Human",
+            note: reason,
+            data: None,
+            request_id: None,
+            claim_id: None,
+        },
+    )?;
+    Ok(())
 }
 
 fn active_claim_event_id(connection: &Connection, id: i64) -> Result<Option<i64>> {
@@ -2346,7 +2072,8 @@ fn replayed_task(
     let prior = connection
         .query_row(
             "SELECT task_id, (?2 IS NULL OR task_id = ?2) AND kind = ?3 AND actor = ?4 AND note = ?5
-             AND data_json IS ?6 AND claim_id IS ?7
+             -- Claim snapshots describe the server state at first execution, never the retry payload.
+             AND (kind = 'claimed' OR data_json IS ?6) AND claim_id IS ?7
          FROM task_events WHERE request_id = ?1",
             params![
                 entry.request_id,
@@ -2420,15 +2147,16 @@ fn ensure_unique_project_name(
     Ok(())
 }
 
-fn list_projects_tx(connection: &Connection) -> Result<Vec<ProjectOverview>> {
-    project_overviews(connection, None)
-}
+const PROJECT_FIELDS: &str = "p.id, p.name, p.repository, p.default_branch, p.notes,
+    p.created_at, p.updated_at, p.target_environments, p.environment_branches";
+const PROJECT_TASK_COUNT: &str = "(SELECT COUNT(*) FROM tasks AS pt WHERE pt.project_id = p.id)";
+const PROJECT_ORDER: &str = "p.archived, p.favorite DESC, p.name COLLATE NOCASE, p.id";
 
 fn project_overviews(connection: &Connection, id: Option<i64>) -> Result<Vec<ProjectOverview>> {
     // Aggregate each relationship separately so a project's defects never multiply its tasks.
     let mut statement = connection.prepare(&format!(
-        "SELECT p.id, p.name, p.repository, p.default_branch, p.notes, p.created_at, p.updated_at,
-                COUNT(t.id), COUNT(*) FILTER (WHERE t.archived_at IS NULL AND t.status <> 'done'),
+        "SELECT {PROJECT_FIELDS}, COUNT(t.id),
+                COUNT(*) FILTER (WHERE t.archived_at IS NULL AND t.status <> 'done'),
                 COUNT(*) FILTER (WHERE {OPEN_DEADLINES} AND t.due_date < date('now', 'localtime')),
                 coalesce(d.pending, 0), p.favorite, p.archived, COUNT(*) FILTER (WHERE t.status = 'done')
          FROM projects AS p
@@ -2439,20 +2167,21 @@ fn project_overviews(connection: &Connection, id: Option<i64>) -> Result<Vec<Pro
            ON d.project_id = p.id
          WHERE ?1 IS NULL OR p.id = ?1
          GROUP BY p.id
-         ORDER BY p.archived, p.favorite DESC, p.name COLLATE NOCASE, p.id",
+         ORDER BY {PROJECT_ORDER}",
     ))?;
     let items = statement
         .query_map([id], |row| {
-            let project = read_project(row)?;
+            let project = read_project(row, 0)?;
             Ok(ProjectOverview {
+                notes_excerpt: markdown::excerpt(&project.notes, 160),
                 repository_shortcuts: project.repository_shortcut_path().is_ok(),
                 project,
-                unfinished_count: row.get(8)?,
-                overdue_count: row.get(9)?,
-                pending_defect_count: row.get(10)?,
-                favorite: row.get(11)?,
-                archived: row.get(12)?,
-                completed_count: row.get(13)?,
+                unfinished_count: row.get(10)?,
+                overdue_count: row.get(11)?,
+                pending_defect_count: row.get(12)?,
+                favorite: row.get(13)?,
+                archived: row.get(14)?,
+                completed_count: row.get(15)?,
             })
         })?
         .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -2462,27 +2191,35 @@ fn project_overviews(connection: &Connection, id: Option<i64>) -> Result<Vec<Pro
 fn project_by_id(connection: &Connection, id: i64) -> Result<Project> {
     connection
         .query_row(
-            "SELECT p.id, p.name, p.repository, p.default_branch, p.notes, p.created_at, p.updated_at,
-                    (SELECT COUNT(*) FROM tasks AS t WHERE t.project_id = p.id) AS task_count
-             FROM projects AS p
-             WHERE p.id = ?1",
+            &format!(
+                "SELECT {PROJECT_FIELDS}, {PROJECT_TASK_COUNT} FROM projects AS p WHERE p.id = ?1"
+            ),
             [id],
-            read_project,
+            |row| read_project(row, 0),
         )
         .optional()?
         .ok_or(Error::ProjectNotFound(id))
 }
 
-fn read_project(row: &rusqlite::Row<'_>) -> rusqlite::Result<Project> {
+fn read_project_json<T: serde::de::DeserializeOwned>(
+    row: &rusqlite::Row<'_>,
+    index: usize,
+) -> rusqlite::Result<T> {
+    serde_json::from_str(&row.get::<_, String>(index)?).map_err(|error| column_error(index, error))
+}
+
+fn read_project(row: &rusqlite::Row<'_>, start: usize) -> rusqlite::Result<Project> {
     Ok(Project {
-        id: row.get(0)?,
-        name: row.get(1)?,
-        repository: row.get(2)?,
-        default_branch: row.get(3)?,
-        notes: row.get(4)?,
-        created_at: row.get(5)?,
-        updated_at: row.get(6)?,
-        task_count: row.get(7)?,
+        id: row.get(start)?,
+        name: row.get(start + 1)?,
+        repository: row.get(start + 2)?,
+        default_branch: row.get(start + 3)?,
+        notes: row.get(start + 4)?,
+        created_at: row.get(start + 5)?,
+        updated_at: row.get(start + 6)?,
+        target_environments: read_project_json(row, start + 7)?,
+        environment_branches: read_project_json(row, start + 8)?,
+        task_count: row.get(start + 9)?,
     })
 }
 
@@ -2515,16 +2252,20 @@ fn require_archived_revision(
 fn task_by_id(connection: &Connection, id: i64) -> Result<Task> {
     connection
         .query_row(
-            "SELECT t.id, t.title, t.description, t.criteria_json, t.status, t.agent,
+            &format!(
+                "SELECT t.id, t.title, t.description, t.criteria_json, t.status, t.agent,
                 t.latest_verification_id, t.created_at, t.updated_at,
                 t.branch, t.pr_url, t.session_url, t.edit_revision, t.archived_at, t.source_url,
-                p.id, p.name, p.repository, p.default_branch, p.notes, p.created_at, p.updated_at,
-                (SELECT COUNT(*) FROM tasks AS pt WHERE pt.project_id = p.id), t.priority, t.due_date, d.id, t.planned_date,
-                (SELECT json_group_array(name ORDER BY name) FROM task_tags WHERE task_id = t.id)
+                {PROJECT_FIELDS}, {PROJECT_TASK_COUNT},
+                t.priority, t.due_date, coalesce(d.id, t.canceled_defect_id), t.planned_date,
+                (SELECT json_group_array(name ORDER BY name) FROM task_tags WHERE task_id = t.id),
+                EXISTS(SELECT 1 FROM pending_agent_launches WHERE task_id=t.id AND is_transfer),
+                t.id IN (SELECT task_id FROM task_inbox)
          FROM tasks AS t
          LEFT JOIN projects AS p ON p.id = t.project_id
          LEFT JOIN defects AS d ON d.task_id = t.id
-         WHERE t.id = ?1",
+         WHERE t.id = ?1"
+            ),
             [id],
             read_task,
         )
@@ -2537,30 +2278,20 @@ fn read_task(row: &rusqlite::Row<'_>) -> rusqlite::Result<Task> {
     let status: String = row.get(4)?;
     let source_url: Option<String> = row.get(14)?;
     let project_id: Option<i64> = row.get(15)?;
-    let project = match project_id {
-        Some(id) => Some(Project {
-            id,
-            name: row.get(16)?,
-            repository: row.get(17)?,
-            default_branch: row.get(18)?,
-            notes: row.get(19)?,
-            created_at: row.get(20)?,
-            updated_at: row.get(21)?,
-            task_count: row.get(22)?,
-        }),
-        None => None,
-    };
+    let project = project_id.map(|_| read_project(row, 15)).transpose()?;
     Ok(Task {
-        tags: tags::read(row, 27)?,
+        requires_launch_id: row.get(30)?,
+        in_inbox: row.get(31)?,
+        tags: tags::read(row, 29)?,
         id: row.get(0)?,
         title: row.get(1)?,
         description: row.get(2)?,
         criteria: serde_json::from_str(&criteria).map_err(|error| column_error(3, error))?,
         status: status.parse().map_err(|error| column_error(4, error))?,
-        priority: Priority::read(row, 23)?,
-        due_date: row.get(24)?,
-        planned_date: row.get(26)?,
-        defect_id: row.get(25)?,
+        priority: Priority::read(row, 25)?,
+        due_date: row.get(26)?,
+        planned_date: row.get(28)?,
+        defect_id: row.get(27)?,
         agent: row.get(5)?,
         latest_verification_id: row.get(6)?,
         created_at: row.get(7)?,
@@ -2582,6 +2313,14 @@ fn read_task(row: &rusqlite::Row<'_>) -> rusqlite::Result<Task> {
     })
 }
 
+const EVENT_COLUMNS: &str = "id, kind, actor, note, data_json, created_at, verification_criteria_json, verification_brief_json, delivery_reviews_json, delivery_environments_json, delivery_reports_json, environment_observations_json";
+
+fn progress_state(data: Option<String>) -> serde_json::Result<ProgressState> {
+    data.map(|value| serde_json::from_str(&value))
+        .transpose()
+        .map(Option::unwrap_or_default)
+}
+
 fn read_event(row: &rusqlite::Row<'_>) -> rusqlite::Result<TaskEvent> {
     let kind: String = row.get(1)?;
     let data: Option<String> = if kind == "agent_verification" {
@@ -2591,7 +2330,52 @@ fn read_event(row: &rusqlite::Row<'_>) -> rusqlite::Result<TaskEvent> {
     };
     let criteria: Option<String> = row.get(6)?;
     let brief: Option<String> = row.get(7)?;
+    let mut verification: Option<Verification> = data
+        .map(|data| serde_json::from_str(&data))
+        .transpose()
+        .map_err(|error| column_error(4, error))?;
+    if let Some(json) = row.get::<_, Option<String>>(8)? {
+        let round = verification
+            .as_mut()
+            .ok_or_else(|| column_error(8, Error::Conflict("Missing verification.")))?;
+        delivery::apply_reviews(round, &json).map_err(|error| column_error(8, error))?;
+    }
+    let delivery_environments = row
+        .get::<_, Option<String>>(9)?
+        .map(|json| serde_json::from_str(&json))
+        .transpose()
+        .map_err(|error| column_error(9, error))?
+        .unwrap_or_default();
+    let execution_snapshot = if matches!(kind.as_str(), "claimed" | "manual_started") {
+        row.get::<_, Option<String>>(4)?
+            .map(|json| serde_json::from_str(&json))
+            .transpose()
+            .map_err(|error| column_error(4, error))?
+    } else {
+        None
+    };
+    let progress_state = if kind == "progress" {
+        Some(progress_state(row.get(4)?).map_err(|error| column_error(4, error))?)
+    } else {
+        None
+    };
     Ok(TaskEvent {
+        progress_state,
+        execution_snapshot,
+        delivery_environments,
+        delivery_reports: row
+            .get::<_, Option<String>>(10)?
+            .map(|json| serde_json::from_str(&json))
+            .transpose()
+            .map_err(|error| column_error(10, error))?
+            .unwrap_or_default(),
+        environment_observations: row
+            .get::<_, Option<String>>(11)?
+            .map(|json| serde_json::from_str(&json))
+            .transpose()
+            .map_err(|error| column_error(11, error))?
+            .unwrap_or_default(),
+        delivery_reminders: Vec::new(),
         verification_brief: brief
             .map(|text| serde_json::from_str(&text))
             .transpose()
@@ -2600,10 +2384,7 @@ fn read_event(row: &rusqlite::Row<'_>) -> rusqlite::Result<TaskEvent> {
         kind,
         actor: row.get(2)?,
         note: row.get(3)?,
-        verification: data
-            .map(|data| serde_json::from_str(&data))
-            .transpose()
-            .map_err(|error| column_error(4, error))?,
+        verification,
         created_at: row.get(5)?,
         verification_criteria: criteria
             .map(|criteria| serde_json::from_str(&criteria))
@@ -2621,7 +2402,7 @@ impl TaskDraft {
                 "Add an acceptance criterion before making the task Ready.".into(),
             ));
         }
-        if self.criteria.len() > 20 {
+        if self.criteria.len() > MAX_CRITERIA {
             return Err(Error::Invalid(
                 "Enter at most 20 acceptance criteria.".into(),
             ));
@@ -2648,9 +2429,20 @@ impl ProjectDraft {
     fn validated(mut self) -> Result<Self> {
         self.name = required(self.name.trim(), "Project name", 120)?;
         self.repository = context_field(self.repository, "Repository", 2_000)?;
-        self.default_branch = context_field(self.default_branch, "Default branch", 255)?;
+        self.default_branch = context_field(self.default_branch, "Default branch", 255)?
+            .map(|branch| git_links::branch_name(&branch))
+            .transpose()?;
+        git_links::validate_environments(
+            &mut self.target_environments,
+            &mut self.environment_branches,
+        )?;
         self.notes = optional(&self.notes, "Project notes", 4_000)?;
         if let Some(path) = self.repository.take() {
+            if path.chars().any(char::is_control) {
+                return Err(Error::Conflict(
+                    "Repository paths and URLs cannot contain control characters.",
+                ));
+            }
             self.repository = Some(if Path::new(&path).is_absolute() {
                 path
             } else {

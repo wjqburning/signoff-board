@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type KeyboardEvent } from "react";
-import { defectStatusLabels, errorMessage, lanes, type SearchHit, type SearchView, type Tool } from "./contract";
+import { defectStatusLabels, errorMessage, taskStatusLabel, type SearchHit, type SearchView, type Tool } from "./contract";
 import { useI18n } from "./i18n";
 import { BoardIcon, BugIcon, FolderIcon, SearchIcon } from "./icons";
 import { AppPage, PageButtons } from "./page";
@@ -92,7 +92,7 @@ export function GlobalSearch({ active, view, version, tool, onChange, onBack, on
                   <span className="card-meta">
                     <span>{t(label)} #{hit.id}</span>
                     {hit.kind === "task" && <span className="card-chip">
-                      {t(hit.archived ? "Archived" : lanes.find(([status]) => status === hit.status)![1])}
+                      {t(taskStatusLabel(hit, hit.archived))}
                     </span>}
                     {hit.kind === "defect" && <span className="card-chip">{t(defectStatusLabels[hit.status])}</span>}
                     {context && <span>{context}</span>}

@@ -26,7 +26,7 @@ where
     Option::<T>::deserialize(de).map(Some)
 }
 
-#[derive(Default, Deserialize, PartialEq)]
+#[derive(Clone, Default, Deserialize, PartialEq)]
 #[cfg_attr(feature = "mcp", derive(schemars::JsonSchema))]
 #[serde(deny_unknown_fields)]
 pub struct TaskPatch {
@@ -67,5 +67,8 @@ pub struct ProjectPatch {
     pub repository: Option<Option<String>>,
     #[serde(default, deserialize_with = "nullable")]
     pub default_branch: Option<Option<String>>,
+    pub target_environments: Option<Vec<String>>,
+    /// Replace the environment-to-branch map. Omit to keep mappings for retained targets.
+    pub environment_branches: Option<std::collections::BTreeMap<String, String>>,
     pub notes: Option<String>,
 }

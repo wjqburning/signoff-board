@@ -19,12 +19,70 @@ use std::{
     time::Duration,
 };
 
+#[derive(Deserialize)]
+#[cfg_attr(feature = "mcp", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct WorktreeQuery {
+    pub project_id: i64,
+    pub task_id: Option<i64>,
+    pub page: u32,
+}
+
+impl WorktreeQuery {
+    pub async fn check(self, store: Store) -> Result<crate::WorktreePage> {
+        tokio::task::spawn_blocking(move || {
+            store.worktree_status(self.project_id, self.task_id, self.page)
+        })
+        .await
+        .map_err(|error| Error::Invalid(error.to_string()))?
+    }
+}
+
+#[derive(Deserialize)]
+#[cfg_attr(feature = "mcp", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct GitDeliveryQuery {
+    pub task_id: i64,
+    pub link_id: i64,
+    pub verification_id: Option<i64>,
+}
+
+#[derive(Deserialize)]
+#[cfg_attr(feature = "mcp", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct AuditQuery {
+    pub task_id: i64,
+    pub link_id: i64,
+    pub verification_id: i64,
+}
+
+impl AuditQuery {
+    pub async fn check(self, store: Store) -> Result<crate::RoundAudit> {
+        tokio::task::spawn_blocking(move || {
+            store.audit_verification(self.task_id, self.link_id, self.verification_id)
+        })
+        .await
+        .map_err(|error| Error::Invalid(error.to_string()))?
+    }
+}
+
+impl GitDeliveryQuery {
+    pub async fn check(self, store: Store) -> Result<crate::GitDeliveryCheck> {
+        tokio::task::spawn_blocking(move || {
+            store.check_git_delivery(self.task_id, self.link_id, self.verification_id)
+        })
+        .await
+        .map_err(|error| Error::Invalid(error.to_string()))?
+    }
+}
+
 const BOARD_HTML: &str = include_str!("../frontend/dist/board.html");
 const MAX_UI_SOURCE_BYTES: u64 = 1024 * 1024;
 
 #[derive(Deserialize)]
 #[cfg_attr(feature = "mcp", derive(schemars::JsonSchema))]
 pub struct CreateTask {
+    card_request_id: Option<String>,
     attachments: Option<AttachmentChanges>,
     title: String,
     description: String,
@@ -35,19 +93,54 @@ pub struct CreateTask {
     placement: Option<TaskPlacement>,
 }
 
+#[cfg(feature = "mcp")]
+pub fn card_task(store: &Store, request_id: &str) -> Result<Option<i64>> {
+    Ok(store.connect()?.query_row(
+        "SELECT task_id FROM task_events WHERE request_id=?1 AND kind='created' AND actor='Human'",
+        [crate::identifier(request_id)?], |row| row.get(0)
+    ).optional()?)
+}
+
 impl CreateTask {
     pub fn save(self, store: &Store) -> Result<Task> {
+        let draft = TaskDraft {
+            title: self.title,
+            description: self.description,
+            criteria: self.criteria,
+        };
+        let attachments = self.attachments.unwrap_or_default();
+        if let Some(id) = self.card_request_id {
+            let placement = self.placement.unwrap_or_default();
+            if matches!(placement.status, crate::InitialStatus::Ready) {
+                return Err(Error::Invalid(
+                    "Quick task cards can only save to Planning or the inbox.".into(),
+                ));
+            }
+            if self.source_url.is_some()
+                || !attachments.add.is_empty()
+                || !attachments.remove.is_empty()
+            {
+                return Err(Error::Invalid(
+                    "Quick task cards cannot include a source or attachments.".into(),
+                ));
+            }
+            let id = crate::identifier(&id)?;
+            return store.insert_task(
+                draft,
+                self.project_id,
+                self.context.unwrap_or_default(),
+                (None, Some((&id, crate::Editor::Human))),
+                placement,
+                attachments,
+            );
+        }
         store.create_task(
-            TaskDraft {
-                title: self.title,
-                description: self.description,
-                criteria: self.criteria,
-            },
+            draft,
             self.project_id,
             self.context.unwrap_or_default(),
             self.source_url.as_deref(),
             self.placement.unwrap_or_default(),
-            self.attachments.unwrap_or_default(),
+            attachments,
         )
     }
 }
@@ -102,9 +195,44 @@ impl From<Defect> for BoardDefect {
 }
 
 #[derive(Serialize)]
+pub struct BoardProjectSnapshot {
+    #[serde(flatten)]
+    snapshot: crate::ProjectSnapshot,
+    notes_html: String,
+}
+
+impl From<crate::ProjectSnapshot> for BoardProjectSnapshot {
+    fn from(snapshot: crate::ProjectSnapshot) -> Self {
+        let notes_html = markdown::to_html(&snapshot.project.notes);
+        Self {
+            snapshot,
+            notes_html,
+        }
+    }
+}
+
+#[derive(Serialize)]
+struct ProposalText {
+    description: String,
+    criteria: Vec<String>,
+}
+
+#[derive(Serialize)]
+struct DeliveryNotes {
+    dependencies: Vec<String>,
+    outstanding_issues: Vec<String>,
+}
+
+#[derive(Serialize)]
 pub struct BoardTaskDetail {
+    pub agent_activity: Option<crate::AgentActivity>,
+    pub worktree_shortcuts: bool,
+    pub git_links: Vec<crate::GitLink>,
+    pub comments: Page<crate::TaskComment>,
     pub recurrence: Option<crate::Recurrence>,
     pub proposal: Option<crate::Proposal>,
+    proposal_html: Vec<ProposalText>,
+    project_notes_html: String,
     pub attachments: Vec<crate::Attachment>,
     pub task: Task,
     pub relations: TaskRelations,
@@ -112,6 +240,9 @@ pub struct BoardTaskDetail {
     pub criteria_html: Vec<String>,
     pub events: Page<BoardEvent>,
     pub latest_verification: Option<BoardEvent>,
+    pub return_items: Vec<String>,
+    pub comparison: Option<crate::RoundComparison>,
+    pub can_close_defect: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub latest_return: Option<BoardEvent>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -126,12 +257,22 @@ pub struct BoardTaskDetail {
 
 #[derive(Serialize)]
 pub struct BoardEvent {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    verification_outcome: Option<crate::CheckOutcome>,
     #[serde(flatten)]
     event: TaskEvent,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    tests_html: Vec<String>,
+    #[serde(skip_serializing_if = "HashMap::is_empty")]
+    delivery_notes_html: HashMap<i64, DeliveryNotes>,
     #[serde(skip_serializing_if = "Option::is_none")]
     verification_criteria_html: Option<Vec<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
     verification_description_html: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    execution_description_html: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    execution_criteria_html: Option<Vec<String>>,
 }
 
 #[derive(Serialize)]
@@ -402,6 +543,9 @@ pub fn task_detail(
     verification_pages: Option<u16>,
 ) -> Result<BoardTaskDetail> {
     let TaskDetail {
+        agent_activity,
+        git_links,
+        comments,
         recurrence,
         proposal,
         attachments,
@@ -409,6 +553,9 @@ pub fn task_detail(
         relations,
         events,
         latest_verification,
+        return_items,
+        mut comparison,
+        can_close_defect,
         latest_return,
         latest_release,
         requirements_change,
@@ -420,10 +567,34 @@ pub fn task_detail(
         activity_pages.unwrap_or(1),
         verification_pages.unwrap_or(0),
     )?;
+    if let Some(delta) = &mut comparison {
+        for entry in &mut delta.previous_evidence {
+            entry.evidence = markdown::to_html(&entry.evidence);
+        }
+    }
     let raw_description = std::mem::take(&mut task.description);
     task.description = markdown::to_html(&raw_description);
     let criteria_html = render_criteria(&task.criteria);
+    let project_notes_html = task
+        .project
+        .as_ref()
+        .map(|p| markdown::to_html(&p.notes))
+        .unwrap_or_default();
+    let proposal_html = proposal
+        .iter()
+        .flat_map(|p| &p.children)
+        .map(|child| ProposalText {
+            description: markdown::to_html(&child.draft.description),
+            criteria: render_criteria(&child.draft.criteria),
+        })
+        .collect();
     Ok(BoardTaskDetail {
+        agent_activity,
+        project_notes_html,
+        proposal_html,
+        worktree_shortcuts: cfg!(target_os = "macos"),
+        git_links,
+        comments: render_comments(comments),
         recurrence,
         proposal,
         attachments,
@@ -433,12 +604,25 @@ pub fn task_detail(
         criteria_html,
         events: render_event_page(events),
         latest_verification: latest_verification.map(render_event),
+        return_items: render_entries(&return_items),
+        comparison,
+        can_close_defect,
         latest_return: latest_return.map(render_event),
         latest_release: latest_release.map(render_event),
         requirements_change,
         active_claim_event_id,
         earlier_verifications: earlier_verifications.map(render_event_page),
     })
+}
+
+pub fn render_comments(mut page: Page<crate::TaskComment>) -> Page<crate::TaskComment> {
+    for comment in &mut page.items {
+        comment.body = markdown::to_html(&comment.body);
+        if let Some(quote) = &mut comment.reference {
+            quote.excerpt = markdown::excerpt(&quote.excerpt, 240);
+        }
+    }
+    page
 }
 
 pub fn verification_history(
@@ -465,23 +649,66 @@ fn render_criteria(criteria: &[String]) -> Vec<String> {
         .collect()
 }
 
+fn render_entries(entries: &[String]) -> Vec<String> {
+    entries
+        .iter()
+        .map(|entry| markdown::to_html(entry))
+        .collect()
+}
+
 fn render_event(mut event: TaskEvent) -> BoardEvent {
     let verification_description_html = event
         .verification_brief
         .as_ref()
         .map(|brief| markdown::to_html(&brief.description));
     event.note = markdown::to_html(&event.note);
+    for observation in &mut event.environment_observations {
+        if let Some(evidence) = &mut observation.update.evidence {
+            *evidence = markdown::to_html(evidence);
+        }
+    }
+    for entry in &mut event.delivery_reports {
+        entry.report.markdown = markdown::to_html(&entry.report.markdown);
+    }
+    let mut tests_html = Vec::new();
+    let mut delivery_notes_html = HashMap::new();
     if let Some(result) = &mut event.verification {
+        for response in &mut result.responses {
+            response.note = markdown::to_html(&response.note);
+        }
+        tests_html = render_entries(&result.tests);
+        for item in &result.deliveries {
+            delivery_notes_html.insert(
+                item.link_id,
+                DeliveryNotes {
+                    dependencies: render_entries(&item.dependencies),
+                    outstanding_issues: render_entries(&item.outstanding_issues),
+                },
+            );
+        }
         for check in &mut result.checks {
-            check.evidence = markdown::to_html(&check.evidence);
+            let evidence = check.evidence_mut();
+            *evidence = markdown::to_html(evidence);
         }
-        for reference in &mut result.references {
-            *reference = markdown::to_html(reference);
-        }
+        result.references = render_entries(&result.references);
     }
     let verification_criteria_html = event.verification_criteria.as_deref().map(render_criteria);
     BoardEvent {
+        verification_outcome: event
+            .verification
+            .as_ref()
+            .map(crate::Verification::outcome),
+        execution_description_html: event
+            .execution_snapshot
+            .as_ref()
+            .map(|s| markdown::to_html(&s.description)),
+        execution_criteria_html: event
+            .execution_snapshot
+            .as_ref()
+            .map(|s| render_criteria(&s.criteria)),
         event,
+        tests_html,
+        delivery_notes_html,
         verification_criteria_html,
         verification_description_html,
     }

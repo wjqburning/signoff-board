@@ -5,7 +5,7 @@ use crate::{
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
-#[derive(Debug, Clone, Copy, Deserialize)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
 #[cfg_attr(feature = "mcp", derive(schemars::JsonSchema))]
 #[serde(rename_all = "snake_case")]
 pub enum EditTarget {
@@ -21,14 +21,14 @@ pub struct Edit {
     pub changes: Vec<Change>,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
 pub struct Change {
     pub field: Field,
     pub before: String,
     pub after: String,
 }
 
-#[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq)]
 #[serde(rename_all = "snake_case")]
 pub enum Field {
     Title,
@@ -43,6 +43,7 @@ pub enum Field {
     PrUrl,
     SessionUrl,
     Severity,
+    DuplicateOf,
     Status,
     Attachments,
 }
@@ -103,18 +104,13 @@ impl Store {
             "SELECT id, actor, created_at, changes_json FROM edit_history
              WHERE {column} = ?1 AND id < ?2 ORDER BY id DESC LIMIT ?3"
         ))?;
-        let mut items = stmt
+        let items = stmt
             .query_map(
                 params![id, before_id.unwrap_or(i64::MAX), (LIMIT + 1) as i64],
                 read_edit,
             )?
             .collect::<rusqlite::Result<Vec<_>>>()?;
-        let next_before_id = items.get(LIMIT).map(|_| items[LIMIT - 1].id);
-        items.truncate(LIMIT);
-        Ok(Page {
-            items,
-            next_before_id,
-        })
+        Ok(Page::from_rows(items, LIMIT, |edit| edit.id))
     }
 }
 
@@ -122,10 +118,14 @@ fn enum_value(value: impl Serialize) -> Result<String> {
     Ok(serde_json::from_value(serde_json::to_value(value)?)?)
 }
 
-#[derive(Default)]
-pub(crate) struct Changes(Vec<Change>);
+#[derive(Default, PartialEq)]
+pub(crate) struct Changes(pub(crate) Vec<Change>);
 
 impl Changes {
+    pub(crate) fn requirements_changed(&self) -> bool {
+        self.0.iter().any(|c| requirements(c.field))
+    }
+
     pub(crate) fn priority(&mut self, old: crate::Priority, new: crate::Priority) -> Result<()> {
         self.add(Field::Priority, &enum_value(old)?, &enum_value(new)?);
         Ok(())
@@ -191,13 +191,7 @@ impl Changes {
     }
 }
 
-pub(crate) fn task_edit(
-    db: &Connection,
-    old: &Task,
-    new: &Task,
-    old_files: Option<&[Attachment]>,
-    editor: Editor,
-) -> Result<()> {
+pub(crate) fn task_changes(old: &Task, new: &Task) -> Result<Changes> {
     let mut edits = Changes::default();
     edits.add(Field::Title, &old.title, &new.title);
     edits.add(Field::Description, &old.description, &new.description);
@@ -225,18 +219,30 @@ pub(crate) fn task_edit(
         &old.context.session_url,
         &new.context.session_url,
     );
-    if let Some(files) = old_files {
-        edits.files(files, &crate::attachments::list(db, Some(new.id), None)?);
+    Ok(edits)
+}
+
+impl Changes {
+    pub(crate) fn save_task(
+        mut self,
+        db: &Connection,
+        new: &Task,
+        old_files: Option<&[Attachment]>,
+        editor: Editor,
+    ) -> Result<()> {
+        if let Some(files) = old_files {
+            self.files(files, &crate::attachments::list(db, Some(new.id), None)?);
+        }
+        let claim = if new.status == Status::InProgress
+            && new.agent.is_some()
+            && self.requirements_changed()
+        {
+            active_claim_event_id(db, new.id)?
+        } else {
+            None
+        };
+        self.save(db, EditTarget::Task(new.id), claim, editor)
     }
-    let claim = if new.status == Status::InProgress
-        && new.agent.is_some()
-        && edits.0.iter().any(|c| requirements(c.field))
-    {
-        active_claim_event_id(db, new.id)?
-    } else {
-        None
-    };
-    edits.save(db, EditTarget::Task(new.id), claim, editor)
 }
 
 pub(crate) fn defect_edit(
@@ -253,6 +259,8 @@ pub(crate) fn defect_edit(
         &enum_value(old.summary.status)?,
         &enum_value(new.summary.status)?,
     );
+    let original = |d: &Defect| d.summary.duplicate_of.map(|id| format!("#{id}"));
+    edits.optional(Field::DuplicateOf, &original(old), &original(new));
     let severity = |d: &Defect| d.summary.severity.map(enum_value).transpose();
     edits.optional(Field::Severity, &severity(old)?, &severity(new)?);
     let project = |d: &Defect| d.summary.project_id.map(|id| format!("#{id}"));

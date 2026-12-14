@@ -1,3 +1,5 @@
+import { useAgent, type useHandoff } from "./agents";
+import { Choice } from "./controls";
 import { useDraftForm, useInitialDraft } from "./drafts";
 import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
 import { errorMessage, type OpenLink, type Task, type Tool } from "./contract";
@@ -29,12 +31,13 @@ interface ActionFormProps {
   report: (message: string) => void;
 }
 
-function DetailActionForm({ id, title, pending, onPendingChange, onClose, report, perform, after, danger, submitLabel, auto, children }: ActionFormProps & {
+function DetailActionForm({ id, title, pending, onPendingChange, onClose, report, perform, after, danger, disabled, submitLabel, auto, children }: ActionFormProps & {
   id: string;
   title: string;
   perform: (data: FormData) => Promise<unknown>;
   after: () => Promise<void>;
   danger?: boolean;
+  disabled?: boolean;
   submitLabel?: string;
   auto?: ReturnType<typeof useDraftForm>;
   children: ReactNode;
@@ -50,7 +53,7 @@ function DetailActionForm({ id, title, pending, onPendingChange, onClose, report
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (pending || auto?.blocked) return;
+    if (pending || disabled || auto?.blocked) return;
     const data = new FormData(event.currentTarget);
     setError("");
     onPendingChange(true);
@@ -71,7 +74,7 @@ function DetailActionForm({ id, title, pending, onPendingChange, onClose, report
       {auto?.notice}
       {children}
       {error && <p className="error" role="alert">{diagnostic(error)}</p>}
-      <FormActions submitDisabled={auto?.blocked} onCancel={onClose} pending={pending} danger={danger} submitLabel={submitLabel ?? title} />
+      <FormActions submitDisabled={disabled || auto?.blocked} onCancel={onClose} pending={pending} danger={danger} submitLabel={submitLabel ?? title} />
     </form>
   </DetailActionPanel>;
 }
@@ -88,15 +91,15 @@ export interface ArchiveSelection {
   revision: number;
 }
 
-export function ArchiveTaskButtons({ archived, selection, idSuffix = "", pending, onSelect }: {
-  archived: boolean;
+export function ArchiveTaskButtons({ task, selection, idSuffix = "", pending, onSelect }: {
+  task: Pick<Task, "status" | "archived_at">;
   selection: ArchiveSelection | null;
   idSuffix?: string;
   pending: boolean;
   onSelect: (action: TaskArchiveAction | null) => void;
 }) {
   const { t } = useI18n();
-  const actions: TaskArchiveAction[] = archived ? ["unarchive", "delete"] : ["archive"];
+  const actions: TaskArchiveAction[] = task.status === "canceled" ? ["delete"] : task.archived_at ? ["unarchive", "delete"] : ["archive"];
   return actions.map((action) => {
     const { id, title, Icon } = taskArchiveActions[action];
     const expanded = selection?.action === action;
@@ -112,7 +115,7 @@ export function ArchiveTaskButtons({ archived, selection, idSuffix = "", pending
 
 export function ArchiveTaskConfirmation({ selection, task, idSuffix = "", tool, after, ...form }: ActionFormProps & {
   selection: ArchiveSelection;
-  task: Pick<Task, "id" | "title">;
+  task: Pick<Task, "id" | "title" | "status">;
   idSuffix?: string;
   tool: Tool;
   after: () => Promise<void>;
@@ -139,7 +142,34 @@ export function ArchiveTaskConfirmation({ selection, task, idSuffix = "", tool, 
   return <DetailActionForm {...form} id={id + idSuffix + "-panel"} title={t(title)} perform={perform}
     after={after} danger={deleting} submitLabel={deleting ? t("Permanently delete") : undefined}>
     <p className={deleting ? "error" : "muted"}>{message}</p>
-    {deleting && <p className="muted">{t("Related tasks are kept and unlinked. Any original defect report goes back to Needs review.")}</p>}
+    {deleting && <p className="muted">{t(task.status === "canceled"
+      ? "Related tasks are kept and unlinked. This removes the prerequisite from dependent tasks."
+      : "Related tasks are kept and unlinked. Any original defect report goes back to Needs review.")}</p>}
+  </DetailActionForm>;
+}
+
+export function TransferAgent({ task, claim, eventId, handoff, tool, openLink, after, ...form }: ActionFormProps & {
+  task: Task; claim?: number; eventId: number; handoff: ReturnType<typeof useHandoff>;
+  tool: Tool; openLink: OpenLink; after: () => Promise<void>;
+}) {
+  const { t } = useI18n();
+  const { options } = useAgent();
+  const { snapshot } = useInitialDraft();
+  const auto = useDraftForm({ pending: form.pending });
+  const [expected] = useState({ id: task.id, edit_revision: task.edit_revision, eventId, claim });
+  const changed = expected.edit_revision !== task.edit_revision || expected.eventId !== eventId || expected.claim !== claim;
+  return <DetailActionForm {...form} auto={auto} id="transfer-agent-panel" title={t("Transfer to another agent")}
+    submitLabel={t("Confirm transfer")} after={after} disabled={changed}
+    perform={data => handoff.start(expected, { claim_event_id: expected.claim, expected_event_id: expected.eventId,
+      reason: String(data.get("reason") ?? "") })}>
+    {changed && <p role="alert" className="error">{t("The task changed. Review the latest progress before transferring.")}</p>}
+    {task.agent && <p>{t("This ends {agent}’s claim. Stop the old session first to avoid concurrent file edits.", { agent: task.agent })}</p>}
+    <p className="muted">{t("Only the new instructions can claim the transfer. Previous links, progress and evidence stay on this task.")}</p>
+    <Choice label={t("Receiving agent")} value={handoff.selected.value} options={options} onChange={handoff.select} />
+    <p className="muted">{t(handoff.method === "copy" ? "Copy instructions for the new session." :
+      handoff.selected.value === "codex" ? "Open a new Codex draft for review." : "Open the project and copy instructions.")}</p>
+    <MarkdownField label={t("Handoff note (optional, Markdown)")} name="reason" tool={tool} openLink={openLink}
+      defaultValue={snapshot?.fields.reason} maxLength={7600} />
   </DetailActionForm>;
 }
 
@@ -160,6 +190,31 @@ export function ReleaseClaim({ taskId, claimEventId, agent, tool, openLink, afte
     })}>
     <p className="muted">{t("Release {agent}’s claim and move the task back to Ready. The next Agent can read the reason below.", { agent })}</p>
     <MarkdownField label={t("Release reason (Markdown)")} name="reason" tool={tool} openLink={openLink}
+      defaultValue={snapshot?.fields.reason} maxLength={8000} required />
+  </DetailActionForm>;
+}
+
+export function CancelTask({ task, eventId, tool, openLink, after, ...form }: ActionFormProps & {
+  task: Task;
+  eventId: number | null;
+  tool: Tool;
+  openLink: OpenLink;
+  after: () => Promise<void>;
+}) {
+  const { t } = useI18n();
+  const { snapshot } = useInitialDraft();
+  const auto = useDraftForm({ pending: form.pending });
+  // A live refresh must not authorize canceling a newer claim or submission.
+  const [expected] = useState({ expected_revision: task.edit_revision, expected_event_id: eventId });
+  return <DetailActionForm {...form} auto={auto} id="cancel-task-panel" title={t("Cancel task")}
+    danger submitLabel={t("Confirm cancellation")} after={after}
+    perform={data => tool("ui_advance_task", {
+      task_id: task.id, expected_revision: expected.expected_revision,
+      action: { cancel: { reason: String(data.get("reason") ?? ""), expected_event_id: expected.expected_event_id } },
+    })}>
+    <p className="muted">{t("This permanently cancels the task and moves it to Archive. Any claim, recurrence and pending proposal will end. Dependent tasks stay blocked.")}</p>
+    {task.defect_id !== undefined && <p className="muted">{t("The linked defect will return to Needs review.")}</p>}
+    <MarkdownField label={t("Cancellation reason (Markdown)")} name="reason" tool={tool} openLink={openLink}
       defaultValue={snapshot?.fields.reason} maxLength={8000} required />
   </DetailActionForm>;
 }

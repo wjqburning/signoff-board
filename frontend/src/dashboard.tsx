@@ -1,11 +1,16 @@
-import { useEffect, useState, type ReactNode } from "react";
+import type { ReactNode } from "react";
+import { AgentSignal } from "./agent-activity";
 import { DefectCard, TaskCard, type CardControls } from "./cards";
-import { Time } from "./controls";
-import type { AgentActivity, DashboardSection, DashboardSnapshot, Status } from "./contract";
+import { ReportPanel, type ReportControls } from "./work-report";
+import { Choice } from "./controls";
+import type { AgentActivity, DashboardSection, DashboardSnapshot, DashboardTab, QueueKey, QueueKind, QueueQuery, ReviewQueue } from "./contract";
+import { isQueueKind, queueLabels } from "./contract";
+import { ClearFilters } from "./filter-panel";
 import { useI18n } from "./i18n";
-import { BugIcon, CalendarIcon, CheckIcon, ClockIcon, PlayIcon, ReturnIcon } from "./icons";
+import { BranchIcon, BugIcon, EyeIcon, CalendarIcon, CheckIcon, ClockIcon, PlayIcon, ReturnIcon, CloseIcon } from "./icons";
 import { ProjectCardHeader } from "./projects";
-import { AppPage, PageButtons } from "./page";
+import { outcomeLabels } from "./task-detail";
+import { AppPage, CardFrame, PageButtons } from "./page";
 
 const sections = {
   planned: { title: "Today's plan", empty: "No tasks planned for today.", Icon: CalendarIcon },
@@ -23,27 +28,83 @@ function jumpTo(section: DashboardSection) {
   heading?.scrollIntoView({ block: "start" });
 }
 
-const activityLabels = {
-  claimed: "Claimed", progress: "Progress", agent_verification: "Agent verification",
-  released: "Claim released", returned: "Returned",
-} as const;
-
-function Activity({ event, status, now }: { event: AgentActivity; status: Status; now: number }) {
+function Activity({ event }: { event: AgentActivity }) {
   const { t } = useI18n();
-  const interrupted = event.kind === "released" || event.kind === "returned";
-  const failed = event.kind === "agent_verification" && status === "in_progress";
-  const quiet = status === "in_progress" && now - Date.parse(event.created_at) >= 60 * 60 * 1000;
   return <span className="agent-activity">
-    <span>{interrupted && `${event.agent} · `}{t(activityLabels[event.kind])}{failed && ` · ${t("Failed")}`} · <Time timestamp={event.created_at} /></span>
+    <AgentSignal activity={event} />
+    {event.verification_outcome && <span>{t("Agent verification")} · {t(outcomeLabels[event.verification_outcome])}</span>}
     {event.note && <span className="agent-note">{event.note}</span>}
-    {quiet && <strong>{t("No Agent update for 1h or more. Check progress.")}</strong>}
   </span>;
 }
 
-export function Dashboard({ data, agentStatusOpen, onAgentStatusChange, today, controls, onPage, onTask, onDefect, onProject, onAllProjects }: {
+const queueIcons = {
+  review: CheckIcon, needs_review: BugIcon, awaiting_verification: EyeIcon,
+  waiting_input: ClockIcon, failed: CloseIcon, blocked: EyeIcon, interrupted: ReturnIcon, proposal: BranchIcon,
+} satisfies Record<QueueKind, typeof CheckIcon>;
+
+export const initialQueue: QueueQuery = { page: 1, kind: null, project_id: null };
+export const queueItemId = ({ kind, id }: QueueKey) => `queue-${kind}-${id}`;
+
+interface QueueControls {
+  onQuery: (query: QueueQuery) => void;
+  onItem: (item: QueueKey) => void;
+}
+
+function Queue({ queue, projects, onQuery, onItem }: QueueControls & {
+  queue: ReviewQueue; projects: DashboardSnapshot["projects"];
+}) {
+  const { t } = useI18n();
+  const { kind, project_id, page, pages, total, items } = queue;
+  const filtered = kind !== null || project_id !== null;
+  const names = new Map(projects.map(project => [project.id, project.name]));
+  const go = (page: number) => onQuery({ kind, project_id, page });
+  return <section className="review-queue" aria-label={t("Review queue")}>
+    <div className="filters" data-scope="queue">
+      <Choice label={t("Project")} value={project_id?.toString() ?? ""}
+        options={[{ value: "", label: t("All projects") }, { value: "0", label: t("No project") },
+          ...projects.map(({ id, name }) => ({ value: String(id), label: name }))]}
+        onChange={value => onQuery({ kind, project_id: value ? Number(value) : null, page: 1 })} />
+      <Choice label={t("Item type")} value={kind}
+        options={[{ value: "", label: t("All types") }, ...Object.entries(queueLabels).map(([value, label]) => ({ value, label: t(label) }))]}
+        onChange={value => onQuery({ kind: isQueueKind(value) ? value : null, project_id, page: 1 })} />
+      <ClearFilters disabled={!filtered} onClear={() => onQuery(initialQueue)} />
+    </div>
+    <div className="lane-header">
+      <span className="muted">{t("After a decision, the next matching item opens automatically.")}</span>
+      <span className="lane-count" aria-live="polite">{total}</span>
+    </div>
+    {!total && <p className="lane-empty" role="status">{t(filtered ? "No items match these filters." : "No pending items.")}</p>}
+    <div className="queue-items">
+      {items.map(item => {
+        const Icon = queueIcons[item.kind];
+        const signal = item.kind === "blocked" || item.kind === "waiting_input" || item.kind === "failed";
+        const id = queueItemId(item);
+        return <button type="button" key={item.decision_key} id={id} className="card" onClick={() => onItem({ kind: item.kind, id: item.id, attention: item.attention })}>
+          <span className="grid-card-header">
+            <Icon className="grid-card-icon" />
+            <strong>{item.title}</strong>
+            <span className="card-id">#{item.id}</span>
+          </span>
+          <span className="card-meta">
+            {item.attention && !signal && <strong className="queue-risk">{t(item.blocked ? "Blocked" : "Needs attention")}</strong>}
+            <span className={signal ? "card-chip queue-risk" : "card-chip"}>{t(queueLabels[item.kind])}</span>
+            <span>{item.project_id === null ? t("No project") : names.get(item.project_id)}</span>
+          </span>
+          {item.preview && <span className="agent-note">{item.preview}</span>}
+        </button>;
+      })}
+    </div>
+    <PageButtons label={t("Review queue")} page={page}
+      previous={page > 1 ? () => go(page - 1) : undefined}
+      next={page < pages ? () => go(page + 1) : undefined} />
+  </section>;
+}
+
+export function Dashboard({ data, report, reportView, onReportView, onCardRefresh, tab, onTab, onQuery, onItem, today, controls, onPage, onTask, onDefect, onProject, onAllProjects }: QueueControls & ReportControls & {
   data: DashboardSnapshot;
-  agentStatusOpen: boolean;
-  onAgentStatusChange: (open: boolean) => void;
+  onCardRefresh?: () => Promise<void>;
+  tab: DashboardTab;
+  onTab: (tab: DashboardTab) => void;
   today: string;
   controls: CardControls;
   onPage: (section: DashboardSection, page: number) => void;
@@ -53,13 +114,7 @@ export function Dashboard({ data, agentStatusOpen, onAgentStatusChange, today, c
   onAllProjects: () => void;
 }) {
   const { t, locale } = useI18n();
-  const [now, setNow] = useState(Date.now);
-  useEffect(() => {
-    if (!agentStatusOpen || !data.agent.total) return;
-    setNow(Date.now());
-    const timer = window.setInterval(() => setNow(Date.now()), 60_000);
-    return () => window.clearInterval(timer);
-  }, [agentStatusOpen, data.agent.total]);
+  const agentStatusOpen = tab === "agent";
   const date = new Intl.DateTimeFormat(locale, { dateStyle: "full", timeZone: "UTC" }).format(new Date(`${today}T00:00:00Z`));
   const frequent = data.projects.filter(project => !project.archived).sort((a, b) =>
     Number(b.favorite) - Number(a.favorite) ||
@@ -86,24 +141,33 @@ export function Dashboard({ data, agentStatusOpen, onAgentStatusChange, today, c
 
   function taskPanel(section: Exclude<DashboardSection, "defects">) {
     return panel(section, data[section].items.map((task) => {
-      const event = agentStatusOpen ? data.activity[task.id] : undefined;
+      const event = agentStatusOpen || section === "agent" ? data.activity[task.id] : undefined;
       return <TaskCard key={task.id} scope="dashboard" period={section} task={task} today={today} controls={controls} onTask={onTask}>
-        {event && <Activity event={event} status={task.status} now={now} />}
+        {event && <Activity event={event} />}
       </TaskCard>;
     }));
   }
 
+  const decisions = tab === "queue" ? (data.queue
+      ? <Queue queue={data.queue} projects={data.projects} onQuery={onQuery} onItem={onItem} />
+      : <p role="status">{t("Loading…")}</p>) : <div className="dashboard-columns">
+      {taskPanel("review")}{taskPanel("interrupted")}{taskPanel("agent")}
+    </div>;
+  if (onCardRefresh) return <CardFrame title={t(tab === "queue" ? "Review queue" : "Agent status")}
+    refresh={onCardRefresh} pending={controls.pending}>{decisions}</CardFrame>;
+
   return <AppPage id="dashboard" title={t("Personal dashboard")}
     titleAside={<time className="muted" dateTime={today}>{date}</time>}
     actions={<>
-      <button type="button" aria-pressed={!agentStatusOpen} onClick={() => onAgentStatusChange(false)}>{t("Overview")}</button>
-      <button type="button" aria-pressed={agentStatusOpen} onClick={() => onAgentStatusChange(true)}>
+      <button type="button" aria-pressed={tab === "overview"} onClick={() => onTab("overview")}>{t("Overview")}</button>
+      <button type="button" aria-pressed={tab === "queue"} onClick={() => onTab("queue")}><CheckIcon />{t("Review queue")}</button>
+      <button type="button" aria-pressed={agentStatusOpen} onClick={() => onTab("agent")}>
         <PlayIcon />{t("Agent status")}<span className="lane-count">{data.agent.total + data.review.total + data.interrupted.total}</span>
       </button>
+      <button type="button" aria-pressed={tab === "report"} onClick={() => onTab("report")}>{t("Statistics & reports")}</button>
     </>}>
-    {agentStatusOpen ? <div className="dashboard-columns">
-      {taskPanel("agent")}{taskPanel("review")}{taskPanel("interrupted")}
-    </div> : <>
+    {tab === "report" ? <ReportPanel report={report} reportView={reportView} onReportView={onReportView}
+      projects={data.projects} today={today} onTask={onTask} onDefect={onDefect} /> : tab !== "overview" ? decisions : <>
     <div className="dashboard-metrics">
       {metrics.map((key) => {
         const { title, Icon } = sections[key];

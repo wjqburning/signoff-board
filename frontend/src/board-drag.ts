@@ -1,14 +1,21 @@
 import { useEffect, useRef, useState, type PointerEvent, type MouseEvent } from "react";
-import { lanes, type PlanningAction, type Status, type TaskSummary } from "./contract";
+import { lanes, type CalendarMove, type PlanningAction, type Status, type TaskSummary } from "./contract";
 
 export type DropTarget = { target: Status; before: number | null; atGroupEnd: boolean };
 type Drag = {
-  id: number; task: TaskSummary; board: HTMLElement; card: HTMLElement;
+  source: TaskSummary | CalendarMove;
+  id: number; board: HTMLElement; card: HTMLElement;
   x: number; y: number; moved: boolean;
 };
 
-function destination({ board, task, x, y }: Drag): DropTarget | null {
-  const lane = document.elementFromPoint(x, y)?.closest<HTMLElement>(".lane");
+function destination({ board, source, x, y }: Drag): DropTarget | string | null {
+  const targetElement = document.elementFromPoint(x, y);
+  if ("field" in source) {
+    const cell = targetElement?.closest<HTMLElement>(".month-cell[data-date]");
+    const date = cell && board.contains(cell) && cell.dataset.date;
+    return date && date !== source.from ? date : null;
+  }
+  const lane = targetElement?.closest<HTMLElement>(".lane");
   if (!lane || !board.contains(lane)) return null;
   const target = lanes.find(([status]) => status === lane.dataset.status)?.[0];
   if (!target) return null;
@@ -22,18 +29,19 @@ function destination({ board, task, x, y }: Drag): DropTarget | null {
   const anchor = cards[index];
   // The marker sits on the next group, but ordering is scoped to the source priority.
   const atGroupEnd = target === "ready" && index > 0 &&
-    cards[index - 1].dataset.priority === task.priority && anchor.dataset.priority !== task.priority;
+    cards[index - 1].dataset.priority === source.priority && anchor.dataset.priority !== source.priority;
   return { target, before: anchor ? Number(anchor.dataset.taskId) : null, atGroupEnd };
 }
 
 // WKWebView can start a native drag without delivering either drop or dragend.
 // Capture the pointer on the card so ordinary clicks and keyboard activation still work.
 export function useBoardDrag(findTask: (id: number) => TaskSummary | undefined,
-  move: (action: Extract<PlanningAction, { kind: "move" }>) => void) {
+  move: (action: Extract<PlanningAction, { kind: "move" }>) => void,
+  reschedule: (source: CalendarMove, date: string) => void) {
   const dragging = useRef<Drag | null>(null);
   const suppressClick = useRef(false);
   const frame = useRef(0);
-  const [drop, setDrop] = useState<DropTarget | null>(null);
+  const [drop, setDrop] = useState<DropTarget | string | null>(null);
 
   function reset() {
     cancelAnimationFrame(frame.current);
@@ -63,7 +71,8 @@ export function useBoardDrag(findTask: (id: number) => TaskSummary | undefined,
     const drag = dragging.current;
     if (!drag?.moved) return;
     const next = destination(drag);
-    setDrop(old => old?.target === next?.target && old?.before === next?.before ? old : next);
+    setDrop(old => typeof old === "string" || typeof next === "string" ? next :
+      old?.target === next?.target && old?.before === next?.before ? old : next);
     const delta = drag.y < 36 ? -10 : drag.y > window.innerHeight - 36 ? 10 : 0;
     if (delta) {
       const top = window.scrollY;
@@ -72,16 +81,19 @@ export function useBoardDrag(findTask: (id: number) => TaskSummary | undefined,
     }
   }
 
-  return { drop, dragging, handlers: {
+  return { drop: typeof drop === "string" ? null : drop, dropDate: typeof drop === "string" ? drop : null, dragging, handlers: {
     onPointerDown(event: PointerEvent<HTMLElement>) {
       if (!event.isPrimary || event.button !== 0 || !(event.target instanceof Element)) return;
       suppressClick.current = false;
       const card = event.target.closest<HTMLElement>("[data-movable]");
-      if (!card || event.pointerType === "touch") return;
-      const task = findTask(Number(card.dataset.taskId));
-      if (!task) return;
+      if (!card || card.matches(":disabled") || event.pointerType === "touch") return;
+      const { taskId, revision, field, from } = card.dataset;
+      const source = from && (field === "planned_date" || field === "due_date")
+        ? { task_id: Number(taskId), expected_revision: Number(revision), field, from } satisfies CalendarMove
+        : findTask(Number(taskId));
+      if (!source) return;
       card.setPointerCapture(event.pointerId);
-      dragging.current = { task, card, board: event.currentTarget, id: event.pointerId,
+      dragging.current = { source, card, board: event.currentTarget, id: event.pointerId,
         x: event.clientX, y: event.clientY, moved: false };
     },
     onPointerMove(event: PointerEvent<HTMLElement>) {
@@ -104,9 +116,16 @@ export function useBoardDrag(findTask: (id: number) => TaskSummary | undefined,
       reset();
       if (!drag.moved) return;
       const next = destination({ ...drag, x: event.clientX, y: event.clientY });
-      if (!next || next.before === drag.task.id) return;
-      move({ kind: "move", task_id: drag.task.id, expected_revision: drag.task.edit_revision,
+      if ("field" in drag.source) {
+        if (typeof next === "string") reschedule(drag.source, next);
+        return;
+      }
+      if (!next || typeof next === "string" || next.before === drag.source.id) return;
+      move({ kind: "move", task_id: drag.source.id, expected_revision: drag.source.edit_revision,
         target: next.target, before_id: next.atGroupEnd ? null : next.before });
+    },
+    onPointerCancel(event: PointerEvent<HTMLElement>) {
+      if (dragging.current?.id === event.pointerId) reset();
     },
     onLostPointerCapture(event: PointerEvent<HTMLElement>) {
       if (dragging.current?.id === event.pointerId) reset();

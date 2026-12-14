@@ -67,13 +67,29 @@ fn import_is_staged_and_restore_preserves_evidence_and_saves_a_reversible_copy()
         INSERT INTO attachments(defect_id,name,content) VALUES(1,'proof.log',X'CAFE');",
     )
     .unwrap();
+    service
+        .store
+        .add_task_comment(
+            crate::CommentDraft {
+                task_id: 1,
+                request_id: uuid::Uuid::new_v4().to_string(),
+                body: "See log".into(),
+                reference: Some(crate::CommentReference::Event(1)),
+                files: vec![crate::Upload {
+                    name: "trace.log".into(),
+                    data: STANDARD.encode(b"trace"),
+                }],
+            },
+            Some("Bot"),
+        )
+        .unwrap();
     let export = service
         .save_in(dir.path(), "Signoff-Board", now().unwrap())
         .unwrap();
     let path = dir.path().join(export);
     let bytes = fs::read(&path).unwrap();
     db.execute_batch(
-        "DELETE FROM task_templates; DELETE FROM recurrences; DELETE FROM attachments; DELETE FROM task_tags; UPDATE tasks SET title='newer';",
+        "DELETE FROM task_templates; DELETE FROM recurrences; DELETE FROM task_comments; DELETE FROM attachments; DELETE FROM task_tags; UPDATE tasks SET title='newer';",
     )
     .unwrap();
     let newer = service
@@ -130,6 +146,18 @@ fn import_is_staged_and_restore_preserves_evidence_and_saves_a_reversible_copy()
         "Smoke"
     );
     assert!(detail.task.edit_revision > 0);
+    assert_eq!(detail.attachments.len(), 1);
+    let comment = &detail.comments.items[0];
+    assert_eq!(comment.body, "See log");
+    assert!(comment.reference.is_some());
+    assert_eq!(
+        service
+            .store
+            .read_attachment(comment.attachments[0].id, 5)
+            .unwrap()
+            .data,
+        STANDARD.encode(b"trace")
+    );
     assert_eq!(detail.attachments[0].defect_id, Some(1));
     assert_eq!(
         service.store.read_attachment(1, 2).unwrap().data,
@@ -278,11 +306,14 @@ fn restore_retains_edits_and_does_not_regenerate_verification_snapshots() {
             &claim,
             &uuid::Uuid::new_v4().to_string(),
             crate::Verification {
+                responses: vec![],
+                defect_retest: None,
+                deliveries: vec![],
                 files: vec![],
                 commits: vec![],
                 tests: vec![],
                 summary: "Passed".into(),
-                checks: vec![crate::CriterionResult {
+                checks: vec![crate::CriterionResult::Individual {
                     criterion: 1,
                     passed: true,
                     evidence: "Checked".into(),
@@ -312,7 +343,16 @@ fn restore_retains_edits_and_does_not_regenerate_verification_snapshots() {
         .unwrap();
     let token = preview(&service, &id);
     service.run(BackupAction::Restore { token }).unwrap();
-    let event = store.detail(1, None).unwrap().latest_verification.unwrap();
+    let detail = store.detail(1, None).unwrap();
+    let snapshot = detail
+        .events
+        .items
+        .iter()
+        .find_map(|event| event.execution_snapshot.as_ref())
+        .unwrap();
+    assert_eq!(snapshot.title, "original");
+    assert_eq!(snapshot.criteria, ["first"]);
+    let event = detail.latest_verification.unwrap();
     assert_eq!(event.verification_brief.unwrap().title, "original");
     assert_eq!(event.verification_criteria.unwrap(), ["first"]);
     let edits = store
@@ -332,6 +372,30 @@ fn restore_expires_pending_codex_drafts_but_keeps_linked_sessions() {
         store.prepare_agent_launch(id, revision).unwrap().launch_id
     };
     let pending = prepare(1);
+    crate::agents::start_agent_task(
+        store,
+        1,
+        store.detail(1, None).unwrap().task.edit_revision,
+        crate::board_ui::BoardLocale::English,
+        crate::agents::LaunchMode::Copy(crate::agents::Client::Codex),
+    )
+    .unwrap();
+    assert_eq!(
+        store.agent_status().unwrap().activity[&1].state,
+        crate::AgentState::WaitingStart
+    );
+    let work = store.create("Waiting", "", vec!["Check".into()]).unwrap();
+    let claim = uuid::Uuid::new_v4().to_string();
+    store.claim(work.id, "Agent", &claim).unwrap();
+    store
+        .report_progress(
+            work.id,
+            &claim,
+            &uuid::Uuid::new_v4().to_string(),
+            "Confirm **staging**",
+            crate::ProgressState::WaitingInput,
+        )
+        .unwrap();
     let other = store.create("Linked", "", vec!["Check".into()]).unwrap();
     let linked = prepare(other.id);
     let thread = uuid::Uuid::new_v4().to_string();
@@ -345,8 +409,115 @@ fn restore_expires_pending_codex_drafts_but_keeps_linked_sessions() {
         Err(crate::Error::Conflict(_))
     ));
     assert_ne!(pending, prepare(1));
+    let status = store.agent_status().unwrap();
+    assert!(!status.activity.contains_key(&1));
+    assert_eq!(
+        status.activity[&work.id].state,
+        crate::AgentState::WaitingInput
+    );
     let retry = store
         .link_codex_session(other.id, &linked, &thread)
         .unwrap();
     assert_eq!(retry.context.session_url, session.context.session_url);
+}
+
+#[cfg(feature = "mcp")]
+#[test]
+fn restore_keeps_transfer_notes_and_expires_the_recipient_token() -> crate::Result<()> {
+    let (_dir, service) = setup();
+    let store = &service.store;
+    let task = store.detail(1, None)?.task;
+    let first = store.prepare_agent_launch(1, task.edit_revision)?;
+    let url = "https://example.com/previous";
+    store.link_agent_session(1, &first.launch_id, url)?;
+    store.claim(1, "Original", &uuid::Uuid::new_v4().to_string())?;
+    let detail = store.detail(1, None)?;
+    let transfer = serde_json::from_value(serde_json::json!({
+        "task_id":1, "expected_revision":detail.task.edit_revision,
+        "expected_event_id":detail.events.items[0].id, "claim_event_id":detail.active_claim_event_id,
+        "locale":"zh-CN", "mode":{"copy":"cursor"}, "reason":"**Check** the logs"
+    }))?;
+    crate::agents::transfer_agent_task(store, transfer)?;
+    let launch: String = store.connect()?.query_row(
+        "SELECT session_launch_id FROM tasks WHERE id=1",
+        [],
+        |row| row.get(0),
+    )?;
+    let token = preview(&service, &manual(&service));
+    service.run(BackupAction::Restore { token })?;
+    let restored = store.detail(1, None)?;
+    assert!(!restored.task.requires_launch_id);
+    let note = &restored.comments.items[0];
+    assert_eq!(note.previous_session_url.as_deref(), Some(url));
+    assert!(note.body.contains("**Check** the logs"));
+    assert!(
+        store
+            .claim_with_launch(
+                1,
+                "Cursor",
+                &uuid::Uuid::new_v4().to_string(),
+                Some(&launch)
+            )
+            .is_err()
+    );
+    Ok(())
+}
+
+#[test]
+fn restore_keeps_only_inbox_entries_from_the_snapshot() -> crate::Result<()> {
+    let (_dir, service) = setup();
+    let store = &service.store;
+    let capture = |title: &str| {
+        store.create_task(
+            crate::TaskDraft {
+                title: title.into(),
+                description: String::new(),
+                criteria: vec![],
+            },
+            None,
+            Default::default(),
+            None,
+            crate::TaskPlacement {
+                status: crate::InitialStatus::Inbox,
+                ..Default::default()
+            },
+            Default::default(),
+        )
+    };
+    let first = capture("Original idea")?;
+    let id = manual(&service);
+    store.advance_task(first.id, first.edit_revision, crate::TaskAction::Plan)?;
+    let second = capture("New idea")?;
+    let inbox = || store.list_inbox(None, &Default::default());
+    assert_eq!(inbox()?.items[0].id, second.id);
+    let token = preview(&service, &id);
+    service.run(BackupAction::Restore { token })?;
+    let restored = inbox()?;
+    assert_eq!(restored.items.len(), 1);
+    assert_eq!(restored.items[0].id, first.id);
+    assert!(store.detail(first.id, None)?.task.in_inbox);
+    Ok(())
+}
+
+#[test]
+fn restore_replaces_unblock_signals_with_the_snapshot() -> crate::Result<()> {
+    let (_dir, service) = setup();
+    let store = &service.store;
+    let first = store.create("waiting", "", vec!["check".into()])?;
+    let blocker = store.create("prerequisite", "", vec!["check".into()])?;
+    let link = |action| store.update_dependency(first.id, blocker.id, action);
+    link(crate::DependencyAction::Add)?;
+    link(crate::DependencyAction::Remove)?;
+    let snapshot = manual(&service);
+    link(crate::DependencyAction::Add)?;
+    let token = preview(&service, &snapshot);
+    service.run(BackupAction::Restore { token })?;
+    let marker =
+        store
+            .connect()?
+            .query_row("SELECT task_id, blocker_id FROM task_unblocks", [], |r| {
+                Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?))
+            })?;
+    assert_eq!(marker, (first.id, blocker.id));
+    Ok(())
 }

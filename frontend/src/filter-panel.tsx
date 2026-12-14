@@ -1,12 +1,20 @@
 import type { ReactNode } from "react";
 import {
-  defectStatusLabels, emptyFilters, lanes,
+  defectStatusLabels, emptyFilters, lanes, taskStatuses,
   type BoardMetadata, type DefectStatus, type Filters, type Project, type Status, type ViewScope,
 } from "./contract";
 import { TagFilter } from "./task-tags";
 import { Choice, type ChoiceItem } from "./controls";
 import { useI18n } from "./i18n";
 import { ClearIcon, SearchIcon } from "./icons";
+
+export function ClearFilters({ disabled, onClear }: { disabled: boolean; onClear: () => void }) {
+  const { t } = useI18n();
+  return <button type="button" disabled={disabled} className="clear-filters" onClick={onClear}>
+    <ClearIcon className="icon icon-xs" />
+    <span>{t("Clear filters")}</span>
+  </button>;
+}
 
 export function FilterPanel({ id, scope, label, searchLabel, placeholder, query, onQuery, onSubmit, canClear, onClear, children }: {
   id: string;
@@ -21,7 +29,6 @@ export function FilterPanel({ id, scope, label, searchLabel, placeholder, query,
   onClear: () => void;
   children: ReactNode;
 }) {
-  const { t } = useI18n();
   return <form id={id} className="filters" data-scope={scope} aria-label={label}
     onSubmit={(event) => { event.preventDefault(); onSubmit(); }}>
     <label className="field filter-search">
@@ -33,21 +40,19 @@ export function FilterPanel({ id, scope, label, searchLabel, placeholder, query,
       </span>
     </label>
     {children}
-    <button type="button" disabled={!canClear} className="clear-filters" onClick={onClear}>
-      <ClearIcon className="icon icon-xs" />
-      <span>{t("Clear filters")}</span>
-    </button>
+    <ClearFilters disabled={!canClear} onClear={onClear} />
   </form>;
 }
 
-export function TaskStatusFilter({ value, onChange }: {
+export function TaskStatusFilter({ value, onChange, statuses = taskStatuses }: {
+  statuses?: typeof lanes | typeof taskStatuses;
   value: Status | null;
   onChange: (next: Status | null) => void;
 }) {
   const { t } = useI18n();
   return <Choice label={t("Status")} value={value}
-    options={[{ value: "", label: t("All statuses") }, ...lanes.map(([value, label]) => ({ value, label: t(label) }))]}
-    onChange={(next) => onChange(lanes.find(([value]) => value === next)?.[0] ?? null)} />;
+    options={[{ value: "", label: t("All statuses") }, ...statuses.map(([value, label]) => ({ value, label: t(label) }))]}
+    onChange={(next) => onChange(statuses.find(([value]) => value === next)?.[0] ?? null)} />;
 }
 
 export function DefectStatusFilter({ value, onChange }: {
@@ -97,14 +102,14 @@ export function BoardFilters({ value, snapshot, changed, scope }: {
       onQuery={(query) => changed({ status, filters: { ...filters, query: query || null } }, 180)}
       onSubmit={() => changed(value)} canClear={active}
       onClear={() => changed({ ...emptyFilters(), status: filterStatus ? null : status })}>
-      <Choice label={t("Project")} value={filters.project_id === null ? "" : String(filters.project_id)}
+      {scope !== "inbox" && <Choice label={t("Project")} value={filters.project_id === null ? "" : String(filters.project_id)}
         options={projectChoices(t("All projects"), snapshot.projects, filters.project_id)}
-        onChange={(project) => changed({ status, filters: { ...filters, project_id: project ? Number(project) : null } })} />
-      {filterStatus && <TaskStatusFilter value={status} onChange={(status) => changed({ status, filters })} />}
+        onChange={(project) => changed({ status, filters: { ...filters, project_id: project ? Number(project) : null } })} />}
+      {filterStatus && <TaskStatusFilter statuses={lanes} value={status} onChange={(status) => changed({ status, filters })} />}
       <TagFilter tags={snapshot.tags} value={filters.tag}
         onChange={tag => changed({ status, filters: { ...filters, tag } })} />
-      <Choice label={t("Agent")} value={filters.agent} options={agentChoices(t("All agents"), snapshot.agents, filters.agent)}
-        onChange={(agent) => changed({ status, filters: { ...filters, agent: agent || null } })} />
+      {scope !== "inbox" && <Choice label={t("Agent")} value={filters.agent} options={agentChoices(t("All agents"), snapshot.agents, filters.agent)}
+        onChange={(agent) => changed({ status, filters: { ...filters, agent: agent || null } })} />}
     </FilterPanel>
   );
 }

@@ -1,6 +1,19 @@
 import { useEffect, useRef, type ReactNode, type Ref } from "react";
-import { ChevronDownIcon } from "./icons";
+import { ChevronDownIcon, RefreshIcon } from "./icons";
 import { useI18n } from "./i18n";
+
+export function CardFrame({ title, refresh, pending, children }: {
+  title: string; refresh: () => Promise<void>; pending: boolean; children: ReactNode;
+}) {
+  const { t } = useI18n();
+  return <article id="card-root" tabIndex={-1} className="conversation-card">
+    <header><span>{t("Signoff Board")} · {title}</span>
+      <button className="icon-button" type="button" disabled={pending} aria-label={t("Refresh")} title={t("Refresh")}
+        onClick={() => void refresh()}><RefreshIcon /></button>
+    </header>
+    {children}
+  </article>;
+}
 
 export function AppPage({ id, title, label, titleRef, titleAside, meta, actions, back, children }: {
   id: string;

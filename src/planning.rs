@@ -19,6 +19,27 @@ pub enum PlanningAction {
         project_id: i64,
         value: bool,
     },
+    SetDeliveryEnvironment {
+        update: crate::EnvironmentUpdate,
+    },
+    LinkGit {
+        task_id: i64,
+        expected_revision: i64,
+        repository: String,
+        worktree: crate::GitWorktree,
+        base_sha: Option<String>,
+    },
+    UnlinkGit {
+        task_id: i64,
+        expected_revision: i64,
+        link_id: i64,
+    },
+    OpenWorktree {
+        task_id: i64,
+        link_id: i64,
+        expected_head: Option<String>,
+        app: RepositoryApp,
+    },
     OpenRepository {
         project_id: i64,
         app: RepositoryApp,
@@ -49,6 +70,8 @@ pub enum RepositoryApp {
     Finder,
     Terminal,
     Editor,
+    #[serde(rename = "openidea")]
+    OpenIdea,
     Codex,
     Cursor,
     Antigravity,
@@ -181,8 +204,14 @@ fn open_repository(db: &Connection, project_id: i64, app: RepositoryApp) -> Resu
 }
 
 pub(crate) fn open_workspace(project: &Project, app: RepositoryApp) -> Result<()> {
-    let path = project.repository_shortcut_path()?;
-    if !path.is_dir() {
+    open_directory(project.repository_shortcut_path()?, app)
+}
+
+pub(super) fn open_directory(path: &Path, app: RepositoryApp) -> Result<()> {
+    if !cfg!(target_os = "macos") {
+        return Err(Error::Conflict("Repository shortcuts require macOS."));
+    }
+    if !path.is_absolute() || !path.is_dir() {
         return Err(Error::Conflict(
             "Set an existing absolute repository directory.",
         ));
@@ -191,6 +220,19 @@ pub(crate) fn open_workspace(project: &Project, app: RepositoryApp) -> Result<()
         RepositoryApp::Finder => "Finder",
         RepositoryApp::Terminal => "Terminal",
         RepositoryApp::Editor => "Visual Studio Code",
+        RepositoryApp::OpenIdea => {
+            let installed = |name: &str| {
+                let bundle = format!("Applications/{name}.app");
+                Path::new("/").join(&bundle).is_dir()
+                    || std::env::var_os("HOME")
+                        .is_some_and(|home| Path::new(&home).join(&bundle).is_dir())
+            };
+            if !installed("OpenIDEA") && installed("OpenIDEA Local") {
+                "OpenIDEA Local"
+            } else {
+                "OpenIDEA"
+            }
+        }
         RepositoryApp::Codex => "Codex",
         RepositoryApp::Cursor => "Cursor",
         RepositoryApp::Antigravity => "Antigravity",
@@ -233,7 +275,9 @@ impl Store {
             };
         }
         let task = task_by_id(&tx, input.task_id)?;
-        if task.status == Status::Done || proposal(&tx, input.task_id)?.is_some() {
+        if matches!(task.status, Status::Done | Status::Canceled)
+            || proposal(&tx, input.task_id)?.is_some()
+        {
             return Err(Error::Conflict(
                 "Choose an unfinished task without a pending proposal.",
             ));
@@ -250,6 +294,25 @@ impl Store {
 
     pub fn plan(&self, action: PlanningAction) -> Result<()> {
         use PlanningAction::*;
+        if let LinkGit {
+            task_id,
+            expected_revision,
+            repository,
+            worktree,
+            base_sha,
+        } = action
+        {
+            return self.link_git(task_id, expected_revision, &repository, &worktree, base_sha);
+        }
+        if let OpenWorktree {
+            task_id,
+            link_id,
+            expected_head,
+            app,
+        } = action
+        {
+            return self.open_git_worktree(task_id, link_id, expected_head.as_deref(), app);
+        }
         let mut db = self.connect()?;
         if let OpenRepository { project_id, app } = action {
             return open_repository(&db, project_id, app);
@@ -288,6 +351,11 @@ impl Store {
                         Status::Ready => TaskAction::MarkReady,
                         Status::InProgress => TaskAction::Start,
                         Status::Done => TaskAction::Complete,
+                        Status::Canceled => {
+                            return Err(Error::Conflict(
+                                "Cancel the task from its details and provide a reason.",
+                            ));
+                        }
                         Status::InReview => {
                             return Err(Error::Conflict(
                                 "Submit Agent verification before review.",
@@ -308,7 +376,9 @@ impl Store {
                 expected_revision,
                 rule,
             } => {
-                checked_task(&tx, task_id, expected_revision)?;
+                if checked_task(&tx, task_id, expected_revision)?.status == Status::Canceled {
+                    return Err(Error::Conflict("Canceled tasks cannot repeat."));
+                }
                 if let Some(rule) = rule {
                     validate_calendar_date(&tx, &rule.next_on)?;
                     let past: bool =
@@ -381,7 +451,16 @@ impl Store {
                     params![if accept { "accepted" } else { "rejected" }, proposal_id],
                 )?;
             }
-            OpenRepository { .. } => unreachable!(),
+            SetDeliveryEnvironment { update } => {
+                use crate::delivery::{Reporter, environments};
+                environments::save(&tx, update, Reporter::Human)?;
+            }
+            UnlinkGit {
+                task_id,
+                expected_revision,
+                link_id,
+            } => crate::git_links::unlink(&tx, task_id, expected_revision, link_id)?,
+            OpenRepository { .. } | OpenWorktree { .. } | LinkGit { .. } => unreachable!(),
         }
         tx.commit()?;
         Ok(())

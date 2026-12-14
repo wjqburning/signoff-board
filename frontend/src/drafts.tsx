@@ -1,9 +1,12 @@
 import { createContext, useContext, useEffect, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
-import { errorMessage, type InitialStatus, type Priority, type Severity, type Tool } from "./contract";
+import { errorMessage, type CommentQuote, type InitialStatus, type Priority, type Severity, type Tool } from "./contract";
 import { useI18n } from "./i18n";
 
 interface Choices {
+  parsedSentence?: string;
+  quote?: CommentQuote;
   project?: number | null;
+  environmentRows?: { id: number; name: string; branch: string }[];
   status?: InitialStatus;
   priority?: Priority;
   tags?: string[];
@@ -25,6 +28,8 @@ interface Loaded {
 }
 
 type Storage = { db: IDBDatabase; report: (message: string) => void } | { error: string };
+// Drafts and custom views share a board identifier but use separate local stores.
+export const LocalBoardScope = createContext<string | null | undefined>(undefined);
 const Database = createContext<Storage | null>(null);
 const Current = createContext<Loaded & { id: string; base?: number | string; reset: () => void } | null>(null);
 
@@ -66,6 +71,7 @@ function openDatabase(scope: string, clear: boolean): Promise<IDBDatabase> {
 export function DraftProvider({ tool, scope, restored, children }: { tool: Tool; scope?: string; restored: boolean; children: ReactNode }) {
   const { t } = useI18n();
   const [failure, setFailure] = useState("");
+  const [boardScope, setBoardScope] = useState<string>();
   const [storage, setStorage] = useState<Storage | null>(null);
   useEffect(() => {
     let disposed = false;
@@ -73,6 +79,7 @@ export function DraftProvider({ tool, scope, restored, children }: { tool: Tool;
     const namespace = scope ? Promise.resolve(scope) : tool("ui_board_revision", {}).then(value => value.draft_scope);
     void namespace.then(draft_scope => {
       if (!draft_scope) throw new Error("Missing board identifier");
+      if (!disposed) setBoardScope(draft_scope);
       return openDatabase(draft_scope, restored);
     }).then((db) => {
       if (disposed) db.close();
@@ -85,7 +92,7 @@ export function DraftProvider({ tool, scope, restored, children }: { tool: Tool;
   }, [tool, scope, restored]);
   return <Database.Provider value={storage}>
     {failure && <div className="error" role="alert">{failure} <button type="button" onClick={() => setFailure("")}>{t("Close")}</button></div>}
-    {children}
+    <LocalBoardScope.Provider value={boardScope ?? (storage ? null : undefined)}>{children}</LocalBoardScope.Provider>
   </Database.Provider>;
 }
 
@@ -129,6 +136,16 @@ export function useInitialDraft() {
   return current;
 }
 
+// A comment can use its local draft version as a retry-safe request ID.
+// Embedded hosts may provide getRandomValues but lack secure-context randomUUID.
+function draftVersion() {
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  bytes[6] = (bytes[6] & 15) | 64;
+  bytes[8] = (bytes[8] & 63) | 128;
+  const hex = Array.from(bytes, byte => byte.toString(16).padStart(2, "0")).join("");
+  return [hex.slice(0, 8), hex.slice(8, 12), hex.slice(12, 16), hex.slice(16, 20), hex.slice(20)].join("-");
+}
+
 export function useDraftForm({ choices = {}, added, pending, onDiscard }: {
   choices?: Choices; added?: File[]; pending?: boolean; onDiscard?: () => void;
 } = {}) {
@@ -137,7 +154,8 @@ export function useDraftForm({ choices = {}, added, pending, onDiscard }: {
   const initial = useInitialDraft();
   const { id, base, snapshot, reset } = initial;
   const ref = useRef<HTMLFormElement>(null);
-  const version = useRef(snapshot?.version);
+  const persistedVersion = useRef(snapshot?.version);
+  const currentVersion = useRef(snapshot?.version);
   const storedFiles = useRef(initial.added);
   const sequence = useRef(0);
   const [state, setState] = useState(snapshot ? "restored" : "empty");
@@ -169,7 +187,7 @@ export function useDraftForm({ choices = {}, added, pending, onDiscard }: {
       const previous: IDBRequest<Snapshot | undefined> = forms.get(id);
       let changed = false;
       previous.onsuccess = () => {
-        if (previous.result?.version !== version.current) {
+        if (previous.result?.version !== persistedVersion.current) {
           changed = true;
           return;
         }
@@ -192,7 +210,7 @@ export function useDraftForm({ choices = {}, added, pending, onDiscard }: {
           if (!ref.current) storage.report(t("This draft changed in another window. Reopen the form before continuing."));
           return setState("conflict");
         }
-        version.current = next?.version;
+        persistedVersion.current = next?.version;
         storedFiles.current = added;
         if (request !== sequence.current) return;
         setState(next ? "saved" : "empty");
@@ -213,7 +231,8 @@ export function useDraftForm({ choices = {}, added, pending, onDiscard }: {
     new FormData(ref.current).forEach((value, name) => {
       if (typeof value === "string") fields[name] = value;
     });
-    write({ ...choices, fields, base, version: crypto.getRandomValues(new Uint32Array(4)).join("-") });
+    currentVersion.current = draftVersion();
+    write({ ...choices, fields, base, version: currentVersion.current });
   }
 
   // Custom selects and pasted attachments do not dispatch form input events.
@@ -241,5 +260,9 @@ export function useDraftForm({ choices = {}, added, pending, onDiscard }: {
     if ((input instanceof HTMLInputElement || input instanceof HTMLTextAreaElement) && input.name) save();
   }
 
-  return { ref, onInput, notice, blocked: stale || conflict || state === "clearing", clear: () => write() };
+  return {
+    ref, onInput, notice, blocked: stale || conflict || state === "clearing",
+    requestId: () => currentVersion.current ??= draftVersion(),
+    clear: () => write(),
+  };
 }

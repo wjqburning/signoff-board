@@ -96,6 +96,30 @@ fn send(kind: Alert, count: i64, chinese: bool) -> signoff_board::Result<()> {
             c"Check Agent progress",
             format!("Tasks without an update for an hour: {count}"),
         ),
+        (Alert::Overdue, true) => (
+            c"任务已逾期",
+            format!("有 {count} 个未完成任务已过截止日期。"),
+        ),
+        (Alert::Unblocked, true) => (
+            c"阻塞已解除",
+            format!("有 {count} 个任务已没有未完成的前置任务。"),
+        ),
+        (Alert::Interrupted, true) => (
+            c"Agent 任务中断",
+            format!("有 {count} 个任务已退回或释放领取。"),
+        ),
+        (Alert::Overdue, false) => (
+            c"Overdue tasks",
+            format!("Unfinished tasks past their deadline: {count}"),
+        ),
+        (Alert::Unblocked, false) => (
+            c"Tasks unblocked",
+            format!("Tasks with no remaining prerequisites: {count}"),
+        ),
+        (Alert::Interrupted, false) => (
+            c"Agent work interrupted",
+            format!("Returned or released tasks: {count}"),
+        ),
         (Alert::Due, true) => (c"今天到期", format!("有 {count} 个未完成任务今天到期。")),
         (Alert::Review, true) => (
             c"待人工验收",

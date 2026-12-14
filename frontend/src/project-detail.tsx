@@ -1,9 +1,10 @@
+import { WorktreePanel } from "./worktree-status";
 import { TagFilter } from "./task-tags";
 import { useLayoutEffect, useRef, type ReactNode } from "react";
 import { DefectCard, TaskCard, type CardControls } from "./cards";
-import { isPriority, priorityLabels, type DefectRoute, type OpenLink, type ProjectAction, type ProjectOverview, type ProjectFilters, type ProjectSnapshot, type ProjectView } from "./contract";
+import { isLocalRepository, isPriority, priorityLabels, type DefectRoute, type OpenLink, type ProjectAction, type ProjectOverview, type ProjectFilters, type ProjectSnapshot, type ProjectView, type Tool } from "./contract";
 import { FilterPanel, DefectStatusFilter, TaskStatusFilter } from "./filter-panel";
-import { Choice, LinkArea } from "./controls";
+import { Choice, LinkArea, Markdown } from "./controls";
 import { useI18n } from "./i18n";
 import { PlusIcon } from "./icons";
 import { AppPage, Pagination } from "./page";
@@ -31,8 +32,9 @@ function ProjectLane({ title, count, create, pagination, filters, busy, children
   </section>;
 }
 
-export function ProjectDetailsPage({ overview, apply, controls, data, view, loaded, today, openLink, report, onBack, onChange, onTask, onDefect, onNewTask }: {
+export function ProjectDetailsPage({ overview, apply, controls, tool, data, view, loaded, today, openLink, report, onBack, onChange, onTask, onDefect, onNewTask }: {
   overview: ProjectOverview | undefined;
+  tool: Tool;
   apply: (action: ProjectAction) => void;
   data: ProjectSnapshot;
   controls: CardControls;
@@ -64,8 +66,13 @@ export function ProjectDetailsPage({ overview, apply, controls, data, view, load
     back={{ label: t(view.listOrigin === "card" ? "Back to card" : view.listOrigin === "search" ? "Back to search" : view.listOrigin === "dashboard" ? "Back to dashboard" : "Back to projects"), onClick: onBack }}>
     <LinkArea openLink={openLink} report={report}>
       <div className="project-info"><ProjectInfo project={project} />
-        {overview && <ProjectTools project={overview} apply={apply} pending={controls.pending} />}</div>
+        {overview && <ProjectTools project={overview} apply={apply} pending={controls.pending} />}
+        {data.notes_html && <Markdown className="project-item-notes" html={data.notes_html} />}
+      </div>
     </LinkArea>
+    {isLocalRepository(project.repository) &&
+      <WorktreePanel key={JSON.stringify([project.id, project.repository])} projectId={project.id} tool={tool}
+        onOpenTask={id => onTask(id, "worktree-status")} />}
     <div className="project-columns">
       <ProjectLane title={t("Tasks")} count={data.task_count} busy={view.tasks !== loaded.tasks}
         filters={<FilterPanel id="project-task-filters" scope="project-tasks" label={t("Filter tasks")}

@@ -5,12 +5,13 @@ use signoff_board::backups::{BackupAction, BackupReply, Backups};
 use signoff_board::{
     AttachmentChanges, AttachmentContent, BoardScope, BoardSnapshot, CalendarSnapshot, CardChanges,
     DashboardPages, DashboardSnapshot, DeadlineSnapshot, Decision, DefectAction, DefectDraft,
-    DefectQuery, DefectSummary, DependencyAction, DueLane, DuePeriod, Page, Project, ProjectDraft,
+    DefectQuery, DefectSummary, DependencyAction, DueLane, DuePeriod, Page, Project,
     ProjectFilters, SavedAttachment, SearchResults, Status, Store, Task, TaskAction, TaskFilters,
     TaskRelations, TaskSummary, WeekLane, board_ui, markdown,
 };
 use std::collections::HashMap;
-use tauri::{State, Theme, WebviewWindow, WebviewWindowBuilder};
+use tauri::{Manager, State, Theme, WebviewWindow, WebviewWindowBuilder};
+use tauri_plugin_global_shortcut::{GlobalShortcut, ShortcutState};
 
 // Both hosts submit the same flat JSON object.
 fn parse_request<T: serde::de::DeserializeOwned>(
@@ -90,7 +91,7 @@ fn ui_project_snapshot(
     before_task: Option<i64>,
     before_defect: Option<i64>,
     filters: Option<ProjectFilters>,
-) -> Result<signoff_board::ProjectSnapshot, String> {
+) -> Result<board_ui::BoardProjectSnapshot, String> {
     store
         .project_snapshot(
             project_id,
@@ -98,6 +99,17 @@ fn ui_project_snapshot(
             before_defect,
             &filters.unwrap_or_default(),
         )
+        .map(board_ui::BoardProjectSnapshot::from)
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command(async, rename_all = "snake_case")]
+fn get_work_report(
+    store: State<'_, Store>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<signoff_board::reports::WorkReport, String> {
+    store
+        .work_report(&parse_request(&request)?)
         .map_err(|error| error.to_string())
 }
 
@@ -263,6 +275,17 @@ fn ui_list_due_tasks(
 }
 
 #[tauri::command(async, rename_all = "snake_case")]
+fn list_inbox(
+    store: State<'_, Store>,
+    before_id: Option<i64>,
+    filters: Option<TaskFilters>,
+) -> Result<Page<TaskSummary>, String> {
+    store
+        .list_inbox(before_id, &filters.unwrap_or_default())
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command(async, rename_all = "snake_case")]
 fn ui_list_archived(
     store: State<'_, Store>,
     before_id: Option<i64>,
@@ -304,6 +327,14 @@ fn ui_delete_archived_task(
 }
 
 #[tauri::command(async, rename_all = "snake_case")]
+fn ui_transfer_agent_task(
+    store: State<'_, Store>,
+    transfer: agents::Transfer,
+) -> Result<agents::TransferReceipt, String> {
+    agents::transfer_agent_task(&store, transfer).map_err(|error| error.to_string())
+}
+
+#[tauri::command(async, rename_all = "snake_case")]
 fn ui_start_agent_task(
     store: State<'_, Store>,
     task_id: i64,
@@ -337,6 +368,14 @@ fn list_tasks(
             include_blocked.unwrap_or(true),
         )
         .map_err(|error| error.to_string())
+}
+
+#[tauri::command(async, rename_all = "snake_case")]
+fn get_task_graph(
+    store: State<'_, Store>,
+    task_id: i64,
+) -> Result<signoff_board::task_graph::TaskGraph, String> {
+    store.task_graph(task_id).map_err(|error| error.to_string())
 }
 
 #[tauri::command(async, rename_all = "snake_case")]
@@ -382,6 +421,28 @@ fn ui_get_task(
 }
 
 #[tauri::command(async, rename_all = "snake_case")]
+fn ui_add_task_comment(
+    store: State<'_, Store>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<signoff_board::CommentReceipt, String> {
+    store
+        .add_task_comment(parse_request(&request)?, None)
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command(async, rename_all = "snake_case")]
+fn ui_list_task_comments(
+    store: State<'_, Store>,
+    task_id: i64,
+    before_id: Option<i64>,
+) -> Result<Page<signoff_board::TaskComment>, String> {
+    store
+        .list_task_comments(task_id, before_id)
+        .map(board_ui::render_comments)
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command(async, rename_all = "snake_case")]
 fn ui_edit_history(
     store: State<'_, Store>,
     target: signoff_board::EditTarget,
@@ -405,18 +466,10 @@ fn ui_verification_history(
 #[tauri::command(async, rename_all = "snake_case")]
 fn ui_create_project(
     store: State<'_, Store>,
-    name: String,
-    repository: Option<String>,
-    default_branch: Option<String>,
-    notes: Option<String>,
+    request: tauri::ipc::Request<'_>,
 ) -> Result<Project, String> {
     store
-        .create_project(ProjectDraft {
-            name,
-            repository,
-            default_branch,
-            notes: notes.unwrap_or_default(),
-        })
+        .create_project(parse_request(&request)?)
         .map_err(|error| error.to_string())
 }
 
@@ -424,21 +477,82 @@ fn ui_create_project(
 fn ui_update_project(
     store: State<'_, Store>,
     project_id: i64,
-    name: String,
-    repository: Option<String>,
-    default_branch: Option<String>,
-    notes: Option<String>,
+    request: tauri::ipc::Request<'_>,
 ) -> Result<Project, String> {
     store
-        .update_project(
-            project_id,
-            ProjectDraft {
-                name,
-                repository,
-                default_branch,
-                notes: notes.unwrap_or_default(),
-            },
-        )
+        .update_project(project_id, parse_request(&request)?)
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command(rename_all = "snake_case")]
+async fn ui_audit_verification(
+    store: State<'_, Store>,
+    task_id: i64,
+    link_id: i64,
+    verification_id: i64,
+) -> Result<signoff_board::RoundAudit, String> {
+    board_ui::AuditQuery {
+        task_id,
+        link_id,
+        verification_id,
+    }
+    .check(store.inner().clone())
+    .await
+    .map_err(|e| e.to_string())
+}
+
+#[tauri::command(rename_all = "snake_case")]
+async fn ui_check_git_delivery(
+    store: State<'_, Store>,
+    task_id: i64,
+    link_id: i64,
+    verification_id: Option<i64>,
+) -> Result<signoff_board::GitDeliveryCheck, String> {
+    board_ui::GitDeliveryQuery {
+        task_id,
+        link_id,
+        verification_id,
+    }
+    .check(store.inner().clone())
+    .await
+    .map_err(|error| error.to_string())
+}
+
+#[tauri::command(async, rename_all = "snake_case")]
+fn ui_git_summary(
+    store: State<'_, Store>,
+    task_id: i64,
+    link_id: i64,
+) -> Result<signoff_board::GitSummary, String> {
+    store
+        .git_summary(task_id, link_id)
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command(async, rename_all = "snake_case")]
+async fn ui_worktree_status(
+    store: State<'_, Store>,
+    project_id: i64,
+    task_id: Option<i64>,
+    page: u32,
+) -> Result<signoff_board::WorktreePage, String> {
+    board_ui::WorktreeQuery {
+        project_id,
+        task_id,
+        page,
+    }
+    .check(store.inner().clone())
+    .await
+    .map_err(|error| error.to_string())
+}
+
+#[tauri::command(async, rename_all = "snake_case")]
+fn ui_git_worktrees(
+    store: State<'_, Store>,
+    task_id: i64,
+) -> Result<signoff_board::GitWorktrees, String> {
+    store
+        .git_worktrees(task_id)
         .map_err(|error| error.to_string())
 }
 
@@ -594,6 +708,17 @@ fn open_link(url: String) -> Result<(), String> {
 }
 
 #[tauri::command]
+async fn ui_task_transfer(
+    store: State<'_, Store>,
+    action: signoff_board::transfer::Action,
+) -> Result<signoff_board::transfer::Reply, String> {
+    store
+        .task_transfer(action)
+        .await
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command]
 async fn ui_backup(
     service: State<'_, std::sync::Arc<Backups>>,
     action: BackupAction,
@@ -606,6 +731,45 @@ async fn ui_backup(
         .map_err(|error| error.to_string())
 }
 
+#[tauri::command(async)]
+fn ui_register_quick_task(
+    app: tauri::AppHandle,
+    channel: tauri::ipc::Channel<()>,
+) -> Result<(), String> {
+    const SHORTCUT: &str = "CmdOrCtrl+Alt+N";
+    let shortcuts = app
+        .try_state::<GlobalShortcut<tauri::Wry>>()
+        .ok_or("Global shortcuts are unavailable on this desktop.")?;
+    // A WebView reload replaces the channel, even when the native app stays alive.
+    if shortcuts.is_registered(SHORTCUT) {
+        shortcuts.unregister(SHORTCUT).map_err(|e| e.to_string())?;
+    }
+    shortcuts
+        .on_shortcut(SHORTCUT, move |app, _, event| {
+            if event.state != ShortcutState::Pressed {
+                return;
+            }
+            let Some(window) = app.get_webview_window("main") else {
+                return;
+            };
+            #[cfg(target_os = "macos")]
+            if let Err(error) = app.show() {
+                eprintln!("Could not unhide the application: {error}");
+            }
+            if let Err(error) = window
+                .show()
+                .and_then(|_| window.unminimize())
+                .and_then(|_| window.set_focus())
+            {
+                eprintln!("Could not focus the board: {error}");
+            }
+            if let Err(error) = channel.send(()) {
+                eprintln!("Could not open quick task entry: {error}");
+            }
+        })
+        .map_err(|error| error.to_string())
+}
+
 pub fn run() -> Result<(), Box<dyn std::error::Error>> {
     let store = Store::local()?;
     tauri::Builder::default()
@@ -613,9 +777,15 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
         .manage(Backups::start(store.clone())?)
         .manage(store)
         .setup(|app| {
+            // A desktop without global shortcut support must still open the board.
+            if let Err(error) = app
+                .handle()
+                .plugin(tauri_plugin_global_shortcut::Builder::new().build())
+            {
+                eprintln!("Could not initialize global shortcuts: {error}");
+            }
             #[cfg(target_os = "macos")]
             {
-                use tauri::Manager;
                 let store = app.state::<Store>().inner().clone();
                 app.manage(std::sync::Arc::new(
                     mac_notifications::Notifications::start(store)?,
@@ -638,7 +808,9 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            ui_register_quick_task,
             ui_backup,
+            ui_task_transfer,
             ui_set_window_theme,
             ui_notifications,
             ui_board_source,
@@ -646,6 +818,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             ui_board_revision,
             ui_board_snapshot,
             ui_project_snapshot,
+            get_work_report,
             ui_dashboard_snapshot,
             ui_today_snapshot,
             ui_week_snapshot,
@@ -659,14 +832,18 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             ui_defect_action,
             ui_convert_defect,
             ui_list_due_tasks,
+            list_inbox,
             ui_list_archived,
             ui_archive_task,
             ui_unarchive_task,
             ui_delete_archived_task,
             ui_start_agent_task,
+            ui_transfer_agent_task,
             agent_setup::ui_agent_setup,
             list_tasks,
             ui_get_task,
+            ui_add_task_comment,
+            ui_list_task_comments,
             ui_edit_history,
             ui_verification_history,
             ui_create_project,
@@ -678,10 +855,16 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             ui_global_search,
             ui_batch_tasks,
             ui_task_templates,
+            ui_git_worktrees,
+            ui_worktree_status,
+            ui_audit_verification,
+            ui_check_git_delivery,
+            ui_git_summary,
             ui_plan,
             ui_edit_task_card,
             ui_set_today_plan,
             ui_advance_task,
+            get_task_graph,
             ui_search_prerequisites,
             ui_update_dependency,
             ui_review_task,

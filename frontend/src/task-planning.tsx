@@ -1,6 +1,6 @@
 import { useState, type RefObject } from "react";
 import { errorMessage, type Commands, type Recurrence, type TaskDetail, type Tool } from "./contract";
-import { Choice } from "./controls";
+import { Choice, Markdown } from "./controls";
 import { useI18n } from "./i18n";
 
 type Templates = Commands["ui_task_templates"];
@@ -90,7 +90,7 @@ const intervals = { daily: "Daily", weekly: "Weekly", monthly: "Monthly" } as co
 
 export function TaskPlanning({ detail, today, pending, setPending, tool, after, report }: {
   detail: TaskDetail; today: string; pending: boolean; setPending: (value: boolean) => void;
-  tool: Tool; after: () => Promise<void>; report: (message: string) => void;
+  tool: Tool; after: (resolved?: "proposal") => Promise<void>; report: (message: string) => void;
 }) {
   const { t } = useI18n();
   const { task, recurrence, proposal } = detail;
@@ -101,7 +101,7 @@ export function TaskPlanning({ detail, today, pending, setPending, tool, after, 
     report("");
     try {
       await tool("ui_plan", { action: { ...choice, task_id: task.id, expected_revision: task.edit_revision } });
-      await after();
+      await after(choice.kind === "decide" ? "proposal" : undefined);
     } catch (cause) {
       report(errorMessage(cause));
     } finally {
@@ -114,8 +114,8 @@ export function TaskPlanning({ detail, today, pending, setPending, tool, after, 
       <ol>{proposal.children.map(({ draft, depends_on }, index) => <li key={index}>
         <strong>{draft.title}</strong>
         {depends_on.length > 0 && <span className="card-chip">{t("After steps")} {depends_on.join(", ")}</span>}
-        {draft.description && <p className="proposal-text">{draft.description}</p>}
-        <ul>{draft.criteria.map((text, i) => <li key={i}>{text}</li>)}</ul>
+        {draft.description && <Markdown className="proposal-text" html={detail.proposal_html[index].description} />}
+        <ul>{detail.proposal_html[index].criteria.map((html, i) => <li key={i}><Markdown inline html={html} /></li>)}</ul>
       </li>)}</ol>
       <div className="actions">
         <button type="button" disabled={pending || task.status === "done"} className="primary"

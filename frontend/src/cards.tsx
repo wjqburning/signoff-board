@@ -1,7 +1,8 @@
+import { CalendarDates, type Reschedule } from "./month-calendar";
 import { TaskTags } from "./task-tags";
 import { useState, type FormEvent, type ReactNode } from "react";
 import { PriorityField, TaskDateField } from "./task-fields";
-import { defectStatusLabels, severityLabels, isPersonalWork, lanes, priorityLabels, type CardChanges, type DashboardSection, type DefectSummary, type DuePeriod, type TaskSummary, type ViewScope } from "./contract";
+import { defectStatusLabels, severityLabels, isPersonalWork, isClosed, taskStatusLabel, priorityLabels, type CardChanges, type DashboardSection, type DefectSummary, type DuePeriod, type TaskSummary, type ViewScope } from "./contract";
 import { Deadline, PlannedDate, Time } from "./controls";
 import { HandoffNotice, type useHandoff } from "./agents";
 import { useI18n } from "./i18n";
@@ -14,6 +15,7 @@ export interface PlanControls {
 }
 
 export interface CardControls extends PlanControls {
+  reschedule?: Reschedule;
   selection?: { revisions: ReadonlyMap<number, number>; toggle: (task: TaskSummary) => void };
   save: (task: TaskSummary, changes: CardChanges) => Promise<boolean>;
   handoff: ReturnType<typeof useHandoff>["result"];
@@ -80,6 +82,7 @@ export function TaskCard({ insertBefore, task, onTask, scope, today, date, disab
   });
   const focusId = `task-card-${task.id}${period ? `-${period}` : ""}`;
   const selection = task.archived_at ? undefined : controls.selection;
+  const schedule = scope === "calendar" && !selection && controls.reschedule;
   const card = (
     <button type="button" id={focusId} className="card"
       data-insert={insertBefore || undefined} data-task-id={task.id} data-priority={task.priority}
@@ -94,16 +97,16 @@ export function TaskCard({ insertBefore, task, onTask, scope, today, date, disab
         {task.agent && <span className="card-chip card-agent">{task.agent}</span>}
         {(scope === "today" || scope === "dashboard" || scope === "project-detail" || date) && <span className="task-status" data-status={task.status}>
           <span className="status-dot" aria-hidden />
-          {t(lanes.find(([status]) => status === task.status)![1])}
+          {t(taskStatusLabel(task))}
         </span>}
         {isPersonalWork(task) && <span className="card-chip card-agent">{t("Personal")}</span>}
         {task.priority && task.priority !== "normal" && <span className="card-chip card-priority" data-priority={task.priority}>
           {t(priorityLabels[task.priority])}
         </span>}
         <TaskTags tags={task.tags} />
-        {task.planned_date && period !== "planned_today" && period !== "planned" && <PlannedDate date={task.planned_date} today={today} />}
-        {task.due_date && (!date || task.due_date <= today) &&
-          <Deadline date={task.due_date} today={today} completed={task.status === "done"} />}
+        {!schedule && task.planned_date && period !== "planned_today" && period !== "planned" && <PlannedDate date={task.planned_date} today={today} />}
+        {!schedule && task.due_date && (!date || scope === "calendar" || task.due_date <= today) &&
+          <Deadline date={task.due_date} today={today} closed={isClosed(task.status)} />}
       </span>
       {waitingLabel && <span className="card-waiting" title={waitingLabel}>{waitingLabel}</span>}
       {children}
@@ -116,19 +119,19 @@ export function TaskCard({ insertBefore, task, onTask, scope, today, date, disab
       {task.archived_at && (
         <span className="card-archived">
           <ClockIcon className="icon icon-xs" />
-          <span>{t("Archived")} <Time timestamp={task.archived_at} /></span>
+          <span>{t(taskStatusLabel(task, true))} <Time timestamp={task.archived_at} /></span>
         </span>
       )}
     </button>
   );
-  if (selection || task.archived_at || task.status === "done") return card;
+  if (selection || isClosed(task.status)) return card;
   const editorId = focusId + "-editor";
   const canStart = task.status === "planned" || task.status === "ready";
   function close() {
     setEditing(null);
     document.getElementById(editorId + "-toggle")?.focus({ preventScroll: true });
   }
-  return <div className="actionable-card" onKeyDown={(event) => {
+  return <div className={schedule ? "actionable-card schedule-card" : "actionable-card"} onKeyDown={(event) => {
     if (editing && event.key === "Escape" && !event.defaultPrevented && !event.nativeEvent.isComposing &&
         !document.querySelector(".choice-menu")) {
       event.preventDefault();
@@ -137,7 +140,7 @@ export function TaskCard({ insertBefore, task, onTask, scope, today, date, disab
   }}>
     {card}
     <div className="card-tools">
-      {task.status === "ready" && !task.session_linked && !first &&
+      {task.status === "ready" && !task.session_linked && !task.requires_launch_id && !first &&
         <button type="button" className="icon-button" disabled={controls.pending || !!editing}
           title={t("Hand off to agent")} aria-label={t("Hand off to agent") + " · " + task.title}
           onClick={() => void controls.delegate(task)}>
@@ -155,6 +158,7 @@ export function TaskCard({ insertBefore, task, onTask, scope, today, date, disab
         <EditIcon />
       </button>
     </div>
+    {schedule && !editing && <CalendarDates task={task} pending={controls.pending} onMove={schedule} />}
     {task.status === "ready" && !task.session_linked && <HandoffNotice result={controls.handoff} task={task} />}
     {editing && <CardEditor task={editing} controls={controls} id={editorId} close={close}
       stale={task.edit_revision !== editing.edit_revision} />}

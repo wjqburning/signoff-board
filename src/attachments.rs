@@ -4,6 +4,9 @@ use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
 use std::{fs::OpenOptions, io::Write, path::Path};
 
+#[cfg(feature = "mcp")]
+pub(crate) mod evidence;
+
 const MAX_FILE_BYTES: usize = 10 * 1024 * 1024;
 const MAX_TOTAL_BYTES: usize = 20 * 1024 * 1024;
 const MAX_FILES: usize = 12;
@@ -35,6 +38,15 @@ pub(crate) enum Owner {
     Defect(i64),
 }
 
+impl Owner {
+    fn ids(&self) -> (Option<i64>, Option<i64>) {
+        match *self {
+            Self::Task(id) => (Some(id), None),
+            Self::Defect(id) => (None, Some(id)),
+        }
+    }
+}
+
 pub(crate) fn list(
     db: &Connection,
     task: Option<i64>,
@@ -42,7 +54,7 @@ pub(crate) fn list(
 ) -> Result<Vec<Attachment>> {
     let mut statement = db.prepare(
         "SELECT id, name, length(content), defect_id FROM attachments
-         WHERE task_id = ?1 OR defect_id = ?2 ORDER BY id",
+         WHERE comment_id IS NULL AND (task_id = ?1 OR defect_id = ?2) ORDER BY id",
     )?;
     let rows = statement.query_map(params![task, defect], |row| {
         Ok(Attachment {
@@ -60,13 +72,10 @@ impl AttachmentChanges {
         if self.add.is_empty() && self.remove.is_empty() {
             return Ok(());
         }
-        let (task, defect) = match owner {
-            Owner::Task(id) => (Some(id), None),
-            Owner::Defect(id) => (None, Some(id)),
-        };
+        let (task, defect) = owner.ids();
         for id in self.remove {
             let removed = tx.execute(
-                "DELETE FROM attachments WHERE id = ?1 AND (task_id = ?2 OR defect_id = ?3)",
+                "DELETE FROM attachments WHERE id = ?1 AND comment_id IS NULL AND (task_id = ?2 OR defect_id = ?3)",
                 params![id, task, defect],
             )?;
             if removed != 1 {
@@ -76,32 +85,43 @@ impl AttachmentChanges {
             }
         }
         let existing = list(tx, task, defect)?;
-        if existing.len() + self.add.len() > MAX_FILES {
-            return Err(Error::Conflict(
-                "Each record can have up to 12 attachments.",
-            ));
-        }
-        let mut total: usize = existing.iter().map(|file| file.size).sum();
-        for file in self.add {
-            let name = checked_name(&file.name)?;
-            if file.data.len() > MAX_FILE_BYTES.div_ceil(3) * 4 {
-                return Err(Error::Conflict("Each attachment must be 10 MB or smaller."));
-            }
-            let bytes = STANDARD
-                .decode(file.data)
-                .map_err(|_| Error::Conflict("Invalid attachment data."))?;
-            if bytes.len() > MAX_FILE_BYTES {
-                return Err(Error::Conflict("Each attachment must be 10 MB or smaller."));
-            }
-            total += bytes.len();
-            if total > MAX_TOTAL_BYTES {
-                return Err(Error::Conflict("Attachments cannot exceed 20 MB in total."));
-            }
-            tx.execute("INSERT INTO attachments(task_id, defect_id, name, content) VALUES (?1, ?2, ?3, ?4)",
-                params![task, defect, name, bytes])?;
-        }
-        Ok(())
+        insert_files(tx, owner, None, &existing, self.add)
     }
+}
+
+pub(crate) fn insert_files(
+    tx: &Transaction<'_>,
+    owner: Owner,
+    comment: Option<i64>,
+    existing: &[Attachment],
+    files: Vec<Upload>,
+) -> Result<()> {
+    let (task, defect) = owner.ids();
+    if existing.len() + files.len() > MAX_FILES {
+        return Err(Error::Conflict(
+            "Each record can have up to 12 attachments.",
+        ));
+    }
+    let mut total: usize = existing.iter().map(|file| file.size).sum();
+    for file in files {
+        let name = checked_name(&file.name)?;
+        if file.data.len() > MAX_FILE_BYTES.div_ceil(3) * 4 {
+            return Err(Error::Conflict("Each attachment must be 10 MB or smaller."));
+        }
+        let bytes = STANDARD
+            .decode(file.data)
+            .map_err(|_| Error::Conflict("Invalid attachment data."))?;
+        if bytes.len() > MAX_FILE_BYTES {
+            return Err(Error::Conflict("Each attachment must be 10 MB or smaller."));
+        }
+        total += bytes.len();
+        if total > MAX_TOTAL_BYTES {
+            return Err(Error::Conflict("Attachments cannot exceed 20 MB in total."));
+        }
+        tx.execute("INSERT INTO attachments(task_id, defect_id, comment_id, name, content) VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![task, defect, comment, name, bytes])?;
+    }
+    Ok(())
 }
 
 #[derive(Serialize)]
@@ -156,7 +176,7 @@ fn checked_name(name: &str) -> Result<&str> {
 }
 
 // The caller cannot specify a destination path. Never replace a user's existing download.
-fn save_copy(directory: &Path, name: &str, bytes: &[u8]) -> Result<SavedAttachment> {
+pub(crate) fn save_copy(directory: &Path, name: &str, bytes: &[u8]) -> Result<SavedAttachment> {
     let name = checked_name(name)?;
     for index in 0..1000 {
         let candidate = if index == 0 {

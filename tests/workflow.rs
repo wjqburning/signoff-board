@@ -232,6 +232,102 @@ fn card_edits_preserve_the_plan_reject_stale_changes_and_protect_finished_tasks(
 }
 
 #[test]
+fn duplicate_recommendations_follow_edits_and_merging_requires_a_current_comparison() {
+    use signoff_board::MatchReason::{Description, Frame, Path, Title};
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path().join("matches.sqlite3")).unwrap();
+    let draft = |title: &str, description: &str| DefectDraft {
+        title: title.into(),
+        description: description.into(),
+        project_id: None,
+        severity: None,
+    };
+    let make = |title, description| {
+        store
+            .create_defect(draft(title, description), Default::default())
+            .unwrap()
+    };
+    let evidence = "切换到离线模式后导出文件时卡死";
+    let first = make("导出失败", evidence);
+    let target = first.summary.id;
+    let source = make("界面无响应", evidence);
+    let id = source.summary.id;
+    assert_eq!(source.possible_duplicates[0].match_reasons, [Description]);
+
+    let revised = store
+        .edit_defect(
+            target,
+            first.edit_revision,
+            draft("登录报错", r"C:\app\src\auth.ts:101"),
+            Default::default(),
+        )
+        .unwrap();
+    assert!(store.get_defect(id).unwrap().possible_duplicates.is_empty());
+    let path = make("Token lost", "/tmp/src/auth.ts:55:2");
+    assert_eq!(path.possible_duplicates[0].match_reasons, [Path]);
+    let mixed = make("卡住", "切换到离线模式后导出文件时卡死 (src/auth.ts:55)");
+    let reasons = |other| {
+        &mixed
+            .possible_duplicates
+            .iter()
+            .find(|candidate| candidate.summary.id == other)
+            .unwrap()
+            .match_reasons
+    };
+    assert_eq!(reasons(id), &[Description]);
+    assert_eq!(reasons(target), &[Path]);
+    let stack = make("Lookup", "at async Session.fetch (app/old.js:12)");
+    let trace = make("Disconnect", "at Session.fetch (lib/index.ts:99)");
+    assert_eq!(trace.possible_duplicates[0].summary.id, stack.summary.id);
+    assert!(trace.possible_duplicates[0].match_reasons.contains(&Frame));
+    let both = make("登录报错", "see src/auth.ts");
+    assert_eq!(both.possible_duplicates[0].summary.id, target);
+    assert!(both.possible_duplicates[0].match_reasons.contains(&Title));
+    assert!(both.possible_duplicates[0].match_reasons.contains(&Path));
+
+    let merge = |original_revision| {
+        store.act_on_defect(
+            id,
+            source.edit_revision,
+            DefectAction::Duplicate {
+                original_id: target,
+                original_revision,
+            },
+        )
+    };
+    assert!(matches!(
+        merge(first.edit_revision),
+        Err(Error::Conflict(_))
+    ));
+    let task = store.convert_defect(target, revised.edit_revision).unwrap();
+    assert!(matches!(
+        merge(revised.edit_revision),
+        Err(Error::Conflict(_))
+    ));
+    let merged = merge(store.get_defect(target).unwrap().edit_revision).unwrap();
+    assert_eq!(merged.summary.duplicate_of, Some(target));
+    assert_eq!(merged.description, evidence);
+    let original = store.get_defect(target).unwrap();
+    assert_eq!(original.merged_count, 1);
+    assert_eq!(original.summary.task_id, Some(task.id));
+    let reports = store
+        .list_defects(DefectQuery {
+            duplicate_of: Some(target),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(reports.items.len(), 1);
+    assert_eq!(reports.items[0].id, id);
+    let restored = store
+        .act_on_defect(id, merged.edit_revision, DefectAction::Restore)
+        .unwrap();
+    assert_eq!(restored.summary.status, DefectStatus::NeedsReview);
+    assert_eq!(restored.description, evidence);
+    assert_eq!(store.get_defect(target).unwrap().merged_count, 0);
+}
+
+#[test]
 fn defect_triage_is_reversible_and_prevents_invalid_conversion_and_duplicate_chains() {
     let dir = tempfile::tempdir().unwrap();
     let store = Store::open(dir.path().join("triage.sqlite3")).unwrap();
@@ -258,7 +354,10 @@ fn defect_triage_is_reversible_and_prevents_invalid_conversion_and_duplicate_cha
                 .act_on_defect(
                     source,
                     report.edit_revision,
-                    DefectAction::Duplicate { original_id }
+                    DefectAction::Duplicate {
+                        original_id,
+                        original_revision: original.edit_revision
+                    }
                 )
                 .is_err()
         );
@@ -270,6 +369,7 @@ fn defect_triage_is_reversible_and_prevents_invalid_conversion_and_duplicate_cha
         (
             DefectAction::Duplicate {
                 original_id: target,
+                original_revision: original.edit_revision,
             },
             DefectStatus::Duplicate,
         ),
@@ -288,7 +388,8 @@ fn defect_triage_is_reversible_and_prevents_invalid_conversion_and_duplicate_cha
                         target,
                         original.edit_revision,
                         DefectAction::Duplicate {
-                            original_id: source
+                            original_id: source,
+                            original_revision: report.edit_revision,
                         }
                     )
                     .is_err()
@@ -904,17 +1005,20 @@ fn ready_and_today_plan_pagination_order_by_priority_then_id() {
 
 fn verify(first: bool, second: bool) -> Verification {
     Verification {
+        responses: vec![],
+        defect_retest: None,
+        deliveries: vec![],
         files: vec![],
         commits: vec![],
         tests: vec![],
         summary: "Checked the acceptance criteria.".into(),
         checks: vec![
-            CriterionResult {
+            CriterionResult::Individual {
                 criterion: 1,
                 passed: first,
                 evidence: "Ran the tests.".into(),
             },
-            CriterionResult {
+            CriterionResult::Individual {
                 criterion: 2,
                 passed: second,
                 evidence: "Inspected the saved output.".into(),
@@ -1064,6 +1168,93 @@ fn dashboard_counts_every_match_and_pages_each_group_independently() {
     let tomorrow = store.dashboard_snapshot("2028-03-01", &pages).unwrap();
     assert_eq!(tomorrow.planned.total, 0);
     assert_eq!(tomorrow.overdue.total, 4);
+}
+
+#[test]
+fn dashboard_queue_filters_before_paging_and_finds_the_next_remaining_item() {
+    use signoff_board::{QueueKey, QueueKind, QueueQuery};
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path().join("queue.sqlite3")).unwrap();
+    let project = store
+        .create_project(ProjectDraft {
+            name: "Queue".into(),
+            ..Default::default()
+        })
+        .unwrap();
+    let report = |project_id, n| {
+        store
+            .create_defect(
+                DefectDraft {
+                    title: format!("Issue {n}"),
+                    description: "Reproduction".into(),
+                    project_id,
+                    severity: None,
+                },
+                Default::default(),
+            )
+            .unwrap()
+    };
+    let unassigned = report(None, 0);
+    let issues: Vec<_> = (1..=15).map(|n| report(Some(project.id), n)).collect();
+    let queue = |query| {
+        store
+            .dashboard_snapshot(
+                "2028-02-29",
+                &DashboardPages {
+                    queue: Some(query),
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+            .queue
+            .unwrap()
+    };
+    let filtered = |after: Option<usize>| {
+        queue(QueueQuery {
+            kind: Some(QueueKind::NeedsReview),
+            project_id: Some(project.id),
+            after: after.map(|n| QueueKey {
+                attention: false,
+                kind: QueueKind::NeedsReview,
+                id: issues[n].summary.id,
+            }),
+            ..Default::default()
+        })
+    };
+    let none = queue(QueueQuery {
+        project_id: Some(0),
+        ..Default::default()
+    });
+    assert_eq!(none.group.total, 1);
+    assert_eq!(none.group.items[0].id, unassigned.summary.id);
+    assert_eq!(filtered(None).group.total, 15);
+    assert_eq!(filtered(None).group.pages, 2);
+    let resolve = |n: usize| {
+        let item = &issues[n];
+        store
+            .act_on_defect(item.summary.id, item.edit_revision, DefectAction::Ignore)
+            .unwrap();
+    };
+    resolve(12);
+    let next = filtered(Some(12));
+    assert_eq!(next.group.page, 2);
+    assert_eq!(next.group.items[next.next_index].id, issues[13].summary.id);
+    // Another reviewer removes a previous entry and the original successor.
+    resolve(0);
+    resolve(13);
+    let moved = filtered(Some(12));
+    assert_eq!(moved.group.page, 1);
+    assert_eq!(
+        moved.group.items[moved.next_index].id,
+        issues[14].summary.id
+    );
+    resolve(14);
+    let wrapped = filtered(Some(14));
+    assert_eq!(
+        wrapped.group.items[wrapped.next_index].id,
+        issues[1].summary.id
+    );
+    assert_eq!(wrapped.group.total, 11);
 }
 
 #[test]
@@ -1232,8 +1423,20 @@ fn today_plan_is_independent_of_deadlines_and_task_progress() {
     let calendar = store
         .calendar_snapshot(today, &TaskFilters::default(), 1)
         .unwrap();
-    assert_eq!(calendar.page.items.len(), 1);
-    assert_eq!(calendar.page.items[0].id, due.id);
+    let day = calendar.days.iter().find(|d| d.date == today).unwrap();
+    assert_eq!(day.planned.as_ref().unwrap().count, 2);
+    assert_eq!(day.planned.as_ref().unwrap().id, flexible.id);
+    assert_eq!(day.due.as_ref().unwrap().count, 1);
+    assert_eq!(day.due.as_ref().unwrap().id, due.id);
+    assert_eq!(
+        calendar
+            .page
+            .items
+            .iter()
+            .map(|task| task.id)
+            .collect::<Vec<_>>(),
+        [flexible.id, due.id]
+    );
 
     assert!(matches!(
         store.set_today_plan(late.id, late.edit_revision, today, false),
@@ -1479,7 +1682,7 @@ fn deadline_views_use_calendar_dates_and_only_list_unfinished_tasks() {
         leap_month
             .days
             .iter()
-            .map(|day| (day.date.as_str(), day.count))
+            .map(|day| (day.date.as_str(), day.due.as_ref().unwrap().count))
             .collect::<Vec<_>>(),
         [("2028-02-25", 1), ("2028-02-28", 1), (local_date, 52)]
     );
@@ -1487,9 +1690,52 @@ fn deadline_views_use_calendar_dates_and_only_list_unfinished_tasks() {
     assert_eq!(leap_month.page.next_before_id, page.next_before_id);
     let expanded = store.calendar_snapshot(local_date, &filters, 2).unwrap();
     assert_eq!(expanded.days.len(), 1);
-    assert_eq!(expanded.days[0].count, 52);
+    assert_eq!(expanded.days[0].due.as_ref().unwrap().count, 52);
     assert_eq!(expanded.page.items.len(), 52);
     assert!(expanded.page.next_before_id.is_none());
+
+    // A planned-only task on the second page must survive the deadline filter and cursor.
+    let extra = create("Page card planned only", None, Priority::Low).unwrap();
+    let extra = store
+        .set_today_plan(extra.id, extra.edit_revision, local_date, true)
+        .unwrap();
+    let mixed = store.calendar_snapshot(local_date, &filters, 2).unwrap();
+    let day = &mixed.days[0];
+    assert_eq!(day.planned.as_ref().unwrap().id, extra.id);
+    assert_eq!(day.due.as_ref().unwrap().count, 52);
+    assert_eq!(mixed.page.items.len(), 53);
+    assert_eq!(mixed.page.items.last().unwrap().id, extra.id);
+    assert!(mixed.page.next_before_id.is_none());
+
+    // Editing either marker preserves the other date and invalidates the old markers.
+    let with_deadline = store
+        .edit_task_card(
+            extra.id,
+            extra.edit_revision,
+            CardChanges {
+                priority: None,
+                due_date: Some(Some(local_date.into())),
+            },
+        )
+        .unwrap();
+    assert!(matches!(
+        store.set_today_plan(extra.id, extra.edit_revision, "2028-03-01", true),
+        Err(Error::Conflict(_))
+    ));
+    let moved = store
+        .set_today_plan(extra.id, with_deadline.edit_revision, "2028-03-01", true)
+        .unwrap();
+    let feb = store.calendar_snapshot(local_date, &filters, 2).unwrap();
+    assert!(feb.days[0].planned.is_none());
+    assert_eq!(feb.days[0].due.as_ref().unwrap().count, 53);
+    let march = store.calendar_snapshot("2028-03-01", &filters, 1).unwrap();
+    let plan = march.days[0].planned.as_ref().unwrap();
+    assert_eq!(
+        (plan.id, plan.edit_revision),
+        (extra.id, moved.edit_revision)
+    );
+    assert!(march.days[0].due.is_none());
+    assert_eq!(march.page.items[0].due_date.as_deref(), Some(local_date));
 }
 
 #[test]
@@ -1581,8 +1827,105 @@ fn week_groups_open_deadlines_monday_through_sunday_across_years() {
     let january = store.calendar_snapshot("2027-01-01", &filtered, 1).unwrap();
     assert_eq!(january.days.len(), 1);
     assert_eq!(january.days[0].date, "2027-01-01");
-    assert_eq!(january.days[0].count, 1);
+    assert_eq!(january.days[0].due.as_ref().unwrap().count, 1);
     assert_eq!(january.page.items[0].id, another_friday.id);
+}
+
+#[test]
+fn task_graph_separates_families_and_counts_each_blocked_task_once() {
+    use signoff_board::task_graph::CriticalPrerequisite;
+
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path().join("graph.sqlite3")).unwrap();
+    let create = |title| store.create(title, "", vec!["Check".into()]).unwrap();
+    let parent = create("Release");
+    let root = store
+        .create_task(
+            TaskDraft {
+                title: "Design".into(),
+                description: String::new(),
+                criteria: vec!["Check".into()],
+            },
+            None,
+            TaskContext::default(),
+            None,
+            TaskPlacement {
+                parent_task_id: Some(parent.id),
+                ..Default::default()
+            },
+            Default::default(),
+        )
+        .unwrap();
+    let left = create("API");
+    let right = create("UI");
+    let unrelated = create("Other");
+    assert!(matches!(store.task_graph(-1), Err(Error::NotFound(_))));
+    assert!(store.task_graph(root.id).unwrap().critical.is_empty());
+    assert_eq!(store.task_graph(unrelated.id).unwrap().tasks.len(), 1);
+    for (from, to) in [
+        (root.id, left.id),
+        (root.id, right.id),
+        (left.id, parent.id),
+        (right.id, parent.id),
+    ] {
+        store
+            .update_dependency(to, from, DependencyAction::Add)
+            .unwrap();
+    }
+    for id in [root.id, parent.id, right.id] {
+        let graph = store.task_graph(id).unwrap();
+        assert!(!graph.truncated);
+        assert_eq!(graph.tasks.len(), 4);
+        assert_eq!(graph.tasks[0].prerequisite_ids, [left.id, right.id]);
+        assert_eq!(graph.tasks[1].parent_id, Some(parent.id));
+        assert_eq!(
+            graph.critical,
+            [CriticalPrerequisite {
+                task_id: root.id,
+                affected: 3
+            }]
+        );
+    }
+    let started = store
+        .advance_task(root.id, root.edit_revision, TaskAction::Start)
+        .unwrap();
+    store
+        .advance_task(root.id, started.edit_revision, TaskAction::Complete)
+        .unwrap();
+    let graph = store.task_graph(parent.id).unwrap();
+    assert_eq!(
+        graph.critical,
+        [left.id, right.id].map(|task_id| CriticalPrerequisite {
+            task_id,
+            affected: 1
+        })
+    );
+    assert!(!graph.tasks[2].blocked);
+    assert_eq!(graph.tasks[2].prerequisite_ids, [root.id]);
+}
+
+#[test]
+fn task_graph_truncation_does_not_invent_a_root_at_the_boundary() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path().join("chain.sqlite3")).unwrap();
+    let mut last = store.create("First", "", vec!["Check".into()]).unwrap().id;
+    for i in 1..82 {
+        let next = store
+            .create(&format!("Step {i}"), "", vec!["Check".into()])
+            .unwrap()
+            .id;
+        store
+            .update_dependency(next, last, DependencyAction::Add)
+            .unwrap();
+        last = next;
+    }
+    let graph = store.task_graph(last).unwrap();
+    assert!(graph.truncated);
+    assert_eq!(graph.tasks.len(), 80);
+    assert_eq!(graph.tasks.last().unwrap().task.id, last);
+    assert!(graph.tasks.first().unwrap().prerequisite_ids.is_empty());
+    assert!(graph.tasks.iter().all(|node| node.blocked));
+    assert!(graph.critical.is_empty());
 }
 
 #[test]
@@ -2383,6 +2726,8 @@ fn migration_and_edits_preserve_each_rounds_criteria() {
             repository: Some(repository.into()),
             default_branch: Some("main".into()),
             notes: "Run cargo test".into(),
+            target_environments: vec![],
+            environment_branches: Default::default(),
         })
         .unwrap();
     let context = TaskContext {
@@ -2561,6 +2906,16 @@ fn project_overview_and_filtered_pages_keep_totals_and_projects_separate() {
             BoardScope::Board,
         )
         .unwrap();
+    let projects = store.list_projects().unwrap();
+    assert!(
+        projects
+            .iter()
+            .eq(board.projects.iter().map(|item| &item.project))
+    );
+    assert_eq!(
+        store.detail(first.id, None).unwrap().task.project.as_ref(),
+        projects.first()
+    );
     let counts = |id| {
         let item = board
             .projects
@@ -2977,6 +3332,8 @@ fn v7_migration_extracts_projects_and_project_crud_stays_consistent() {
                 repository: Some(repository.to_str().unwrap().into()),
                 default_branch: Some("main".into()),
                 notes: "Run cargo test".into(),
+                target_environments: vec![],
+                environment_branches: Default::default(),
             },
         )
         .unwrap();
@@ -3157,26 +3514,13 @@ fn quick_edits_page_without_triggering_a_requirements_change() {
 }
 
 #[test]
-fn task_tags_upgrade_empty_validate_and_record_only_real_edits() {
+fn task_tags_validate_and_record_only_real_edits() {
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("tags.sqlite3");
-    let task = Store::open(&path)
-        .unwrap()
-        .create("Legacy", "", vec!["test".into()])
-        .unwrap();
-    rusqlite::Connection::open(&path)
-        .unwrap()
-        .execute_batch(
-            "DROP TABLE task_templates; DROP TABLE recurrences; DROP TABLE subtask_proposals;
-            DROP TRIGGER reset_board_position; ALTER TABLE tasks DROP COLUMN board_position;
-            ALTER TABLE projects DROP COLUMN favorite; ALTER TABLE projects DROP COLUMN archived;
-            DROP TABLE task_tags;
-            ALTER TABLE tasks RENAME COLUMN session_url TO codex_url;
-            ALTER TABLE tasks RENAME COLUMN session_launch_id TO codex_launch_id;
-            PRAGMA user_version=15;",
-        )
-        .unwrap();
     let store = Store::open(&path).unwrap();
+    let task = store
+        .create("Tagged task", "", vec!["test".into()])
+        .unwrap();
     assert!(store.detail(task.id, None).unwrap().task.tags.is_empty());
     let edit = |expected_revision, tags| {
         store.edit_task(
@@ -3309,7 +3653,7 @@ fn tag_filters_match_whole_names_across_pages_projects_deadlines_and_archive() {
     assert_eq!(board.lanes[0].page.items.len(), 13);
     assert_eq!(board.lanes[0].page.items[0].tags, ["UI", "开发"]);
     let day = store.calendar_snapshot(date, &filters, 1).unwrap();
-    assert_eq!(day.days[0].count, 13);
+    assert_eq!(day.days[0].due.as_ref().unwrap().count, 13);
     assert_eq!(day.page.items.len(), 13);
     assert_eq!(
         store
@@ -3665,7 +4009,10 @@ fn project_flags_duplicate_hints_and_reopening_preserve_the_link() {
     let original = report(project_id, "App crash");
     assert!(original.possible_duplicates.is_empty());
     let similar = report(project_id, "APP crash on save");
-    assert_eq!(similar.possible_duplicates[0].id, original.summary.id);
+    assert_eq!(
+        similar.possible_duplicates[0].summary.id,
+        original.summary.id
+    );
     assert_eq!(similar.summary.status, DefectStatus::NeedsReview);
     let did = original.summary.id;
     let task = store.convert_defect(did, original.edit_revision).unwrap();
@@ -3771,5 +4118,457 @@ fn change_summary_is_saved_with_the_verification_round() {
             .verification
             .unwrap(),
         verification
+    );
+}
+
+#[test]
+fn cancel_checks_latest_work_and_keeps_the_prerequisite_blocked() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path().join("cancel.sqlite3")).unwrap();
+    let task = store
+        .create("Fix", "", vec!["A".into(), "B".into()])
+        .unwrap();
+    let next = store.create("Ship", "", vec!["Test".into()]).unwrap();
+    store
+        .update_dependency(next.id, task.id, DependencyAction::Add)
+        .unwrap();
+    let cancel = |reason: &str, expected_event_id| {
+        store.advance_task(
+            task.id,
+            task.edit_revision,
+            TaskAction::Cancel {
+                reason: reason.into(),
+                expected_event_id,
+            },
+        )
+    };
+    let last = || {
+        store
+            .detail(task.id, None)
+            .unwrap()
+            .events
+            .items
+            .first()
+            .map(|event| event.id)
+    };
+    let initial = last();
+    assert!(cancel("  ", initial).is_err());
+    let claim = id();
+    store.claim(task.id, "Codex", &claim).unwrap();
+    assert!(cancel("Stale", initial).is_err());
+    let claimed = last();
+    let submitted = store
+        .verify(task.id, &claim, &id(), verify(true, true))
+        .unwrap();
+    assert!(cancel("Stale", claimed).is_err());
+    let canceled = cancel("Replaced by **B**", last()).unwrap();
+    assert_eq!(canceled.status, Status::Canceled);
+    assert!(canceled.archived_at.is_some() && canceled.agent.is_none());
+    let graph = store.task_graph(next.id).unwrap();
+    assert_eq!(graph.critical[0].task_id, canceled.id);
+    assert!(graph.tasks[1].blocked);
+    assert!(
+        store
+            .progress(task.id, &claim, &id(), "late update")
+            .is_err()
+    );
+    assert!(
+        store
+            .review(
+                task.id,
+                submitted.latest_verification_id.unwrap(),
+                Decision::Approve,
+                ""
+            )
+            .is_err()
+    );
+    assert!(
+        store
+            .unarchive_task(task.id, canceled.edit_revision)
+            .is_err()
+    );
+    assert!(store.claim(next.id, "Codex", &id()).is_err());
+    assert_eq!(
+        store
+            .list_archived(None, &TaskFilters::default())
+            .unwrap()
+            .items[0]
+            .id,
+        task.id
+    );
+    assert_eq!(store.list(Status::Canceled, None).unwrap().items.len(), 1);
+    assert!(store.list(Status::Done, None).unwrap().items.is_empty());
+    let detail = store.detail(task.id, None).unwrap();
+    assert_eq!(detail.events.items[0].note, "Replaced by **B**");
+    assert_eq!(detail.events.items[0].kind, "canceled");
+    assert_eq!(
+        detail.latest_verification.unwrap().id,
+        submitted.latest_verification_id.unwrap()
+    );
+    store
+        .update_dependency(next.id, task.id, DependencyAction::Remove)
+        .unwrap();
+    assert!(
+        store
+            .update_dependency(next.id, task.id, DependencyAction::Add)
+            .is_err()
+    );
+    store.claim(next.id, "Codex", &id()).unwrap();
+}
+
+#[test]
+fn reopening_ordinary_work_keeps_signoff_history_without_reviving_the_claim() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path().join("reopen.sqlite3")).unwrap();
+    let task = store
+        .create("Fix", "", vec!["A".into(), "B".into()])
+        .unwrap();
+    let claim = id();
+    store.claim(task.id, "Codex", &claim).unwrap();
+    let submitted = store
+        .verify(task.id, &claim, &id(), verify(true, true))
+        .unwrap();
+    let verification = submitted.latest_verification_id.unwrap();
+    let done = store
+        .review(task.id, verification, Decision::Approve, "OK")
+        .unwrap();
+    let reopen = || store.advance_task(task.id, done.edit_revision, TaskAction::Reopen);
+    let reopened = reopen().unwrap();
+    assert_eq!(reopened.status, Status::Planned);
+    assert!(reopened.agent.is_none());
+    assert!(reopen().is_err());
+    assert!(store.progress(task.id, &claim, &id(), "Late").is_err());
+    let detail = store.detail(task.id, None).unwrap();
+    assert_eq!(detail.latest_verification.unwrap().id, verification);
+    assert_eq!(detail.events.items[0].kind, "reopened");
+    assert_eq!(detail.events.items[1].note, "OK");
+    let started = store
+        .advance_task(task.id, reopened.edit_revision, TaskAction::Start)
+        .unwrap();
+    let completed = store
+        .advance_task(task.id, started.edit_revision, TaskAction::Complete)
+        .unwrap();
+    assert_eq!(
+        store
+            .advance_task(task.id, completed.edit_revision, TaskAction::Reopen)
+            .unwrap()
+            .status,
+        Status::Planned
+    );
+}
+
+#[test]
+fn canceling_a_repair_returns_the_defect_to_triage_and_keeps_its_source() {
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path().join("repair.sqlite3")).unwrap();
+    let defect = store
+        .create_defect(
+            DefectDraft {
+                title: "Regression".into(),
+                description: "Evidence".into(),
+                severity: None,
+                project_id: None,
+            },
+            Default::default(),
+        )
+        .unwrap();
+    let source = defect.summary.id;
+    let fix = store.convert_defect(source, defect.edit_revision).unwrap();
+    let started = store
+        .advance_task(fix.id, fix.edit_revision, TaskAction::Start)
+        .unwrap();
+    let last = store.detail(fix.id, None).unwrap().events.items[0].id;
+    let canceled = store
+        .advance_task(
+            fix.id,
+            started.edit_revision,
+            TaskAction::Cancel {
+                reason: "Wrong approach".into(),
+                expected_event_id: Some(last),
+            },
+        )
+        .unwrap();
+    assert_eq!(canceled.defect_id, Some(source));
+    let pending = store.get_defect(source).unwrap();
+    assert_eq!(pending.summary.status, DefectStatus::NeedsReview);
+    assert_eq!(pending.summary.task_id, None);
+    let replacement = store.convert_defect(source, pending.edit_revision).unwrap();
+    store
+        .delete_archived_task(fix.id, canceled.edit_revision)
+        .unwrap();
+    let started = store
+        .advance_task(replacement.id, replacement.edit_revision, TaskAction::Start)
+        .unwrap();
+    let done = store
+        .advance_task(replacement.id, started.edit_revision, TaskAction::Complete)
+        .unwrap();
+    assert!(
+        store
+            .advance_task(done.id, done.edit_revision, TaskAction::Reopen)
+            .is_err()
+    );
+    assert_eq!(
+        store.get_defect(source).unwrap().summary.status,
+        DefectStatus::AwaitingVerification
+    );
+}
+
+#[test]
+fn review_comparison_keeps_returned_baseline_and_validates_each_reply() {
+    use signoff_board::{EvidenceChange, FeedbackResponse};
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path().join("compare.sqlite3")).unwrap();
+    let task = store
+        .create("Retry", "", vec!["A".into(), "B".into()])
+        .unwrap();
+    let claim = id();
+    store.claim(task.id, "Codex", &claim).unwrap();
+    let prior = store
+        .verify(task.id, &claim, &id(), verify(true, true))
+        .unwrap();
+    let baseline = prior.latest_verification_id.unwrap();
+    assert!(store.detail(task.id, None).unwrap().comparison.is_none());
+    let returned = store
+        .review(
+            task.id,
+            baseline,
+            Decision::Return,
+            "Retest **B**\n\nCheck A\nCheck logs",
+        )
+        .unwrap();
+    let detail = store.detail(task.id, None).unwrap();
+    assert_eq!(
+        detail.return_items,
+        ["Retest **B**", "Check A", "Check logs"]
+    );
+    let return_id = detail.latest_return.unwrap().id;
+    store
+        .edit_task(
+            task.id,
+            returned.edit_revision,
+            Some(TaskDraft {
+                title: "Retry".into(),
+                description: "".into(),
+                criteria: vec!["B".into(), "Updated A".into()],
+            }),
+            None,
+            TaskContext::default(),
+            Default::default(),
+        )
+        .unwrap();
+    let claim = id();
+    store.claim(task.id, "Codex", &claim).unwrap();
+    store
+        .verify(task.id, &claim, &id(), verify(false, true))
+        .unwrap();
+    let mut revision = verify(true, true);
+    revision.responses.push(FeedbackResponse {
+        item: 1,
+        return_id,
+        note: "**Retested** <script>bad()</script>".into(),
+        criterion: Some(1),
+        addressed: true,
+    });
+    for (change, value) in [("item", 4), ("criterion", 3), ("return_id", baseline)] {
+        let mut invalid = serde_json::to_value(&revision).unwrap();
+        invalid["responses"][0][change] = value.into();
+        assert!(
+            store
+                .verify(
+                    task.id,
+                    &claim,
+                    &id(),
+                    serde_json::from_value(invalid).unwrap()
+                )
+                .is_err()
+        );
+    }
+    let mut repeated = revision.clone();
+    repeated.responses.push(revision.responses[0].clone());
+    assert!(store.verify(task.id, &claim, &id(), repeated).is_err());
+    let mut unsupported = verify(false, true);
+    unsupported.responses = revision.responses.clone();
+    assert!(store.verify(task.id, &claim, &id(), unsupported).is_err());
+    revision.responses.push(FeedbackResponse {
+        item: 2,
+        return_id,
+        note: "Still investigating".into(),
+        criterion: None,
+        addressed: false,
+    });
+    revision.tests.push("Retried twice".into());
+    revision.references.push("report".into());
+    let request = id();
+    let pending = store
+        .verify(task.id, &claim, &request, revision.clone())
+        .unwrap();
+    store.verify(task.id, &claim, &request, revision).unwrap();
+    let detail = store.detail(task.id, None).unwrap();
+    let delta = detail.comparison.unwrap();
+    assert_eq!(delta.baseline_id, baseline);
+    assert!(matches!(
+        delta.criteria.as_slice(),
+        [EvidenceChange::Changed, EvidenceChange::New]
+    ));
+    assert_eq!(delta.previous_evidence.len(), 1);
+    assert_eq!(delta.previous_evidence[0].current_criteria, [1]);
+    assert_eq!(
+        delta.previous_evidence[0].evidence,
+        "Inspected the saved output."
+    );
+    assert_eq!(delta.expired_criteria, ["A"]);
+    assert_eq!(delta.added_tests, [1]);
+    assert_eq!(delta.added_references, [2]);
+    assert!(!detail.can_close_defect);
+    assert!(
+        store
+            .review(
+                task.id,
+                pending.latest_verification_id.unwrap(),
+                Decision::ApproveAndClose,
+                ""
+            )
+            .is_err()
+    );
+    #[cfg(any(feature = "desktop", feature = "mcp"))]
+    {
+        let ui = signoff_board::board_ui::task_detail(&store, task.id, None, None, None).unwrap();
+        let ui = serde_json::to_value(ui).unwrap();
+        assert!(
+            ui["return_items"][0]
+                .as_str()
+                .unwrap()
+                .contains("<strong>B</strong>")
+        );
+        let note = ui["latest_verification"]["verification"]["responses"][0]["note"]
+            .as_str()
+            .unwrap();
+        assert!(note.contains("<strong>Retested</strong>") && !note.contains("<script>"));
+    }
+}
+
+#[test]
+fn review_combined_closure_is_explicit_current_and_atomic() {
+    use signoff_board::DefectRetest;
+    let dir = tempfile::tempdir().unwrap();
+    let store = Store::open(dir.path().join("retest.sqlite3")).unwrap();
+    let defect = store
+        .create_defect(
+            DefectDraft {
+                title: "Bug".into(),
+                description: "Evidence".into(),
+                project_id: None,
+                severity: None,
+            },
+            Default::default(),
+        )
+        .unwrap();
+    let did = defect.summary.id;
+    let task = store.convert_defect(did, defect.edit_revision).unwrap();
+    let task = store
+        .edit_task(
+            task.id,
+            task.edit_revision,
+            Some(TaskDraft {
+                title: "Fix".into(),
+                description: "Evidence".into(),
+                criteria: vec!["A".into(), "B".into()],
+            }),
+            None,
+            TaskContext::default(),
+            Default::default(),
+        )
+        .unwrap();
+    store
+        .advance_task(task.id, task.edit_revision, TaskAction::MarkReady)
+        .unwrap();
+    let retest = || DefectRetest {
+        defect_id: did,
+        expected_revision: store.get_defect(did).unwrap().edit_revision,
+        criterion: 1,
+    };
+    let submit = |retest| {
+        let claim = id();
+        store.claim(task.id, "Codex", &claim).unwrap();
+        let mut report = verify(true, true);
+        report.defect_retest = retest;
+        if report.defect_retest.is_some() {
+            report.checks = vec![CriterionResult::Group {
+                criteria: vec![1, 2],
+                outcome: signoff_board::CheckOutcome::Passed,
+                evidence: "Staging: repeated original steps, no crash.".into(),
+            }];
+            let mut wrong = report.clone();
+            wrong.defect_retest.as_mut().unwrap().defect_id += 1;
+            assert!(store.verify(task.id, &claim, &id(), wrong).is_err());
+            let mut failed = verify(false, true);
+            failed.defect_retest = report.defect_retest.clone();
+            assert!(store.verify(task.id, &claim, &id(), failed).is_err());
+        }
+        store
+            .verify(task.id, &claim, &id(), report)
+            .unwrap()
+            .latest_verification_id
+            .unwrap()
+    };
+    let close = |round| store.review(task.id, round, Decision::ApproveAndClose, "Verified.");
+    let first = submit(None);
+    assert!(close(first).is_err());
+    store
+        .review(task.id, first, Decision::Return, "Retest")
+        .unwrap();
+    let second = submit(Some(retest()));
+    assert!(store.detail(task.id, None).unwrap().can_close_defect);
+    store
+        .act_on_defect(
+            did,
+            retest().expected_revision,
+            DefectAction::SetSeverity {
+                severity: Severity::Major,
+            },
+        )
+        .unwrap();
+    assert!(close(second).is_err());
+    let stale = store.detail(task.id, None).unwrap();
+    assert_eq!(stale.task.status, Status::InReview);
+    assert!(!stale.can_close_defect);
+    store
+        .review(task.id, second, Decision::Return, "Repeat")
+        .unwrap();
+    let third = submit(Some(retest()));
+    assert!(close(second).is_err());
+    let db = rusqlite::Connection::open(dir.path().join("retest.sqlite3")).unwrap();
+    db.execute_batch(
+        "CREATE TRIGGER fail_closure BEFORE UPDATE OF resolution ON defects
+         WHEN NEW.resolution='closed' BEGIN SELECT RAISE(ABORT, 'failed closure'); END;",
+    )
+    .unwrap();
+    assert!(matches!(close(third), Err(Error::Database(_))));
+    let rolled_back = store.detail(task.id, None).unwrap();
+    assert_eq!(rolled_back.task.status, Status::InReview);
+    assert_eq!(rolled_back.events.items[0].id, third);
+    assert_eq!(
+        store.get_defect(did).unwrap().summary.status,
+        DefectStatus::Converted
+    );
+    db.execute_batch("DROP TRIGGER fail_closure").unwrap();
+    assert_eq!(close(third).unwrap().status, Status::Done);
+    assert!(close(third).is_err());
+    assert_eq!(
+        store.get_defect(did).unwrap().summary.status,
+        DefectStatus::Closed
+    );
+    assert_eq!(
+        store.detail(task.id, None).unwrap().events.items[0].kind,
+        "approved"
+    );
+    assert_eq!(
+        store
+            .edit_history(EditTarget::Defect(did), None)
+            .unwrap()
+            .items[0]
+            .changes[0]
+            .after,
+        "closed"
     );
 }

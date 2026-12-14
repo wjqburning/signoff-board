@@ -22,10 +22,36 @@ const MIGRATIONS: &[&str] = &[
     include_str!("migrations/016-task-tags.sql"),
     include_str!("migrations/017-planning.sql"),
     include_str!("migrations/018-agent-sessions.sql"),
+    include_str!("migrations/019-task-comments.sql"),
+    include_str!("migrations/020-task-lifecycle.sql"),
+    include_str!("migrations/021-defect-matches.sql"),
+    include_str!("migrations/022-git-links.sql"),
+    include_str!("migrations/023-delivery-reviews.sql"),
+    include_str!("migrations/024-delivery-environments.sql"),
+    include_str!("migrations/025-environment-branches.sql"),
+    include_str!("migrations/026-delivery-reports.sql"),
+    include_str!("migrations/027-environment-observations.sql"),
+    include_str!("migrations/028-agent-status.sql"),
+    include_str!("migrations/029-agent-transfers.sql"),
+    include_str!("migrations/030-task-inbox.sql"),
+    include_str!("migrations/031-task-unblocks.sql"),
 ];
 pub(super) const SCHEMA_VERSION: i64 = MIGRATIONS.len() as i64;
 
 pub(super) fn apply(connection: &mut Connection) -> Result<()> {
+    // SQLite requires FK enforcement off outside the transaction when rebuilding
+    // referenced tables. Validate the whole graph before committing the upgrade.
+    let version: i64 = connection.pragma_query_value(None, "user_version", |row| row.get(0))?;
+    if version == SCHEMA_VERSION {
+        return Ok(());
+    }
+    connection.pragma_update(None, "foreign_keys", false)?;
+    let result = upgrade(connection);
+    connection.pragma_update(None, "foreign_keys", true)?;
+    result
+}
+
+fn upgrade(connection: &mut Connection) -> Result<()> {
     let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
     let version: i64 = tx.pragma_query_value(None, "user_version", |row| row.get(0))?;
     if version < 0 {
@@ -36,16 +62,28 @@ pub(super) fn apply(connection: &mut Connection) -> Result<()> {
     if version > SCHEMA_VERSION {
         return Err(Error::Schema(version));
     }
-    for (index, sql) in MIGRATIONS.iter().enumerate().skip(version as usize) {
-        tx.execute_batch(sql)?;
-        if index + 1 == 7 {
-            migrate_v7_projects(&tx)?;
-        }
-    }
+    apply_steps(&tx, version as usize..MIGRATIONS.len())?;
     if version != SCHEMA_VERSION {
+        if tx.prepare("PRAGMA foreign_key_check")?.exists([])? {
+            return Err(Error::Invalid(
+                "Foreign key check failed during upgrade.".into(),
+            ));
+        }
         tx.pragma_update(None, "user_version", SCHEMA_VERSION)?;
     }
     tx.commit()?;
+    Ok(())
+}
+
+fn apply_steps(tx: &Connection, steps: std::ops::Range<usize>) -> Result<()> {
+    for index in steps {
+        tx.execute_batch(MIGRATIONS[index])?;
+        if index + 1 == 7 {
+            migrate_v7_projects(tx)?;
+        } else if index + 1 == 21 {
+            crate::defects::matching::index_existing(tx)?;
+        }
+    }
     Ok(())
 }
 
@@ -199,14 +237,40 @@ fn derive_project_name(repository: &str) -> String {
 mod tests {
     use super::*;
 
+    // Build the exact historical schema, including the Rust data migrations.
+    fn legacy_database(version: u16) -> Result<Connection> {
+        let mut db = Connection::open_in_memory()?;
+        db.pragma_update(None, "foreign_keys", false)?;
+        let tx = db.transaction()?;
+        apply_steps(&tx, 0..usize::from(version))?;
+        tx.pragma_update(None, "user_version", version)?;
+        tx.commit()?;
+        db.pragma_update(None, "foreign_keys", true)?;
+        Ok(db)
+    }
+
+    #[test]
+    fn tag_upgrade_starts_existing_tasks_without_tags() -> Result<()> {
+        let mut db = legacy_database(15)?;
+        db.execute_batch(
+            r#"
+            INSERT INTO tasks(title,description,criteria_json,status,created_at,updated_at)
+            VALUES ('Legacy','','["test"]','ready','now','now');
+        "#,
+        )?;
+        apply(&mut db)?;
+        apply(&mut db)?;
+        let task = crate::task_by_id(&db, 1)?;
+        assert_eq!(task.title, "Legacy");
+        assert!(task.tags.is_empty());
+        assert!(!db.prepare("PRAGMA foreign_key_check")?.exists([])?);
+        Ok(())
+    }
+
     #[test]
     fn preserves_sessions_and_only_renames_history_fields() -> Result<()> {
-        let mut db = Connection::open_in_memory()?;
-        for sql in &MIGRATIONS[..17] {
-            db.execute_batch(sql)?;
-        }
+        let mut db = legacy_database(17)?;
         db.execute_batch(r#"
-            PRAGMA user_version = 17;
             INSERT INTO tasks(title,description,criteria_json,status,created_at,updated_at,codex_url,codex_launch_id)
               VALUES ('A','brief','["test"]','ready','now','now','codex://threads/0193bc53-78d1-7e9b-81dd-8628596d1e1b','linked'),
                      ('B','brief','["test"]','ready','now','now',NULL,'pending');
@@ -232,6 +296,266 @@ mod tests {
     }
 
     #[test]
+    fn comments_upgrade_keeps_existing_files_on_their_original_records() -> Result<()> {
+        let mut db = legacy_database(18)?;
+        db.execute_batch(
+            "INSERT INTO tasks(title,description,criteria_json,status,created_at,updated_at)
+               VALUES ('A','','[]','planned','now','now');
+             INSERT INTO defects(title,description,created_at) VALUES ('B','','now');
+             INSERT INTO attachments(task_id,name,content) VALUES (1,'a.log',X'01');
+             INSERT INTO attachments(defect_id,name,content) VALUES (1,'b.log',X'02');",
+        )?;
+        apply(&mut db)?;
+        apply(&mut db)?;
+        let files: String = db.query_row(
+            "SELECT json_group_array(json_array(id,task_id,defect_id,comment_id,hex(content)) ORDER BY id)
+             FROM attachments", [], |r| r.get(0))?;
+        assert_eq!(files, r#"[[1,1,null,null,"01"],[2,null,1,null,"02"]]"#);
+        assert!(!db.prepare("SELECT 1 FROM task_comments")?.exists([])?);
+        assert!(!db.prepare("PRAGMA foreign_key_check")?.exists([])?);
+        Ok(())
+    }
+
+    #[test]
+    fn lifecycle_upgrade_preserves_referenced_events_and_deleted_ids() -> Result<()> {
+        let mut db = legacy_database(19)?;
+        db.execute_batch(
+            "INSERT INTO tasks(title,description,criteria_json,status,created_at,updated_at)
+               VALUES ('Task','','[]','planned','now','now');
+             INSERT INTO task_events(task_id,kind,actor,note,created_at)
+               VALUES (1,'created','Human','','now');
+             INSERT INTO task_comments(task_id,body,created_at,request_id,request_hash,event_id)
+               VALUES (1,'Note','now','request',X'01',1);
+             INSERT INTO attachments(task_id,name,content,comment_id)
+               VALUES (1,'test.log',X'02',1);
+             UPDATE sqlite_sequence SET seq=200 WHERE name IN ('tasks','task_events');",
+        )?;
+        apply(&mut db)?;
+        apply(&mut db)?;
+        assert!(db.pragma_query_value(None, "foreign_keys", |row| row.get::<_, bool>(0))?);
+        assert!(!db.prepare("PRAGMA foreign_key_check")?.exists([])?);
+        assert!(
+            db.prepare(
+                "SELECT 1 FROM attachments a JOIN task_comments c ON a.comment_id=c.id
+            JOIN task_events e ON c.event_id=e.id JOIN tasks t ON t.id=e.task_id
+            WHERE t.title='Task' AND e.kind='created' AND c.body='Note' AND a.content=X'02'"
+            )?
+            .exists([])?
+        );
+        let count: i64 = db.query_row(
+            "SELECT count(*) FROM sqlite_sequence WHERE name IN ('tasks','task_events') AND seq=200",
+            [], |r| r.get(0),
+        )?;
+        assert_eq!(count, 2);
+        Ok(())
+    }
+
+    #[test]
+    fn duplicate_index_is_populated_once_without_changing_reports() -> Result<()> {
+        let mut db = legacy_database(20)?;
+        db.execute_batch(
+            "INSERT INTO defects(title,description,edit_revision,created_at)
+             VALUES ('Test crash','at App.export (src/app.js:82)',3,'now'),('短','',0,'now');",
+        )?;
+        apply(&mut db)?;
+        apply(&mut db)?;
+        let kinds: i64 = db.query_row(
+            "SELECT count(DISTINCT kind) FROM defect_terms WHERE defect_id=1",
+            [],
+            |row| row.get(0),
+        )?;
+        assert_eq!(kinds, 4);
+        assert!(
+            !db.prepare("SELECT 1 FROM defect_terms WHERE defect_id=2")?
+                .exists([])?
+        );
+        let reports: (i64, i64) = db.query_row(
+            "SELECT count(*),sum(edit_revision) FROM defects",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        assert_eq!(reports, (2, 3));
+        assert!(!db.prepare("PRAGMA foreign_key_check")?.exists([])?);
+        Ok(())
+    }
+
+    #[test]
+    fn git_upgrade_keeps_existing_branch_notes_unlinked() -> Result<()> {
+        let mut db = legacy_database(21)?;
+        db.execute_batch(
+            "INSERT INTO projects(name, default_branch, created_at, updated_at)
+               VALUES ('Demo', 'release', 'now', 'now');
+             INSERT INTO tasks(title, description, criteria_json, status, project_id, branch, created_at, updated_at)
+               VALUES ('Task', '', '[]', 'planned', 1, 'feat/sample', 'now', 'now');"
+        )?;
+        apply(&mut db)?;
+        apply(&mut db)?;
+        let task = crate::task_by_id(&db, 1)?;
+        assert_eq!(task.context.branch.as_deref(), Some("feat/sample"));
+        let project = task.project.unwrap();
+        assert_eq!(project.default_branch.as_deref(), Some("release"));
+        assert!(project.target_environments.is_empty());
+        assert!(crate::git_links::list(&db, 1)?.is_empty());
+        assert!(!db.prepare("PRAGMA foreign_key_check")?.exists([])?);
+        Ok(())
+    }
+
+    #[test]
+    fn delivery_upgrade_preserves_old_verification_payloads() -> Result<()> {
+        let mut db = legacy_database(22)?;
+        db.execute_batch(
+            "INSERT INTO tasks(title,description,criteria_json,status,created_at,updated_at)
+               VALUES ('Existing', '', '[\"Check\"]', 'ready', 'now', 'now');",
+        )?;
+        let payload = r#"{"summary":"old","checks":[{"criterion":1,"passed":true,"evidence":"ok"}],"references":[]}"#;
+        db.execute(
+            "INSERT INTO task_events(task_id,kind,actor,note,data_json,created_at)
+             VALUES (1,'agent_verification','Agent','old',?,'now')",
+            [payload],
+        )?;
+        apply(&mut db)?;
+        apply(&mut db)?;
+        let (raw, links): (String, Option<String>) = db.query_row(
+            "SELECT data_json,delivery_reviews_json FROM task_events WHERE id=1",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?)),
+        )?;
+        assert_eq!(raw, payload);
+        assert!(links.is_none());
+        let event = crate::latest_event_of_kind(&db, 1, "agent_verification")?.unwrap();
+        assert!(event.delivery_environments.is_empty());
+        assert!(event.verification.unwrap().deliveries.is_empty());
+        assert_eq!(event.verification_brief.unwrap().title, "Existing");
+        assert!(!db.prepare("PRAGMA foreign_key_check")?.exists([])?);
+        Ok(())
+    }
+
+    #[test]
+    fn environment_upgrade_preserves_verification_and_late_review() -> Result<()> {
+        let mut db = legacy_database(23)?;
+        db.execute_batch(
+            "INSERT INTO tasks(title,description,criteria_json,status,created_at,updated_at)
+               VALUES ('Existing', '', '[\"Check\"]', 'ready', 'now', 'now');",
+        )?;
+        let payload = r#"{
+            "summary":"ok","checks":[{"criterion":1,"passed":true,"evidence":"ok"}],"references":[],
+            "deliveries":[{
+                "link_id":1,"source_branch":"feature/demo",
+                "base_sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+                "result_sha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+                "feature_commits":[],"push_status":"pushed","dependencies":[],"outstanding_issues":[]
+            }]
+        }"#;
+        let review = r#"{"1":"https://example.org/pull/8"}"#;
+        db.execute(
+            "INSERT INTO task_events(task_id,kind,actor,note,data_json,created_at,delivery_reviews_json)
+             VALUES (1,'agent_verification','Agent','ok',?,'now',?)",
+            [payload, review],
+        )?;
+        apply(&mut db)?;
+        apply(&mut db)?;
+        assert!(db.query_row(
+            "SELECT data_json=? AND delivery_reviews_json=? AND delivery_environments_json IS NULL
+             AND delivery_reports_json IS NULL FROM task_events WHERE id=1",
+            [payload, review],
+            |row| row.get::<_, bool>(0)
+        )?);
+        let event = crate::latest_event_of_kind(&db, 1, "agent_verification")?.unwrap();
+        assert!(event.delivery_environments.is_empty());
+        assert_eq!(
+            event.verification.unwrap().deliveries[0]
+                .review_url
+                .as_deref(),
+            Some("https://example.org/pull/8")
+        );
+        assert!(!db.prepare("PRAGMA foreign_key_check")?.exists([])?);
+        Ok(())
+    }
+
+    #[test]
+    fn environment_branch_upgrade_keeps_target_order_without_guessing_branches() -> Result<()> {
+        let mut db = legacy_database(24)?;
+        db.execute_batch(
+            r#"INSERT INTO projects(name, default_branch, target_environments, created_at, updated_at)
+               VALUES ('Demo','main','["测试","release"]','now','now');"#,
+        )?;
+        apply(&mut db)?;
+        apply(&mut db)?;
+        let project = crate::project_by_id(&db, 1)?;
+        assert_eq!(project.target_environments, ["测试", "release"]);
+        assert_eq!(project.default_branch.as_deref(), Some("main"));
+        assert!(project.environment_branches.is_empty());
+        assert!(!db.prepare("PRAGMA foreign_key_check")?.exists([])?);
+        Ok(())
+    }
+
+    #[test]
+    fn delivery_reports_upgrade_preserves_environment_history() -> Result<()> {
+        check_environment_upgrade(25)
+    }
+
+    #[test]
+    fn environment_observations_upgrade_preserves_environment_history() -> Result<()> {
+        check_environment_upgrade(26)
+    }
+
+    fn check_environment_upgrade(version: u16) -> Result<()> {
+        let mut db = legacy_database(version)?;
+        db.execute_batch(
+            "INSERT INTO tasks(title,description,criteria_json,status,created_at,updated_at)
+               VALUES ('Existing', '', '[\"Check\"]', 'ready', 'now', 'now');
+             INSERT INTO task_events(task_id,kind,actor,note,created_at)
+               VALUES (1,'created','Human','created','now');",
+        )?;
+        let data = r#"{"summary":"Checked","checks":[{"criterion":1,"passed":true,"evidence":"ok"}],
+            "deliveries":[{"link_id":7,"source_branch":"feature/demo","feature_commits":[],
+              "base_sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+              "result_sha":"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+              "dependencies":[],"outstanding_issues":[],"push_status":"pushed"}]}"#;
+        let environments = r#"[{"link_id":7,"environment":"beta","revision":2,"actor":"Agent","updated_at":"now",
+            "state":{"source_branch":"feature/demo","target_branch":"beta","push_status":"pushed",
+            "target_base_sha":"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
+            "merge_status":"merged","deployment_status":"deployed"}}]"#;
+        db.execute(
+            "INSERT INTO task_events(task_id,kind,actor,note,data_json,created_at,delivery_environments_json)
+             VALUES (1,'agent_verification','Agent','Checked',?,'now',?)",
+            [data, environments],
+        )?;
+        apply(&mut db)?;
+        apply(&mut db)?;
+        assert_eq!(
+            db.query_row(
+                "SELECT count(*) FROM task_events WHERE delivery_reports_json IS NULL AND environment_observations_json IS NULL",
+                [],
+                |r| r.get::<_, i64>(0)
+            )?,
+            2
+        );
+        assert!(db.query_row(
+            "SELECT data_json=? AND delivery_environments_json=? FROM task_events WHERE id=2",
+            [data, environments],
+            |r| r.get::<_, bool>(0)
+        )?);
+        let event = crate::latest_event_of_kind(&db, 1, "agent_verification")?.unwrap();
+        assert!(event.delivery_reports.is_empty());
+        assert_eq!(event.delivery_environments[0].revision, 2);
+        assert!(event.environment_observations.is_empty());
+        for invalid in [
+            "UPDATE task_events SET delivery_reports_json='[]' WHERE id=1",
+            "UPDATE task_events SET delivery_reports_json='{}' WHERE id=2",
+            "UPDATE task_events SET environment_observations_json='[]' WHERE id=1",
+            "UPDATE task_events SET environment_observations_json='{}' WHERE id=2",
+        ] {
+            assert!(
+                matches!(db.execute(invalid, []), Err(rusqlite::Error::SqliteFailure(e,_))
+                if e.code == rusqlite::ErrorCode::ConstraintViolation)
+            );
+        }
+        assert!(!db.prepare("PRAGMA foreign_key_check")?.exists([])?);
+        Ok(())
+    }
+
+    #[test]
     fn rejects_unknown_versions_without_initializing_the_database() -> Result<()> {
         let mut db = Connection::open_in_memory()?;
         for version in [-1, SCHEMA_VERSION + 1] {
@@ -252,6 +576,92 @@ mod tests {
             )?;
             assert_eq!(tables, 0);
         }
+        Ok(())
+    }
+
+    #[test]
+    fn status_upgrade_keeps_old_progress_and_does_not_infer_a_handoff() -> Result<()> {
+        let mut db = legacy_database(27)?;
+        db.execute_batch(
+            "INSERT INTO tasks(title,description,criteria_json,status,created_at,updated_at,session_launch_id,agent,claim_id)
+               VALUES ('Old token','','[\"Check\"]','ready','now','now','token',NULL,NULL),
+                      ('Old claim','','[\"Check\"]','in_progress','now','now',NULL,'Agent','claim');
+             INSERT INTO task_events(task_id,kind,actor,note,created_at)
+               VALUES (1,'created','human','',datetime('now')), (2,'progress','Agent','Testing',datetime('now'));"
+        )?;
+        apply(&mut db)?;
+        apply(&mut db)?;
+        let activity = crate::dashboard::activities(&db, &[1, 2])?;
+        assert_eq!(activity.len(), 1);
+        assert_eq!(activity[&2].state, crate::AgentState::Running);
+        assert_eq!(activity[&2].note, "Testing");
+        assert!(!db.prepare("PRAGMA foreign_key_check")?.exists([])?);
+        Ok(())
+    }
+
+    #[test]
+    fn transfer_upgrade_keeps_open_handoffs_and_existing_comments() -> Result<()> {
+        let mut db = legacy_database(28)?;
+        db.execute_batch(
+            "INSERT INTO tasks(title,description,criteria_json,status,created_at,updated_at,session_launch_id)
+               VALUES ('Waiting','','[\"Check\"]','ready','now','now','original');
+             INSERT INTO pending_agent_launches(task_id,agent,created_at) VALUES (1,'Cursor','now');
+             INSERT INTO task_comments(task_id,body,created_at,request_id,request_hash)
+               VALUES (1,'Keep this comment','now','original',zeroblob(32));"
+        )?;
+        apply(&mut db)?;
+        apply(&mut db)?;
+        assert!(!crate::task_by_id(&db, 1)?.requires_launch_id);
+        assert!(
+            db.prepare("SELECT 1 FROM pending_agent_launches WHERE task_id=1 AND agent='Cursor'")?
+                .exists([])?
+        );
+        let notes = crate::comments::page(&db, 1, None)?;
+        assert_eq!(notes.items[0].body, "Keep this comment");
+        assert!(notes.items[0].previous_session_url.is_none());
+        assert!(!db.prepare("PRAGMA foreign_key_check")?.exists([])?);
+        Ok(())
+    }
+
+    #[test]
+    fn inbox_upgrade_does_not_reclassify_existing_planning_tasks() -> Result<()> {
+        let mut db = legacy_database(29)?;
+        db.execute_batch(
+            "INSERT INTO tasks (title,description,criteria_json,status,created_at,updated_at)
+             VALUES ('Existing','','[]','planned','now','now');",
+        )?;
+        apply(&mut db)?;
+        assert!(!crate::task_by_id(&db, 1)?.in_inbox);
+        db.execute("INSERT INTO task_inbox VALUES (1)", [])?;
+        apply(&mut db)?;
+        assert!(crate::task_by_id(&db, 1)?.in_inbox);
+        assert!(!db.prepare("PRAGMA foreign_key_check")?.exists([])?);
+        Ok(())
+    }
+
+    #[test]
+    fn unblock_upgrade_preserves_edges_without_guessing_past_transitions() -> Result<()> {
+        let mut db = legacy_database(30)?;
+        db.execute_batch(
+            "INSERT INTO tasks (title,description,criteria_json,status,created_at,updated_at)
+             VALUES ('Complete','','[]','done','now','now'),
+                    ('Dependent','','[]','planned','now','now');
+             INSERT INTO task_dependencies VALUES (2,1);",
+        )?;
+        apply(&mut db)?;
+        assert!(
+            db.prepare("SELECT 1 FROM task_dependencies WHERE task_id=2 AND blocker_id=1")?
+                .exists([])?
+        );
+        assert!(!db.prepare("SELECT 1 FROM task_unblocks")?.exists([])?);
+        db.execute("UPDATE tasks SET status='planned' WHERE id=1", [])?;
+        db.execute("UPDATE tasks SET status='done' WHERE id=1", [])?;
+        apply(&mut db)?;
+        assert!(
+            db.prepare("SELECT 1 FROM task_unblocks WHERE task_id=2 AND blocker_id=1")?
+                .exists([])?
+        );
+        assert!(!db.prepare("PRAGMA foreign_key_check")?.exists([])?);
         Ok(())
     }
 

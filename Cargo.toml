@@ -8,8 +8,8 @@ repository = "https://github.com/wjqburning/signoff-board"
 
 [features]
 default = ["desktop", "mcp"]
-desktop = ["dep:cc", "dep:open", "dep:reqwest", "dep:tauri", "dep:tauri-build", "dep:tokio"]
-mcp = ["dep:open", "dep:reqwest", "dep:rmcp", "dep:schemars", "dep:tokio"]
+desktop = ["dep:cc", "dep:csv", "dep:open", "dep:reqwest", "dep:tauri", "dep:tauri-build", "dep:tauri-plugin-global-shortcut", "dep:tokio"]
+mcp = ["dep:csv", "dep:image", "dep:regex", "dep:open", "dep:reqwest", "dep:rmcp", "dep:schemars", "dep:tokio"]
 
 [[bin]]
 name = "signoff-board"
@@ -23,6 +23,9 @@ required-features = ["mcp"]
 
 [dependencies]
 base64 = "0.23"
+csv = { version = "1.4", optional = true }
+image = { version = "0.25", optional = true, default-features = false, features = ["png", "jpeg", "webp"] }
+regex = { version = "1", optional = true }
 dirs = "7"
 tempfile = "3"
 open = { version = "5.4", optional = true }
@@ -40,6 +43,7 @@ schemars = { version = "1", optional = true }
 tokio = { version = "1", optional = true, features = ["macros", "process", "rt-multi-thread", "sync", "time"] }
 
 tauri = { version = "2.13", optional = true, default-features = false, features = ["wry", "custom-protocol", "x11", "dbus"] }
+tauri-plugin-global-shortcut = { version = "2.4.1", optional = true }
 
 [build-dependencies]
 cc = { version = "1", optional = true }

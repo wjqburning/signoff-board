@@ -48,8 +48,12 @@ document.getElementById("retry").textContent = shellText("Retry", "重试");
 let hostOrigin = null;
 let requestId = 0;
 let current = null;
+let shortcutError;
+let quickTaskRequested = false;
 let updating = false;
+const pollIntervalMs = 4000;
 let pollTimer;
+let cardVisibility;
 let stopped = false;
 const pending = new Map();
 const hostColors = [
@@ -102,7 +106,12 @@ window.addEventListener("message", event => {
     const result = response.params;
     const {card: target, summary} = result?.structuredContent ?? {};
     const validId = id => Number.isSafeInteger(id) && id > 0;
-    const valid = target && (target.kind === "ready" ||
+    const valid = target && (["ready", "queue", "agent_status"].includes(target.kind) ||
+      (target.kind === "new_task" && (target.sentence === undefined ||
+        (typeof target.sentence === "string" && target.sentence.length <= 1000)) &&
+        /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(summary?.request_id)) ||
+      (target.kind === "verify_defect" && validId(target.id) &&
+        Number.isSafeInteger(summary?.edit_revision) && summary.edit_revision >= 0) ||
       (target.kind === "plan" && /^\d{4}-\d{2}-\d{2}$/.test(target.date)) ||
       (["project", "task", "defect", "review"].includes(target.kind) && validId(target.id) &&
         (target.kind !== "review" || validId(summary?.verification_id))));
@@ -110,8 +119,18 @@ window.addEventListener("message", event => {
       cardError(result?.isError && result.content?.find(item => item.type === "text")?.text);
       return;
     }
-    card = target.kind === "review" ? {...target, verificationId: summary.verification_id} : target;
-    void refresh();
+    card = target.kind === "review" ? {...target, verificationId: summary.verification_id} :
+      target.kind === "verify_defect" ? {...target, revision: summary.edit_revision} :
+      target.kind === "new_task" ? {...target, requestId: summary.request_id} : target;
+    void refresh().then(() => {
+      if (stopped || !["agent_status", "queue"].includes(card.kind)) return;
+      // Historical cards may stay mounted well outside the chat viewport.
+      cardVisibility = new IntersectionObserver(entries => {
+        clearInterval(pollTimer);
+        if (entries.at(-1).isIntersecting && !stopped) pollTimer = setInterval(poll, pollIntervalMs);
+      });
+      cardVisibility.observe(document.documentElement);
+    });
     return;
   }
   if (response.method === "ping" && "id" in response) {
@@ -120,6 +139,7 @@ window.addEventListener("message", event => {
   }
   if (response.method === "ui/resource-teardown" && "id" in response) {
     stopped = true;
+    cardVisibility?.disconnect();
     clearInterval(pollTimer);
     clearTimeout(cardTimeout);
     current?.view.dispose();
@@ -219,6 +239,7 @@ function loadView(source, draftScope) {
     card,
     draftScope,
     root,
+    shortcutError,
     tool,
     openLink,
     reload: refresh,
@@ -248,13 +269,17 @@ async function refresh() {
       candidate = loadView(html, inline ? draft_scope : undefined);
       await candidate.view.refresh();
       if (stopped) return candidate.view.dispose();
-      current?.view.dispose?.();
+      current?.view.dispose();
       current?.style.remove();
       document.head.append(candidate.style);
       app.replaceChildren(candidate.root);
       current = candidate;
       candidate = null;
       window.scrollTo(scrollX, scrollY);
+      if (quickTaskRequested) {
+        quickTaskRequested = false;
+        current.view.quickTask();
+      }
     } else {
       await current.view.refresh();
     }
@@ -285,13 +310,24 @@ function poll() {
 
 try {
   if (!invoke) await connect();
+  else {
+    try {
+      const channel = new globalThis.__TAURI__.core.Channel();
+      channel.onmessage = () => {
+        if (current) current.view.quickTask();
+        else quickTaskRequested = true;
+      };
+      await invoke("ui_register_quick_task", {channel});
+    } catch (error) {
+      shortcutError = String(error);
+    }
+  }
   document.getElementById("retry").addEventListener("click", refresh);
   if (inline) {
-    // A chat can contain many cards. Update on explicit refresh and user actions only.
     if (!card && !stopped) cardTimeout = setTimeout(() => cardError(), 15000);
   } else await refresh();
   if (!inline && !stopped) {
-    pollTimer = setInterval(poll, 4000);
+    pollTimer = setInterval(poll, pollIntervalMs);
     document.addEventListener("visibilitychange", poll);
   }
 } catch (error) {

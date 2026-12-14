@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import { errorMessage, lanes, type Task, type TaskReference, type TaskRelations, type Tool } from "./contract";
+import { errorMessage, taskStatusLabel, type Task, type TaskReference, type TaskRelations, type Tool } from "./contract";
+import { DependencyGraph } from "./task-graph";
 import { DetailActionPanel } from "./detail-action";
 import { useI18n } from "./i18n";
 import { CloseIcon, PlusIcon } from "./icons";
@@ -10,7 +11,7 @@ function RelationLabel({ task }: { task: TaskReference }) {
     <span className="relation-title"><span className="task-id">#{task.id}</span> {task.title}</span>
     <span className="task-status" data-status={task.status}>
       <span className="status-dot" aria-hidden />
-      {t(lanes.find(([status]) => status === task.status)![1])}
+      {t(taskStatusLabel(task))}
     </span>
   </>;
 }
@@ -110,9 +111,8 @@ export function TaskRelationships({ task, relations, tool, onOpenTask, onAddSubt
     </li>)}</ul>;
   }
 
-  if (task.archived_at && !relations.parent && !relations.children.length && !relations.prerequisites.length) return null;
-
   return <div className="task-relationships">
+    <DependencyGraph key={task.id} task={task} tool={tool} onOpenTask={onOpenTask} />
     {relations.parent && <section className="detail-section">
       <h3>{t("Parent task")}</h3>
       {taskRows([relations.parent])}

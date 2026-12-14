@@ -11,11 +11,12 @@ interface Props {
   openLink: OpenLink;
   maxLength: number;
   required?: boolean;
+  placeholder?: string;
   defaultValue?: string;
   onChange?: ChangeEventHandler<HTMLTextAreaElement>;
 }
 
-export function MarkdownField({ label, name, tool, openLink, maxLength, required, defaultValue, onChange }: Props) {
+export function MarkdownField({ label, name, tool, openLink, maxLength, required, placeholder, defaultValue, onChange }: Props) {
   const { t, diagnostic } = useI18n();
   const id = useId();
   const textarea = useRef<HTMLTextAreaElement>(null);
@@ -63,7 +64,7 @@ export function MarkdownField({ label, name, tool, openLink, maxLength, required
         </button>
       </div>
       <textarea id={id} ref={textarea} name={name} maxLength={maxLength} required={required}
-        defaultValue={defaultValue} onInput={edit} onChange={onChange} hidden={preview !== null} />
+        defaultValue={defaultValue} placeholder={placeholder} onInput={edit} onChange={onChange} hidden={preview !== null} />
       <div className="markdown-preview" id={`${id}-preview`} hidden={!preview}>
         {preview === "loading" ? <p role="status">{t("Loading…")}</p> : preview &&
           <LinkArea openLink={openLink} report={setMessage}><Markdown html={preview.html} /></LinkArea>}

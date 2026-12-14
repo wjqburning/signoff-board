@@ -1,12 +1,13 @@
 import * as Tooltip from "@radix-ui/react-tooltip";
 import type { ReactNode } from "react";
 import type { PendingCounts, RecordLayout, ViewPage, ViewScope } from "./contract";
-import { ArchiveIcon, BoardIcon, BrandMark, BugIcon, CalendarIcon, CardsIcon, ListIcon, ClockIcon, DashboardIcon, FolderIcon, PlusIcon, RefreshIcon, SearchIcon, SelectTasksIcon, SettingsIcon, WeekIcon } from "./icons";
+import { ArchiveIcon, BoardIcon, BrandMark, BugIcon, CalendarIcon, CardsIcon, ListIcon, ClockIcon, DashboardIcon, FolderIcon, InboxIcon, PlusIcon, QuickTaskIcon, RefreshIcon, SearchIcon, SelectTasksIcon, SettingsIcon, WeekIcon } from "./icons";
 import { useI18n } from "./i18n";
 
 const viewGroups = [
   [
     { view: "dashboard", id: "toggle-dashboard", label: "Dashboard", Icon: DashboardIcon },
+    { view: "inbox", id: "toggle-inbox", label: "Inbox", Icon: InboxIcon },
     { view: "board", id: "toggle-board", label: "Board", Icon: BoardIcon },
     { view: "today", id: "toggle-today", label: "Today", Icon: ClockIcon },
     { view: "week", id: "toggle-week", label: "This week", Icon: WeekIcon },
@@ -21,7 +22,7 @@ const viewGroups = [
 
 export type BoardDestination = (typeof viewGroups)[number][number]["view"];
 
-const primaryLabels = ["New task", "New project", "New defect", "Resume draft"] as const;
+const primaryLabels = ["Add to inbox", "New task", "New project", "New defect", "Resume draft"] as const;
 
 interface ToolbarAction {
   id: string;
@@ -54,7 +55,8 @@ function UtilityButton({ id, label, disabled, onClick, active, controls, busy, s
   </Tooltip.Root>;
 }
 
-export function BoardToolbar({ pending, selection, layout, onLayout, activeView, navigationDisabled, refreshing, refreshDisabled, onNavigate, onSettings, onSearch, onRefresh, primary }: {
+export function BoardToolbar({ children, pending, selection, layout, onLayout, activeView, navigationDisabled, refreshing, refreshDisabled, onNavigate, onSettings, onSearch, onQuickTask, onRefresh, primary }: {
+  children: ReactNode;
   pending?: PendingCounts;
   selection?: { active: boolean; toggle: () => void };
   layout?: RecordLayout;
@@ -66,6 +68,7 @@ export function BoardToolbar({ pending, selection, layout, onLayout, activeView,
   onNavigate: (destination: BoardDestination) => void;
   onSettings: () => void;
   onSearch: () => void;
+  onQuickTask: () => void;
   onRefresh: () => void;
   primary?: ToolbarPrimaryAction;
 }) {
@@ -81,8 +84,8 @@ export function BoardToolbar({ pending, selection, layout, onLayout, activeView,
       {viewGroups.map((group) => (
         <div key={group[0].view} className="board-view-group">
           {group.map(({ view, id, label, Icon }) => {
-            const count = view === "board" ? pending?.review : view === "defects" ? pending?.defects : 0;
-            const hint = count ? t(view === "board" ? "{count} tasks awaiting human review" : "{count} defects awaiting confirmation", { count }) : undefined;
+            const count = view === "inbox" ? pending?.inbox : view === "board" ? pending?.review : view === "defects" ? pending?.defects : 0;
+            const hint = count ? t(view === "inbox" ? "{count} tasks to sort" : view === "board" ? "{count} tasks awaiting human review" : "{count} defects awaiting confirmation", { count }) : undefined;
             const active = activeView === view || (view === "projects" && activeView === "project-detail");
             const panel = view === "projects" ? (activeView === "project-detail" ? "project-detail-page" : "project-page")
               : view === "defects" ? "defect-page" : view === "dashboard" ? "dashboard" : "lanes";
@@ -115,6 +118,9 @@ export function BoardToolbar({ pending, selection, layout, onLayout, activeView,
             <SelectTasksIcon />
           </UtilityButton>
         </div>
+        <UtilityButton id="quick-task" label={t("Quick task")} onClick={onQuickTask} disabled={navigationDisabled}>
+          <QuickTaskIcon />
+        </UtilityButton>
         <UtilityButton id="global-search" label={`${t("Global search")} (⌘K)`} onClick={onSearch}
           disabled={navigationDisabled} active={activeView === "search"} shortcut="Meta+k Control+k">
           <SearchIcon />
@@ -144,5 +150,6 @@ export function BoardToolbar({ pending, selection, layout, onLayout, activeView,
         </button>}
       </div>
     </div>
+    {children}
   </header>;
 }

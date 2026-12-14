@@ -22,6 +22,25 @@ fn formatting_keeps_list_nesting_code_and_links() {
 }
 
 #[test]
+fn report_tables_render_formatted_cells_without_active_html() {
+    let html = to_html(
+        "| Check | Result |\n| --- | --- |\n| `build` | **OK** |\n| <script>alert(1)</script> | [x](javascript:bad) |",
+    );
+    assert!(
+        html.contains("<table>") && html.contains("<th>Check</th>"),
+        "{html}"
+    );
+    assert!(
+        html.contains("<code>build</code>") && html.contains("<strong>OK</strong>"),
+        "{html}"
+    );
+    assert!(
+        !html.contains("<script") && !html.contains("href="),
+        "{html}"
+    );
+}
+
+#[test]
 fn html_images_and_non_web_links_are_kept_as_inert_text() {
     let html = to_html(
         "<b>Literal HTML</b>\n\n[unsafe](javascript:void%280%29) [relative](README.md) [local](file:///tmp/test)\n\n![diagram](https://example.com/image.png)\n\n[unsafe again](java&#115;cript:void%280%29)",

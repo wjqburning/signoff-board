@@ -50,9 +50,9 @@ export function TaskColumn({ planDate, drop, column, onTask, onMore, busy, scope
   const archive = scope === "archive";
   const period = isDuePeriod(key) ? key : undefined;
   const otherPlan = planDate !== today ? planDate : undefined;
-  const label = otherPlan ? t("Plan for {date}", { date: otherPlan }) : date ? weekDateFormats[locale].format(new Date(`${date}T00:00:00Z`)) : t(archive ? "Archived tasks" :
+  const label = scope === "inbox" ? t("Inbox") : otherPlan ? t("Plan for {date}", { date: otherPlan }) : date ? weekDateFormats[locale].format(new Date(`${date}T00:00:00Z`)) : t(archive ? "Archived tasks" :
     period ? todayLanes[period][0] : lanes.find(([status]) => status === key)![1]);
-  const laneStatus = date ? (date < today ? "overdue" : date === today ? "due_today" : undefined) : key;
+  const laneStatus = scope === "calendar" ? undefined : date ? (date < today ? "overdue" : date === today ? "due_today" : undefined) : key;
   return (
     <section className="lane" data-drop={drop?.target === key ? "true" : undefined} data-status={laneStatus} data-date={date} aria-label={label}>
       <div className="lane-header">
@@ -63,7 +63,8 @@ export function TaskColumn({ planDate, drop, column, onTask, onMore, busy, scope
         <span className="lane-count" aria-hidden>{page.items.length}{cursor !== null ? "+" : ""}</span>
       </div>
       {!page.items.length && <p className="lane-empty">{t(archive ? "No archived tasks match this view." :
-        scope === "calendar" ? "No unfinished tasks due on this day." :
+        scope === "inbox" ? "No items here. Save an idea from Quick task or clear the filters." :
+        scope === "calendar" ? "No unfinished tasks planned or due on this day." :
         period && !otherPlan ? todayLanes[period][1] : "No tasks")}</p>}
       {page.items.length > 0 && (
         <div className="lane-cards">
@@ -77,7 +78,7 @@ export function TaskColumn({ planDate, drop, column, onTask, onMore, busy, scope
             return <article className="archive-card" key={task.id} aria-label={task.title}>
               {card}
               <div className="actions archive-card-actions">
-                <ArchiveTaskButtons archived selection={selected} idSuffix={idSuffix} pending={archiveControls.pending}
+                <ArchiveTaskButtons task={task} selection={selected} idSuffix={idSuffix} pending={archiveControls.pending}
                   onSelect={(action) => setArchiveSelection(action ? { taskId: task.id, selection: { action, revision } } : null)} />
               </div>
               {selected && <ArchiveTaskConfirmation key={selected.action} selection={selected} task={task} idSuffix={idSuffix}

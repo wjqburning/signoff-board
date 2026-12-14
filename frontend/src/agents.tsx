@@ -1,5 +1,5 @@
 import { createContext, useContext, useState, type ReactNode } from "react";
-import { errorMessage, type AgentClient, type Commands, type Handoff, type LaunchMode, type Tool } from "./contract";
+import { errorMessage, type AgentLaunch, type TransferDetails, type AgentClient, type Commands, type Handoff, type LaunchMode, type Tool } from "./contract";
 import { Choice } from "./controls";
 import { useI18n } from "./i18n";
 
@@ -120,41 +120,80 @@ export function AgentSettings({ tool }: { tool: Tool }) {
   </section>;
 }
 
+export async function copyInstructions(prompt: string) {
+  try {
+    await navigator.clipboard.writeText(prompt);
+    return true;
+  } catch {
+    // Restricted hosts still get a selectable prompt.
+    return false;
+  }
+}
+
 export function useHandoff(tool: Tool) {
   const { locale } = useI18n();
   const { client, mode } = useAgent();
   const [override, setOverride] = useState<Client>();
   const selected = override ?? client;
-  const [result, setResult] = useState<{ revision: number; id: number; handoff: Handoff; copied: boolean }>();
-  async function start(task: { id: number; edit_revision: number }) {
+  const [result, setResult] = useState<{ revision: number; id: number; handoff: Handoff; copied: boolean; error: string | null }>();
+  const method = override ? modeFor(override) : mode;
+  async function start(task: { id: number; edit_revision: number }, transfer?: TransferDetails) {
     setResult(undefined);
-    const method = override ? modeFor(override) : mode;
-    const handoff = await tool("ui_start_agent_task", { task_id: task.id, expected_revision: task.edit_revision,
-      locale, mode: method === "open" ? { open: selected.value } : { copy: selected.value } });
-    let copied = false;
-    if (handoff.kind === "prompt") {
-      try { await navigator.clipboard.writeText(handoff.prompt); copied = true; }
-      catch { /* The read-only prompt below remains selectable in restricted hosts. */ }
-    }
-    setResult({ revision: task.edit_revision, id: task.id, handoff, copied });
+    const launch: AgentLaunch = { task_id: task.id, expected_revision: task.edit_revision,
+      locale, mode: method === "open" ? { open: selected.value } : { copy: selected.value } };
+    const { revision, handoff, open_error } = transfer
+      ? await tool("ui_transfer_agent_task", { transfer: { ...launch, ...transfer } })
+      : { revision: task.edit_revision, handoff: await tool("ui_start_agent_task", launch), open_error: null };
+    const copied = handoff.kind === "prompt" && await copyInstructions(handoff.prompt);
+    setResult({ revision, id: task.id, handoff, copied, error: open_error });
   }
   function select(value: string) {
     setOverride(clientFor(value));
     setResult(undefined);
   }
-  return { selected, select, start, result };
+  return { selected, method, select, start, result };
 }
 
 export function HandoffNotice({ result, task }: {
   result: ReturnType<typeof useHandoff>["result"]; task: { id: number; edit_revision: number };
 }) {
-  const { t } = useI18n();
+  const { t, diagnostic } = useI18n();
   if (!result || result.id !== task.id || result.revision !== task.edit_revision) return null;
   if (result.handoff.kind === "draft") return <p className="muted" role="status">{t("Send the draft in Codex to link this chat to the task.")}</p>;
+  return <>
+    {result.error && <p className="error" role="alert">{t("Transfer saved. Open the client manually.")} {diagnostic(result.error)}</p>}
+    <PromptNotice prompt={result.handoff.prompt} copied={result.copied} />
+  </>;
+}
+
+export function PromptNotice({ prompt, copied, label }: { prompt: string; copied: boolean; label?: string }) {
+  const { t } = useI18n();
   return <div className="handoff-notice">
-    <p role="status">{t(result.copied ? "Copied. Paste into the agent chat." : "Select and copy the instructions below.")}</p>
-    <details open={!result.copied}><summary>{t("Task instructions")}</summary>
-      <textarea aria-label={t("Task instructions")} value={result.handoff.prompt} rows={5} readOnly onFocus={e => e.currentTarget.select()} />
+    <p role="status">{t(copied ? "Copied. Paste into the agent chat." : "Select and copy the instructions below.")}</p>
+    <details open={!copied}><summary>{label ?? t("Task instructions")}</summary>
+      <textarea aria-label={label ?? t("Task instructions")} value={prompt} rows={5} readOnly onFocus={e => e.currentTarget.select()} />
     </details>
+  </div>;
+}
+
+export function PreparationPrompt({ kind, item, disabled }: {
+  kind: "task" | "defect"; item: { id: number; edit_revision: number }; disabled: boolean;
+}) {
+  const { t } = useI18n();
+  const [result, setResult] = useState<{ prompt: string; copied: boolean }>();
+  const target = t(kind === "task" ? "Planning task #{id}" : "Pending defect #{id}", { id: item.id });
+  const prompt = t("Read {target} in Signoff Board. Stop if edit_revision is no longer {revision}. Propose a Markdown plan with prepare_task. Keep existing criteria and prerequisites, adding only what is needed. Ask for confirmation through MCP. On approval, reread the returned task, claim it if unblocked, work within scope and show the review card after verification. If blocked, report what is missing. Never create a replacement or bypass confirmation.",
+    { target, revision: item.edit_revision });
+  return <div className="preparation-prompt">
+    <div className="actions">
+      <button type="button" disabled={disabled}
+        onClick={async () => setResult({ prompt, copied: await copyInstructions(prompt) })}>
+        {t(kind === "defect" ? "Copy repair request" : "Copy preparation request")}
+      </button>
+      <span className="muted">{t(kind === "defect"
+        ? "Send to your agent. Confirm the plan to convert this defect and make the repair Ready."
+        : "Send to your agent. Confirm the plan to make this task Ready.")}</span>
+    </div>
+    {result?.prompt === prompt && <PromptNotice prompt={prompt} copied={result.copied} />}
   </div>;
 }

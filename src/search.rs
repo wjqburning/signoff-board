@@ -13,6 +13,7 @@ pub enum SearchHit {
         project: Option<String>,
         status: Status,
         archived: bool,
+        in_inbox: bool,
     },
     Defect {
         id: i64,
@@ -63,7 +64,8 @@ impl Store {
              )
              SELECT m.kind, m.id, coalesce(t.title, d.title, p.name), p.name,
                     CASE WHEN m.kind = 'defect' THEN (SELECT status FROM defect_overview WHERE id = m.id)
-                         ELSE t.status END, t.archived_at IS NOT NULL, p.repository
+                         ELSE t.status END, t.archived_at IS NOT NULL, p.repository,
+                    t.id IN (SELECT task_id FROM task_inbox)
              FROM matches m
              LEFT JOIN tasks t ON m.kind = 'task' AND t.id = m.id
              LEFT JOIN defects d ON m.kind = 'defect' AND d.id = m.id
@@ -90,6 +92,7 @@ impl Store {
                                 .parse()
                                 .map_err(|e| column_error(4, e))?,
                             archived: row.get(5)?,
+                            in_inbox: row.get(7)?,
                         }),
                         "defect" => Ok(SearchHit::Defect {
                             id,

@@ -26,7 +26,8 @@ pub fn events(source: &str) -> Vec<Event<'_>> {
 
 fn parsed_events(source: &str) -> impl Iterator<Item = Event<'_>> {
     let mut linked = false;
-    let options = Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS;
+    let options =
+        Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS | Options::ENABLE_TABLES;
     Parser::new_ext(source, options).filter_map(move |event| match event {
         // Descriptions can come from an Agent. Render raw HTML and image alt text
         // as text so the widget cannot execute HTML or fetch embedded images.
@@ -55,6 +56,36 @@ fn parsed_events(source: &str) -> impl Iterator<Item = Event<'_>> {
         Event::SoftBreak => Some(Event::HardBreak),
         _ => Some(event),
     })
+}
+
+// Compact rows and quotes must stay plain text even when the source includes links.
+pub(crate) fn excerpt(source: &str, limit: usize) -> String {
+    let mut text = String::new();
+    for event in parsed_events(source) {
+        match event {
+            Event::Text(value) | Event::Code(value) => text.push_str(&value),
+            Event::TaskListMarker(done) => text.push_str(if done { "☑ " } else { "☐ " }),
+            Event::HardBreak
+            | Event::Rule
+            | Event::End(
+                TagEnd::Paragraph
+                | TagEnd::Heading(_)
+                | TagEnd::Item
+                | TagEnd::TableCell
+                | TagEnd::CodeBlock,
+            ) => text.push(' '),
+            _ => {}
+        }
+        if text.len() > 4 * limit {
+            break;
+        }
+    }
+    text.split_whitespace()
+        .collect::<Vec<_>>()
+        .join(" ")
+        .chars()
+        .take(limit)
+        .collect()
 }
 
 pub fn to_html(source: &str) -> String {

@@ -61,7 +61,7 @@ pub(super) fn draft(launch: &AgentLaunch, locale: BoardLocale) -> (String, Strin
                     "Read this chat’s UUID from CODEX_THREAD_ID in your command environment. ",
                     "Call the Signoff Board MCP tool link_codex_session with task_id {}, launch_id {}, and thread_id set to that UUID. ",
                     "Stop if linking fails. Use the task returned by the tool as the current brief. ",
-                    "Then claim the task through Signoff Board and record progress and verification there. Before verifying, refresh get_task and check for requirements_change. Include observed files, commits and tests in verification.\n"
+                    "Then call claim_task with the same launch_id and a fresh claim_id (UUID v4) and record progress and verification there. Before verifying, refresh get_task and check for requirements_change. Include observed files, commits and tests in verification.\n"
                 ),
                 task.id, task.title, task.id, launch_id
             ),
@@ -76,7 +76,7 @@ pub(super) fn draft(launch: &AgentLaunch, locale: BoardLocale) -> (String, Strin
                     "从命令环境中的 CODEX_THREAD_ID 读取当前会话的 UUID。",
                     "调用 Signoff Board MCP 工具 link_codex_session，传入 task_id {}、launch_id {}，并将 thread_id 设为这个 UUID。",
                     "如果关联失败，请停止。以工具返回的任务内容为准。",
-                    "然后通过 Signoff Board 领取任务、记录进度并提交验收。验收前重新调用 get_task，核对 requirements_change。提交验收时用 files、commits 和 tests 记录实际改动和测试结果。\n"
+                    "然后调用 claim_task，传入同一个 launch_id 和新生成的 UUID v4 作为 claim_id，记录进度并提交验收。验收前重新调用 get_task，核对 requirements_change。提交验收时用 files、commits 和 tests 记录实际改动和测试结果。\n"
                 ),
                 task.id, task.title, task.id, launch_id
             ),
@@ -85,6 +85,7 @@ pub(super) fn draft(launch: &AgentLaunch, locale: BoardLocale) -> (String, Strin
             "请从 MCP 工具的返回结果读取完整任务描述和验收条件。",
         ),
     };
+    let instructions = format!("{instructions}{}\n", super::reporting_instructions(locale));
     let mut prompt = format!(
         "{instructions}\n## {description}\n{}\n\n## {criteria}\n",
         task.description

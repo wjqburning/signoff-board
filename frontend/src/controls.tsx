@@ -1,9 +1,16 @@
 import * as Select from "@radix-ui/react-select";
 import { getNonce } from "get-nonce";
 import { useId, type MouseEvent, type ReactNode } from "react";
-import { errorMessage, type OpenLink } from "./contract";
+import { environmentBranch, errorMessage, type OpenLink, type Project } from "./contract";
 import { useI18n } from "./i18n";
 import { CheckIcon, ChevronDownIcon } from "./icons";
+
+export function EnvironmentChips({ project }: { project: Project }) {
+  return project.target_environments.map(name => {
+    const branch = environmentBranch(project, name);
+    return <span key={name} className="card-chip">{name}{branch && " → " + branch}</span>;
+  });
+}
 
 export interface ChoiceItem {
   value: string;
@@ -55,6 +62,10 @@ export function Markdown({ html, className = "", inline = false }: { html: strin
   return <Tag className={`markdown ${className}`} dangerouslySetInnerHTML={{ __html: html }} />;
 }
 
+export function contextLink(value: string | null | undefined) {
+  return value && /^(https?:\/\/|codex:\/\/threads\/)/i.test(value) ? value : null;
+}
+
 export function LinkArea({ children, openLink, report }: {
   children: ReactNode; openLink: OpenLink; report: (message: string) => void;
 }) {
@@ -102,10 +113,10 @@ export function PlannedDate({ date, today }: { date: string; today: string }) {
   </time>;
 }
 
-export function Deadline({ date, today, completed }: { date: string; today: string; completed: boolean }) {
+export function Deadline({ date, today, closed }: { date: string; today: string; closed: boolean }) {
   const { t, locale } = useI18n();
   const formatted = dateFormats[locale].format(new Date(`${date}T00:00:00Z`));
-  const timing = completed || date > today ? undefined : date < today ? "overdue" : "due_today";
+  const timing = closed || date > today ? undefined : date < today ? "overdue" : "due_today";
   const label = t("Due {date}", { date: formatted });
   return <time className="card-chip task-deadline" dateTime={date} data-timing={timing} title={label}>
     {timing === "due_today" ? t("Due today") : timing === "overdue" ? `${t("Overdue")} · ${formatted}` : label}

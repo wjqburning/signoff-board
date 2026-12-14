@@ -10,6 +10,9 @@ pub enum Alert {
     Defect,
     Due,
     Quiet,
+    Overdue,
+    Unblocked,
+    Interrupted,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -21,16 +24,38 @@ struct Checkpoint {
     due: Vec<i64>,
     #[serde(default)]
     quiet_events: Vec<i64>,
+    #[serde(default)]
+    overdue: Vec<i64>,
+    #[serde(default)]
+    unblock_id: i64,
+    #[serde(default)]
+    interrupted_event_id: Option<i64>,
 }
 
-fn high_water(connection: &Connection) -> Result<(i64, i64)> {
+fn high_water(connection: &Connection) -> Result<(i64, i64, i64)> {
     // AUTOINCREMENT sequences never move back when the last archived task is deleted.
     Ok(connection.query_row(
         "SELECT coalesce((SELECT seq FROM sqlite_sequence WHERE name='task_events'), 0),
-                coalesce((SELECT seq FROM sqlite_sequence WHERE name='defects'), 0)",
+                coalesce((SELECT seq FROM sqlite_sequence WHERE name='defects'), 0),
+                coalesce((SELECT seq FROM sqlite_sequence WHERE name='task_unblocks'), 0)",
         [],
-        |row| Ok((row.get(0)?, row.get(1)?)),
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
     )?)
+}
+
+fn due_ids(db: &Connection, period: DuePeriod, date: &str, sent: &[i64]) -> Result<Vec<i64>> {
+    let sql = format!(
+        "SELECT t.id FROM tasks t WHERE {} AND t.id NOT IN (SELECT value FROM json_each(:sent))
+         ORDER BY t.id LIMIT 100",
+        period.filter()
+    );
+    Ok(db
+        .prepare(&sql)?
+        .query_map(
+            named_params! { ":selection": date, ":sent": serde_json::to_string(sent)? },
+            |r| r.get(0),
+        )?
+        .collect::<rusqlite::Result<_>>()?)
 }
 
 impl Store {
@@ -84,7 +109,8 @@ impl Store {
         if state.enabled != enabled {
             if enabled {
                 // Subscribe to new submissions and reports, not the backlog.
-                (state.event_id, state.defect_id) = high_water(&self.connect()?)?;
+                (state.event_id, state.defect_id, state.unblock_id) = high_water(&self.connect()?)?;
+                state.interrupted_event_id = Some(state.event_id);
             }
             state.enabled = enabled;
             self.save_checkpoint(&state)?;
@@ -106,7 +132,27 @@ impl Store {
         }
         let mut connection = self.connect()?;
         let tx = connection.transaction()?;
-        let (event_id, defect_id) = high_water(&tx)?;
+        let (event_id, defect_id, unblock_id) = high_water(&tx)?;
+        let previous_event = *state.interrupted_event_id.get_or_insert(state.event_id);
+        let interrupted = if event_id > previous_event {
+            tx.query_row(
+                "SELECT count(*) FROM current_agent_activity WHERE state='interrupted' AND event_id > ?1",
+                [previous_event], |r| r.get::<_,i64>(0),
+            )?
+        } else {
+            0
+        };
+        let unblocked = if unblock_id > state.unblock_id {
+            tx.query_row(
+                "SELECT count(*) FROM task_unblocks u WHERE u.id > ?1
+                 AND NOT EXISTS (SELECT 1 FROM pending_agent_launches WHERE task_id=u.task_id)
+                 AND NOT EXISTS (SELECT 1 FROM task_inbox WHERE task_id=u.task_id)",
+                [state.unblock_id],
+                |r| r.get::<_, i64>(0),
+            )?
+        } else {
+            0
+        };
         let reviews = if event_id > state.event_id {
             tx.query_row(
                 "SELECT count(*) FROM tasks
@@ -130,25 +176,14 @@ impl Store {
         if today != state.date {
             state.date = today;
             state.due.clear();
+            state.overdue.clear();
         }
-        let due_query = format!(
-            "SELECT t.id FROM tasks t WHERE {} AND t.id NOT IN (SELECT value FROM json_each(:sent))
-             ORDER BY t.id LIMIT 100",
-            DuePeriod::DueToday.filter()
-        );
-        let due = tx.prepare(&due_query)?
-            .query_map(
-                named_params! { ":selection": &state.date, ":sent": serde_json::to_string(&state.due)? },
-                |r| r.get::<_, i64>(0),
-            )?
-            .collect::<rusqlite::Result<Vec<_>>>()?;
+        let due = due_ids(&tx, DuePeriod::DueToday, &state.date, &state.due)?;
+        let overdue = due_ids(&tx, DuePeriod::Overdue, &state.date, &state.overdue)?;
         // A progress event starts a new quiet interval. Human edits do not reset it.
         let quiet = tx
             .prepare(
-                "SELECT e.id FROM tasks t JOIN task_events e ON e.id=(
-            SELECT id FROM task_events WHERE task_id=t.id ORDER BY id DESC LIMIT 1)
-            WHERE t.status='in_progress' AND t.agent IS NOT NULL
-              AND datetime(e.created_at)<=datetime('now','-1 hour') ORDER BY e.id",
+                "SELECT event_id FROM current_agent_activity WHERE state='unknown' ORDER BY event_id",
             )?
             .query_map([], |r| r.get::<_, i64>(0))?
             .collect::<rusqlite::Result<Vec<_>>>()?;
@@ -180,6 +215,25 @@ impl Store {
                 send(Alert::Defect, defects)?;
             }
             state.defect_id = defect_id;
+            self.save_checkpoint(&state)?;
+        }
+        if event_id != previous_event {
+            if interrupted > 0 {
+                send(Alert::Interrupted, interrupted)?;
+            }
+            state.interrupted_event_id = Some(event_id);
+            self.save_checkpoint(&state)?;
+        }
+        if unblock_id != state.unblock_id {
+            if unblocked > 0 {
+                send(Alert::Unblocked, unblocked)?;
+            }
+            state.unblock_id = unblock_id;
+            self.save_checkpoint(&state)?;
+        }
+        if !overdue.is_empty() {
+            send(Alert::Overdue, overdue.len() as i64)?;
+            state.overdue.extend(overdue);
             self.save_checkpoint(&state)?;
         }
         if !due.is_empty() {
@@ -220,6 +274,24 @@ mod tests {
             store.deliver_notifications(|_, _| panic!("duplicate"))?;
             store.progress(task.id, &claim, &Uuid::new_v4().to_string(), "working")?;
         }
+        for state in [
+            crate::ProgressState::WaitingInput,
+            crate::ProgressState::Blocked,
+            crate::ProgressState::Failed,
+        ] {
+            store.report_progress(
+                task.id,
+                &claim,
+                &Uuid::new_v4().to_string(),
+                "Need help",
+                state,
+            )?;
+            store.connect()?.execute(
+                "UPDATE task_events SET created_at=datetime('now','-61 minutes') WHERE task_id=?",
+                [task.id],
+            )?;
+            store.deliver_notifications(|_, _| panic!("explicit state is still current"))?;
+        }
         Ok(())
     }
 
@@ -248,11 +320,14 @@ mod tests {
                 &claim,
                 &Uuid::new_v4().to_string(),
                 Verification {
+                    responses: vec![],
+                    defect_retest: None,
+                    deliveries: vec![],
                     files: vec![],
                     commits: vec![],
                     tests: vec![],
                     summary: "Passed".into(),
-                    checks: vec![CriterionResult {
+                    checks: vec![CriterionResult::Individual {
                         criterion: 1,
                         passed: true,
                         evidence: "Tested".into(),
@@ -273,7 +348,11 @@ mod tests {
             Decision::Return,
             "Retry",
         )?;
+        let follow = serde_json::to_value(store.list_follow_ups(&Default::default())?)?;
+        assert_eq!(follow["items"][0]["reason"], "returned");
+        assert_eq!(follow["items"][0]["feedback_preview"], "Retry");
         submit()?;
+        assert_eq!(store.list_follow_ups(&Default::default())?.total, 0);
         report()?;
         report()?;
         let due = store.create("Due", "", vec!["Check".into()])?;
@@ -313,6 +392,88 @@ mod tests {
         report()?;
         store.notification_settings(Some(true))?;
         store.deliver_notifications(|_, _| panic!("disabled period or repeated due reminder"))?;
+        Ok(())
+    }
+
+    #[test]
+    fn follow_up_alerts_skip_stale_signals_and_retry_only_unsent_counts() -> Result<()> {
+        use crate::DependencyAction::{Add, Remove};
+        let dir = tempfile::tempdir()?;
+        let path = dir.path().join("follow.sqlite3");
+        let store = Store::open(&path)?;
+        let create = |name| store.create(name, "", vec!["check".into()]);
+        let blocked = create("blocked")?;
+        let first = create("first")?;
+        let last = create("last")?;
+        let interrupted = create("interrupted")?;
+        let release = || -> Result<()> {
+            store.claim(interrupted.id, "Agent", &Uuid::new_v4().to_string())?;
+            store.release_claim(
+                interrupted.id,
+                store
+                    .detail(interrupted.id, None)?
+                    .active_claim_event_id
+                    .unwrap(),
+                "pause",
+            )?;
+            Ok(())
+        };
+        let link = |id, action| store.update_dependency(blocked.id, id, action);
+        link(first.id, Add)?;
+        link(first.id, Remove)?;
+        release()?;
+        store.notification_settings(Some(true))?;
+        store.deliver_notifications(|_, _| panic!("history"))?;
+        link(first.id, Add)?;
+        link(last.id, Add)?;
+        link(first.id, Remove)?;
+        store.deliver_notifications(|_, _| panic!("still blocked"))?;
+        link(last.id, Remove)?;
+        link(last.id, Add)?;
+        store.deliver_notifications(|_, _| panic!("blocked again"))?;
+        link(last.id, Remove)?;
+        release()?;
+        let late = create("late")?;
+        store.edit_task_card(
+            late.id,
+            late.edit_revision,
+            CardChanges {
+                priority: None,
+                due_date: Some(Some("2001-01-01".into())),
+            },
+        )?;
+        let mut alerts = Vec::new();
+        let result = store.deliver_notifications(|kind, count| {
+            if kind == Alert::Unblocked {
+                return Err(Error::Conflict("offline"));
+            }
+            alerts.push((kind, count));
+            Ok(())
+        });
+        assert!(matches!(result, Err(Error::Conflict("offline"))));
+        assert_eq!(alerts, [(Alert::Interrupted, 1)]);
+        let reopened = Store::open(&path)?;
+        reopened.deliver_notifications(|kind, count| {
+            alerts.push((kind, count));
+            Ok(())
+        })?;
+        assert_eq!(
+            alerts,
+            [
+                (Alert::Interrupted, 1),
+                (Alert::Unblocked, 1),
+                (Alert::Overdue, 1)
+            ]
+        );
+        reopened.deliver_notifications(|_, _| panic!("duplicate"))?;
+        let mut checkpoint = reopened.read_checkpoint()?;
+        checkpoint.date = "2001-01-02".into();
+        reopened.save_checkpoint(&checkpoint)?;
+        reopened.deliver_notifications(|kind, count| {
+            alerts.push((kind, count));
+            Ok(())
+        })?;
+        assert_eq!(&alerts[3..], [(Alert::Overdue, 1)]);
         Ok(())
     }
 }

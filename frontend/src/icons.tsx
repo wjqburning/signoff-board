@@ -27,6 +27,13 @@ export function BrandMark() {
   );
 }
 
+export function InboxIcon({ className }: IconProps) {
+  return <Svg className={className}>
+    <path d="M1.5 9 4 3h8l2.5 6v3.5a1 1 0 0 1-1 1h-11a1 1 0 0 1-1-1Z" />
+    <path d="M1.5 9H6a2 2 0 0 0 4 0h4.5" />
+  </Svg>;
+}
+
 export function CardsIcon({ className }: IconProps) {
   return <Svg className={className}>
     <rect x="1.75" y="1.75" width="4.8" height="4.8" rx="1" />
@@ -47,6 +54,10 @@ export function ListIcon({ className }: IconProps) {
   return <Svg className={className}>
     <path d="M2 3.5h.5M2 8h.5M2 12.5h.5M5.5 3.5H14M5.5 8H14M5.5 12.5H14" />
   </Svg>;
+}
+
+export function QuickTaskIcon({ className }: IconProps) {
+  return <Svg className={className}><path d="M9.5 1.5 2.75 9H7l-.5 5.5L13.25 7H9z" /></Svg>;
 }
 
 export function SearchIcon({ className }: IconProps) {
@@ -250,4 +261,16 @@ export function TrashIcon({ className }: IconProps) {
       <path d="M4.2 4.5l.6 8.1a1 1 0 0 0 1 .9h4.4a1 1 0 0 0 1-.9l.6-8.1" />
     </Svg>
   );
+}
+
+export function BookmarkIcon({ className }: IconProps) {
+  return <Svg className={className}>
+    <path d="M3.5 14V3a1 1 0 0 1 1-1h7a1 1 0 0 1 1 1v11L8 11z" />
+  </Svg>;
+}
+
+export function PinIcon({ className }: IconProps) {
+  return <Svg className={className}>
+    <path d="m9 2 5 5m-6-4 5 5-3 1.5-1.5 3.5-5.5-5.5L6.5 6zM6 10l-4 4" />
+  </Svg>;
 }

@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { errorMessage, type BoardHost, type NotificationStatus } from "./contract";
 import { BackupSettings, type BackupProps } from "./backups";
+import { TaskTransfer, type TransferProps } from "./task-transfer";
 import { AgentSettings } from "./agents";
 import { Choice } from "./controls";
 import { useI18n } from "./i18n";
@@ -50,18 +51,23 @@ function NotificationSettings({ status, error, pending, update }: ReturnType<typ
       {!status && <button type="button" disabled={pending} onClick={() => void update(null)}>{t("Refresh")}</button>}
     </div>
     <p className="muted">{t(status === "unavailable" ? "Open the packaged macOS app to use notifications." :
-      "While the app is running, get alerts for tasks due today, new submissions, new defects and Agents quiet for an hour.")}</p>
+      "While the app is running, get alerts for tasks due today or overdue, cleared blockers, returned or released tasks, new submissions, new defects and Agents quiet for an hour.")}</p>
     {status === "blocked" && <p role="status">{t("Allow notifications for Signoff Board in System Settings.")}</p>}
     {error && <p role="alert" className="error">{diagnostic(error)}</p>}
   </section>;
 }
 
-export function Settings({ theme, selectTheme, notifications, ...backups }: BackupProps & {
+export function Settings({ theme, selectTheme, notifications, projects, onImported, ...backups }: BackupProps & TransferProps & {
   theme: ThemePreference;
   selectTheme: (value: string) => void;
   notifications: ReturnType<typeof useNotifications>;
 }) {
   const { preference, selectLanguage, t } = useI18n();
+  const [operation, setOperation] = useState<"backup" | "transfer">();
+  function pending(kind: "backup" | "transfer", busy: boolean) {
+    setOperation(busy ? kind : undefined);
+    backups.onPendingChange(busy);
+  }
   return <AppPage id="settings-page" title={t("Settings")}>
     <div className="page-form">
       <div className="settings-preferences">
@@ -80,7 +86,13 @@ export function Settings({ theme, selectTheme, notifications, ...backups }: Back
         <NotificationSettings {...notifications} />
       </div>
       <AgentSettings tool={backups.tool} />
-      <BackupSettings {...backups} />
+      <div className="settings-data" inert={operation === "backup"}>
+        <TaskTransfer tool={backups.tool} projects={projects} onImported={onImported}
+          onPendingChange={busy => pending("transfer", busy)} />
+      </div>
+      <div className="settings-data" inert={operation === "transfer"}>
+        <BackupSettings {...backups} onPendingChange={busy => pending("backup", busy)} />
+      </div>
     </div>
   </AppPage>;
 }

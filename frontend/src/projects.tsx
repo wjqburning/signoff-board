@@ -1,9 +1,10 @@
 import { DraftSlot, useDraftForm, useInitialDraft } from "./drafts";
-import { useState, type FormEvent } from "react";
-import { LinkArea } from "./controls";
-import { errorMessage, type ProjectAction, type OpenLink, type Project, type ProjectOverview, type ProjectDraft, type Tool } from "./contract";
+import { useState } from "react";
+import { EnvironmentChips, LinkArea } from "./controls";
+import { environmentBranch, errorMessage, type ProjectAction, type OpenLink, type Project, type ProjectOverview, type ProjectDraft, type Tool } from "./contract";
 import { useI18n } from "./i18n";
 import { BranchIcon, EditIcon, FolderIcon, TrashIcon } from "./icons";
+import { MarkdownField } from "./markdown-field";
 import { FormActions, AppPage } from "./page";
 
 export type ProjectPageMode = "list" | "create" | { editing: Project };
@@ -22,7 +23,10 @@ export function ProjectInfo({ project }: { project: Project }) {
         <span>{project.default_branch}</span>
       </span>
     )}
-    {project.notes && <p className="project-item-notes">{project.notes}</p>}
+    {project.target_environments.length > 0 && <div className="git-environments">
+      <span className="muted">{t("Target environments")}</span>
+      <EnvironmentChips project={project} />
+    </div>}
   </>;
 }
 
@@ -54,9 +58,10 @@ export function ProjectMetrics({ project }: { project: ProjectOverview }) {
 
 export function ProjectProgress({ project }: { project: ProjectOverview }) {
   const { t } = useI18n();
-  const percent = project.task_count ? Math.round(project.completed_count * 100 / project.task_count) : 0;
+  const total = project.completed_count + project.unfinished_count;
+  const percent = total ? Math.round(project.completed_count * 100 / total) : 0;
   return <label className="completion"><progress max="100" value={percent} />
-    {project.completed_count}/{project.task_count} · {percent}% {t("Done")}</label>;
+    {project.completed_count}/{total} · {percent}% {t("Done")}</label>;
 }
 
 export function ProjectTools({ project, pending, apply }: {
@@ -124,17 +129,7 @@ export function Projects({ showArchived, setShowArchived, projects, mode, onMode
     }
   }
 
-  function submitForm(event: FormEvent<HTMLFormElement>, clear: () => void) {
-    event.preventDefault();
-    const data = new FormData(event.currentTarget);
-    const text = (name: string) => String(data.get(name) ?? "");
-    const optionalText = (name: string) => text(name).trim() || null;
-    const draft: ProjectDraft = {
-      name: text("name"),
-      repository: optionalText("repository"),
-      default_branch: optionalText("default_branch"),
-      notes: text("notes"),
-    };
+  function submitForm(draft: ProjectDraft, clear: () => void) {
     void run(async () => {
       if (editingProject) {
         await tool("ui_update_project", { project_id: editingProject.id, ...draft });
@@ -172,7 +167,10 @@ export function Projects({ showArchived, setShowArchived, projects, mode, onMode
                   <li className="project-item" key={project.id}>
                     <ProjectCardHeader project={project} focusId={`project-card-${project.id}`} disabled={pending} onOpen={onOpen} />
                     <ProjectMetrics project={project} />
-                    <div className="project-summary"><ProjectInfo project={project} /></div>
+                    <div className="project-summary">
+                      <ProjectInfo project={project} />
+                      {project.notes_excerpt && <p className="project-item-notes">{project.notes_excerpt}</p>}
+                    </div>
                     <ProjectTools project={project} pending={pending} apply={action => void run(async () => {
                       await tool("ui_plan", { action });
                       if (action.kind !== "open_repository") await onChanged();
@@ -211,28 +209,49 @@ export function Projects({ showArchived, setShowArchived, projects, mode, onMode
         )
       ) : (
         <DraftSlot key={draftId} id={draftId} base={editingProject ? JSON.stringify([
-          editingProject.name, editingProject.repository, editingProject.default_branch, editingProject.notes,
+          editingProject.name, editingProject.repository, editingProject.default_branch, editingProject.notes, editingProject.target_environments,
+          editingProject.environment_branches,
         ]) : undefined}>
-          <ProjectEditor editingProject={editingProject} pending={pending} onSubmit={submitForm} close={() => changeMode("list")} />
+          <ProjectEditor tool={tool} openLink={openLink} editingProject={editingProject} pending={pending} onSubmit={submitForm} close={() => changeMode("list")} />
         </DraftSlot>
       )}
     </AppPage>
   );
 }
 
-function ProjectEditor({ editingProject, pending, onSubmit, close }: {
+function ProjectEditor({ editingProject, pending, onSubmit, close, tool, openLink }: {
+  tool: Tool;
+  openLink: OpenLink;
   editingProject: Project | null;
   pending: boolean;
-  onSubmit: (event: FormEvent<HTMLFormElement>, clear: () => void) => void;
+  onSubmit: (draft: ProjectDraft, clear: () => void) => void;
   close: () => void;
 }) {
   const { t } = useI18n();
   const { snapshot } = useInitialDraft();
-  const auto = useDraftForm({ pending });
+  const [environmentRows, setRows] = useState(() => snapshot?.environmentRows ??
+    editingProject?.target_environments.map((name, id) => ({
+      id, name, branch: environmentBranch(editingProject, name) ?? "",
+    })) ?? []);
+  const auto = useDraftForm({ pending, choices: { environmentRows } });
+  function changeRow(id: number, change: { name: string } | { branch: string }) {
+    setRows(rows => rows.map(row => row.id === id ? { ...row, ...change } : row));
+  }
   return (
     <form className="page-form" ref={auto.ref} onInput={auto.onInput} onSubmit={(event) => {
-      if (auto.blocked) event.preventDefault();
-      else onSubmit(event, auto.clear);
+      event.preventDefault();
+      if (auto.blocked || pending) return;
+      const data = new FormData(event.currentTarget);
+      const text = (name: string) => String(data.get(name) ?? "");
+      onSubmit({
+        name: text("name"),
+        repository: text("repository").trim() || null,
+        default_branch: text("default_branch").trim() || null,
+        target_environments: environmentRows.map(row => row.name.trim()),
+        environment_branches: Object.fromEntries(environmentRows.filter(row => row.branch.trim())
+          .map(row => [row.name.trim(), row.branch.trim()])),
+        notes: text("notes"),
+      }, auto.clear);
     }}>
       {auto.notice}
       <label className="field">
@@ -245,15 +264,35 @@ function ProjectEditor({ editingProject, pending, onSubmit, close }: {
           placeholder="/path/to/repository or https://github.com/org/repo" />
       </label>
       <label className="field">
-        <span>{t("Default branch (optional)")}</span>
+        <span>{t("Default release branch (optional)")}</span>
         <input name="default_branch" defaultValue={snapshot?.fields.default_branch ?? editingProject?.default_branch ?? ""} maxLength={255}
           placeholder="main" />
       </label>
-      <label className="field">
-        <span>{t("Project notes (optional)")}</span>
-        <textarea name="notes" defaultValue={snapshot?.fields.notes ?? editingProject?.notes ?? ""} maxLength={4000}
-          placeholder={t("Build commands, conventions, or notes for Agents")} />
-      </label>
+      <fieldset className="project-environments" disabled={pending}>
+        <legend>{t("Environment branches")}</legend>
+        <span className="muted">{t("New deliveries use these target branches. Existing records keep their original branches.")}</span>
+        {environmentRows.map(row => <div className="project-environment" key={row.id}>
+          <label className="field">
+            <span>{t("Environment name")}</span>
+            <input value={row.name} required maxLength={64} placeholder="beta"
+              onChange={event => changeRow(row.id, { name: event.target.value })} />
+          </label>
+          <label className="field">
+            <span>{t("Target branch (optional)")}</span>
+            <input value={row.branch} maxLength={1024} spellCheck={false} placeholder="origin/beta"
+              onChange={event => changeRow(row.id, { branch: event.target.value })} />
+          </label>
+          <button type="button" className="compact-button" aria-label={t("Remove environment {name}", { name: row.name })}
+            onClick={() => setRows(rows => rows.filter(item => item.id !== row.id))}>{t("Remove")}</button>
+        </div>)}
+        <button type="button" className="compact-button" disabled={environmentRows.length >= 32}
+          onClick={() => setRows(rows => [...rows, { id: (rows.at(-1)?.id ?? -1) + 1, name: "", branch: "" }])}>
+          {t("Add environment")}
+        </button>
+      </fieldset>
+      <MarkdownField label={t("Project notes and acceptance standards (optional, Markdown)")} name="notes" tool={tool} openLink={openLink}
+        defaultValue={snapshot?.fields.notes ?? editingProject?.notes ?? ""} maxLength={4000}
+        placeholder={t("Include tests, build steps, conventions, completion criteria and sources.")} />
       <FormActions onCancel={close} submitDisabled={auto.blocked} pending={pending} submitLabel={t(editingProject ? "Save project" : "Create project")} />
     </form>
   );

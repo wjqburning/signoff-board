@@ -172,6 +172,7 @@ export function TaskEditor({ pageId, backLabel, detail, parent, active, pending,
           {sourceFeedback && <p role={sourceFeedback.error ? "alert" : "status"}
             className={sourceFeedback.error ? "error" : "muted"}>{diagnostic(sourceFeedback.message)}</p>}
         </div>}
+        {task?.in_inbox && <p className="muted">{t("Assign a project or date to move this task to Planning.")}</p>}
         {task?.status === "in_review" && <p className="muted">{t("Changing the criteria returns this task to Ready for a new verification.")}</p>}
         {task?.status === "in_progress" && task.agent && <p className="muted">{t("Changing the title, description or criteria will require the Agent to recheck before submitting.")}</p>}
         {task?.status === "done" && <p className="muted">{t("This task will stay done. Previous verification results will be preserved.")}</p>}

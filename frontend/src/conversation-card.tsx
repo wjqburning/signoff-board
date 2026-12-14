@@ -1,31 +1,43 @@
+import { AgentProgress } from "./agent-activity";
+import { PreparationPrompt } from "./agents";
 import { useState } from "react";
 import { DefectBadges, type CardControls } from "./cards";
-import { Deadline, LinkArea, Markdown, PlannedDate } from "./controls";
+import { contextLink, Deadline, LinkArea, Markdown, PlannedDate } from "./controls";
 import {
-  emptyFilters, lanes, priorityLabels, type BoardHost, type CardTarget, type Defect,
-  type ProjectOverview, type ReviewDraft, type TaskDetail, type Tool,
+  emptyFilters, isClosed, taskStatusLabel, priorityLabels, type BoardHost, type CardTarget, type Defect,
+  type ProjectOverview, type QuickTaskCard, type ReviewDraft, type TaskDetail, type Tool,
 } from "./contract";
 import { useI18n } from "./i18n";
-import { RefreshIcon } from "./icons";
+import { RepairDecision } from "./defects";
+import { DraftSlot } from "./drafts";
+import { CardFrame } from "./page";
+import { QuickTask } from "./quick-task";
 import { ProjectCardHeader, ProjectMetrics, ProjectProgress } from "./projects";
 import { TaskColumn, type BoardColumn } from "./task-column";
 import { availableActions, LatestVerification, taskActionLabels } from "./task-detail";
 
 export type CardData =
   | { kind: "task"; detail: TaskDetail; verificationId?: number }
-  | { kind: "defect"; defect: Defect }
+  | { kind: "defect"; defect: Defect; revision?: number }
+  | { kind: "new_task"; card: QuickTaskCard; projects: ProjectOverview[]; tags: string[] }
   | { kind: "project"; project: ProjectOverview }
   | { kind: "list"; column: BoardColumn };
 
-export async function readCard(tool: Tool, card: CardTarget): Promise<CardData> {
+export async function readCard(tool: Tool, card: Exclude<CardTarget, { kind: "queue" | "agent_status" }>): Promise<CardData> {
   const { filters } = emptyFilters();
   switch (card.kind) {
     case "task":
     case "review":
       return { kind: "task", detail: await tool("ui_get_task", { task_id: card.id }),
         verificationId: card.kind === "review" ? card.verificationId : undefined };
+    case "new_task": {
+      const { task_id } = await tool("ui_card_task", { request_id: card.requestId });
+      if (task_id !== null) return { kind: "task", detail: await tool("ui_get_task", { task_id }) };
+      return { kind: "new_task", card, ...await tool("ui_editor_options", {}) };
+    }
     case "defect":
-      return { kind: "defect", defect: await tool("ui_get_defect", { defect_id: card.id }) };
+    case "verify_defect":
+      return { kind: "defect", revision: card.kind === "verify_defect" ? card.revision : undefined, defect: await tool("ui_get_defect", { defect_id: card.id }) };
     case "project":
       return { kind: "project", project: await tool("ui_project_overview", { project_id: card.id }) };
     case "ready":
@@ -55,7 +67,15 @@ export function ConversationCard({ data, host, today, controls, refresh, report,
   const { tool, openLink } = host;
   const { pending } = controls;
 
+  const [cancelled, setCancelled] = useState(false);
+
   function body() {
+    if (data.kind === "new_task") return cancelled
+      ? <button type="button" onClick={() => setCancelled(false)}>{t("New task")}</button>
+      : <DraftSlot id={"task:quick:" + data.card.requestId}>
+          <QuickTask projects={data.projects} availableTags={data.tags} tool={tool} card={data.card}
+            close={task => task ? void refresh() : setCancelled(true)} />
+        </DraftSlot>;
     if (data.kind === "list") return <TaskColumn column={data.column} scope="dashboard" today={today}
       planDate={host.card?.kind === "plan" ? host.card.date : undefined} drop={null} controls={controls} onTask={id => onOpen("task", id)} busy={busy || pending} onMore={onMore} />;
     if (data.kind === "project") return <>
@@ -69,40 +89,57 @@ export function ConversationCard({ data, host, today, controls, refresh, report,
     if (data.kind === "defect") {
       const item = data.defect;
       const linked = item.task_id;
+      const verification = data.revision !== undefined;
+      const triage = !verification && item.status === "needs_review";
       return <>
         <h2>#{item.id} {item.title}</h2>
         <div className="card-meta"><DefectBadges item={item} />
           {item.reporting_agent && <span className="card-chip">{item.reporting_agent}</span>}
         </div>
         {item.description_html && <Markdown html={item.description_html} className="card-excerpt" />}
-        {!!item.possible_duplicates.length && <p className="muted">{t("Possible duplicates")} · {item.possible_duplicates.map(d => "#" + d.id).join(", ")}</p>}
+        {verification && (item.status !== "awaiting_verification" || data.revision !== item.edit_revision
+          ? <p role="status">{t(item.status === "closed" ? "Fix verified. The defect is closed." :
+              item.status === "converted" ? "The task was returned for repair." :
+              "This verification is out of date. Open the defect for its current status.")}</p>
+          : <fieldset className="defect-decisions" disabled={pending}>
+              <RepairDecision defect={item} pending={pending} onAction={(action, clear) => void run(async () => {
+                await tool("ui_defect_action", { defect_id: item.id, expected_revision: item.edit_revision, action });
+                clear?.();
+              })} />
+            </fieldset>)}
+        {!verification && !!item.possible_duplicates.length && <p className="muted">{t("Possible duplicates")} · {item.possible_duplicates.map(d => "#" + d.id).join(", ")}</p>}
         <div className="actions">
           <button type="button" disabled={pending} onClick={() => onOpen("defect", item.id)}>{t("View details")}</button>
           {linked !== null && <button type="button" disabled={pending} onClick={() => onOpen("task", linked)}>
             {t("Open task {task}", { task: "#" + linked })}</button>}
-          {item.status === "needs_review" && <button type="button" className="primary" disabled={pending}
+          {triage && <button type="button" className="primary" disabled={pending}
             onClick={() => void run(() => tool("ui_convert_defect", { defect_id: item.id, expected_revision: item.edit_revision }))}>
             {t("Convert to task")}</button>}
         </div>
+        {triage && <PreparationPrompt kind="defect" item={item} disabled={pending} />}
       </>;
     }
     const { detail, verificationId } = data;
     const { task, latest_verification: latest } = detail;
+    const session = contextLink(task.context.session_url);
     const blocker = detail.relations.prerequisites.find(item => item.status !== "done");
     return <>
       <h2>#{task.id} {task.title}</h2>
       <div className="card-meta">
         <span className="task-status" data-status={task.archived_at ? "archived" : task.status}>
           <span className="status-dot" aria-hidden />
-          {t(task.archived_at ? "Archived" : lanes.find(([status]) => status === task.status)![1])}
+          {t(taskStatusLabel(task, !!task.archived_at))}
         </span>
         <span className="card-chip card-priority" data-priority={task.priority}>{t(priorityLabels[task.priority])}</span>
         {task.project && <span className="card-chip card-project">{task.project.name}</span>}
         {task.agent && <span className="card-chip card-agent">{task.agent}</span>}
         {task.planned_date && <PlannedDate date={task.planned_date} today={today} />}
-        {task.due_date && <Deadline date={task.due_date} today={today} completed={task.status === "done"} />}
+        {task.due_date && <Deadline date={task.due_date} today={today} closed={isClosed(task.status)} />}
       </div>
       {blocker && <p className="card-waiting">{t("Waiting for {task}", { task: "#" + blocker.id + " " + blocker.title })}</p>}
+      {verificationId === undefined && <AgentProgress detail={detail} />}
+      {verificationId === undefined && session &&
+        <a href={session}>{t("Open agent session")}</a>}
       {verificationId === undefined && task.description && <Markdown html={task.description} className="card-excerpt" />}
       {verificationId !== undefined && (latest?.id !== verificationId
         ? <p role="status">{t("A newer verification exists. Open task details to review it.")}</p>
@@ -119,15 +156,15 @@ export function ConversationCard({ data, host, today, controls, refresh, report,
             {t(taskActionLabels[action])}</button>)}
         </>}
       </div>
+      {verificationId === undefined && task.status === "planned" && !task.archived_at &&
+        <PreparationPrompt kind="task" item={task} disabled={pending} />}
     </>;
   }
 
-  return <article id="card-root" tabIndex={-1} className="conversation-card">
-    <header><span>{t("Signoff Board")} · {t(data.kind === "list" ? "Tasks" : data.kind === "project" ? "Project" :
-      data.kind === "defect" ? "Defects" : data.verificationId === undefined ? "Task details" : "Latest verification")}</span>
-      <button className="icon-button" type="button" disabled={pending} aria-label={t("Refresh")} title={t("Refresh")}
-        onClick={() => void refresh()}><RefreshIcon /></button>
-    </header>
+  const title = data.kind === "list" ? "Tasks" : data.kind === "project" ? "Project" :
+    data.kind === "new_task" ? "New task" : data.kind === "defect" ? (data.revision === undefined ? "Defects" : "Fix verification") :
+    data.verificationId === undefined ? "Task details" : "Latest verification";
+  return <CardFrame title={t(title)} pending={pending} refresh={refresh}>
     <LinkArea openLink={openLink} report={report}>{body()}</LinkArea>
-  </article>;
+  </CardFrame>;
 }
