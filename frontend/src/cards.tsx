@@ -62,11 +62,12 @@ export function PlanButton({ task, today, controls, compact }: {
   </button>;
 }
 
-export function TaskCard({ insertBefore, task, onTask, scope, today, date, disabled, period, controls, children }: {
+export function TaskCard({ insertBefore, task, onTask, onTransfer, scope, today, date, disabled, period, controls, children }: {
   insertBefore?: boolean;
   children?: ReactNode;
   task: TaskSummary;
   onTask: (id: number, focusId: string) => void;
+  onTransfer?: (focusId: string) => void;
   period?: DuePeriod | DashboardSection;
   controls: CardControls;
   scope: ViewScope | "project-detail";
@@ -131,7 +132,8 @@ export function TaskCard({ insertBefore, task, onTask, scope, today, date, disab
     setEditing(null);
     document.getElementById(editorId + "-toggle")?.focus({ preventScroll: true });
   }
-  return <div className={schedule ? "actionable-card schedule-card" : "actionable-card"} onKeyDown={(event) => {
+  const transfer = task.waiting_on?.length ? undefined : onTransfer;
+  return <div className={schedule || transfer ? "actionable-card card-with-footer" : "actionable-card"} onKeyDown={(event) => {
     if (editing && event.key === "Escape" && !event.defaultPrevented && !event.nativeEvent.isComposing &&
         !document.querySelector(".choice-menu")) {
       event.preventDefault();
@@ -140,7 +142,7 @@ export function TaskCard({ insertBefore, task, onTask, scope, today, date, disab
   }}>
     {card}
     <div className="card-tools">
-      {task.status === "ready" && !task.session_linked && !task.requires_launch_id && !first &&
+      {task.status === "ready" && !task.session_linked && !task.requires_launch_id && !first && !transfer &&
         <button type="button" className="icon-button" disabled={controls.pending || !!editing}
           title={t("Hand off to agent")} aria-label={t("Hand off to agent") + " · " + task.title}
           onClick={() => void controls.delegate(task)}>
@@ -158,6 +160,10 @@ export function TaskCard({ insertBefore, task, onTask, scope, today, date, disab
         <EditIcon />
       </button>
     </div>
+    {transfer && !editing && <button type="button" className="compact-button transfer-shortcut"
+      id={focusId + "-transfer"} disabled={disabled || controls.pending} onClick={() => transfer(focusId + "-transfer")}>
+      {t("Review handoff")}
+    </button>}
     {schedule && !editing && <CalendarDates task={task} pending={controls.pending} onMove={schedule} />}
     {task.status === "ready" && !task.session_linked && <HandoffNotice result={controls.handoff} task={task} />}
     {editing && <CardEditor task={editing} controls={controls} id={editorId} close={close}

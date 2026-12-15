@@ -122,7 +122,7 @@ impl Store {
         validate_path(&path)?;
         let read = || -> Result<Project> {
             let project = self.get_project(project_id)?;
-            project.check_version(Some(&expected_updated_at))?;
+            project.check_version(&expected_updated_at)?;
             Ok(project)
         };
         let project = read()?;

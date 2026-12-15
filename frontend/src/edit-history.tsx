@@ -1,5 +1,5 @@
-import { useState } from "react";
-import { defectStatusLabels, errorMessage, isPriority, priorityLabels, severityLabels, type Edit, type EditTarget, type Page, type Tool } from "./contract";
+import { useState, type ReactNode } from "react";
+import { defectStatusLabels, errorMessage, isPriority, priorityLabels, severityLabels, type Edit, type EditTarget, type McpAuditRecord, type Page, type Tool } from "./contract";
 import { QuoteButton } from "./task-comments";
 import { Time } from "./controls";
 import { useI18n, type Message } from "./i18n";
@@ -12,18 +12,64 @@ const labels: Record<Field, Message> = {
 };
 
 export function EditHistory({ target, tool }: { target: EditTarget; tool: Tool }) {
+  return <HistoryList<Edit> title="Edit history" empty="No edits recorded." older="Load earlier edits"
+    read={before_id => tool("ui_edit_history", { target, before_id })}
+    render={edit => <EditRecord key={edit.id} edit={edit} />} />;
+}
+
+const outcomes = {
+  created: "Created", updated: "Updated", deleted: "Deleted", failed: "Write failed",
+} satisfies Record<McpAuditRecord["outcome"], Message>;
+const resources = {
+  task: "Task", project: "Project", defect: "Defect", event: "Task event", verification: "Verification",
+  comment: "Comment", attachment: "Attachment", git_link: "Git link", proposal: "Subtask proposal", task_batch: "Task batch",
+  prerequisite: "Prerequisite", edit: "Edit", call: "MCP call",
+} satisfies Record<McpAuditRecord["resource"], Message>;
+
+const auditFields: Readonly<Record<string, Message | undefined>> = {
+  ...labels, agent: "Agent", project_id: "Project", task_id: "Task", archived_at: "Archived",
+  progress: "Progress", agent_verification: "Agent verification", returned: "Returned",
+  delivery_reviews: "Review links", delivery_environments: "Delivery environments",
+  delivery_reports: "Delivery reports", environment_observations: "Environment observations",
+  resolution: "Resolution", commits: "Git commits",
+};
+
+export function McpAuditHistory({ taskId, tool }: { taskId: number; tool: Tool }) {
+  const { t } = useI18n();
+  const fieldName = (field: string) => {
+    const label = auditFields[field];
+    return label ? t(label) : field;
+  };
+  return <HistoryList<McpAuditRecord> key={taskId} title="MCP audit trail" empty="No MCP writes recorded."
+    older="Load earlier operations" read={before_id => tool("list_mcp_audit", { task_id: taskId, before_id })}
+    render={entry => <article key={entry.id}>
+      <div className="detail-meta">
+        {entry.agent && entry.agent !== entry.client ? entry.agent + " · " : ""}{entry.client}
+        {" · "}<Time timestamp={entry.created_at} />
+      </div>
+      <strong className={entry.outcome === "failed" ? "error" : undefined}>{t(outcomes[entry.outcome])}</strong>
+      {" · "}{t(resources[entry.resource])}{entry.resource_id !== null && ` #${entry.resource_id}`}
+      {" · "}<code>{entry.tool}</code>
+      {entry.fields.length > 0 && <div className="muted">{entry.fields.map(fieldName).join(" · ")}</div>}
+    </article>} />;
+}
+
+function HistoryList<T>({ title, empty, older, read, render }: {
+  title: Message; empty: Message; older: Message;
+  read: (before?: number) => Promise<Page<T>>; render: (entry: T) => ReactNode;
+}) {
   const { t, diagnostic } = useI18n();
-  const [page, setPage] = useState<Page<Edit>>();
+  const [page, setPage] = useState<Page<T>>();
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
 
-  async function load() {
+  async function load(before?: number) {
     if (loading) return;
     setLoading(true);
     setError("");
     try {
-      const next = await tool("ui_edit_history", { target, before_id: page?.next_before_id ?? undefined });
-      setPage({ ...next, items: [...(page?.items ?? []), ...next.items] });
+      const next = await read(before);
+      setPage(before ? { ...next, items: [...(page?.items ?? []), ...next.items] } : next);
     } catch (cause) {
       setError(errorMessage(cause));
     } finally {
@@ -31,16 +77,19 @@ export function EditHistory({ target, tool }: { target: EditTarget; tool: Tool }
     }
   }
 
-  return <details className="edit-history detail-section" onToggle={(event) => {
+  return <details className="edit-history detail-section" onToggle={event => {
     if (event.currentTarget.open && !page) void load();
   }}>
-    <summary>{t("Edit history")}</summary>
-    {page?.items.length === 0 && <p className="muted">{t("No edits recorded.")}</p>}
-    {page?.items.map(edit => <EditRecord key={edit.id} edit={edit} />)}
+    <summary>{t(title)}</summary>
+    {page && <button className="compact-button" type="button" disabled={loading} onClick={() => void load()}>
+      {t("Refresh")}
+    </button>}
+    {page?.items.length === 0 && <p className="muted">{t(empty)}</p>}
+    {page?.items.map(render)}
     {error && <p role="alert" className="error">{diagnostic(error)}</p>}
     {loading ? <p role="status" className="muted">{t("Loading…")}</p> :
-      (page?.next_before_id || error) && <button type="button" onClick={() => void load()}>
-        {t(error ? "Retry" : "Load earlier edits")}
+      (page?.next_before_id || (!page && error)) && <button type="button" onClick={() => void load(page?.next_before_id ?? undefined)}>
+        {t(page ? older : "Retry")}
       </button>}
   </details>;
 }

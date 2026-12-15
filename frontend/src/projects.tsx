@@ -102,7 +102,7 @@ export function Projects({ showArchived, setShowArchived, projects, mode, onMode
   report: (message: string) => void;
 }) {
   const { t, diagnostic } = useI18n();
-  const [confirmDeleteId, setConfirmDeleteId] = useState<number | null>(null);
+  const [deleting, setDeleting] = useState<Project | null>(null);
   const [failure, setFailure] = useState<{ mode: ProjectPageMode; message: string }>();
   const visible = projects.filter(project => showArchived || !project.archived);
   const editingProject = typeof mode === "object" ? mode.editing : null;
@@ -110,7 +110,7 @@ export function Projects({ showArchived, setShowArchived, projects, mode, onMode
   const error = failure?.mode === mode ? failure.message : "";
 
   function changeMode(next: ProjectPageMode) {
-    setConfirmDeleteId(null);
+    setDeleting(null);
     setFailure(undefined);
     onModeChange(next);
     window.scrollTo(0, 0);
@@ -132,7 +132,7 @@ export function Projects({ showArchived, setShowArchived, projects, mode, onMode
   function submitForm(draft: ProjectDraft, clear: () => void) {
     void run(async () => {
       if (editingProject) {
-        await tool("ui_update_project", { project_id: editingProject.id, ...draft });
+        await tool("ui_update_project", { project_id: editingProject.id, expected_updated_at: editingProject.updated_at, ...draft });
       } else {
         await tool("ui_create_project", draft);
       }
@@ -142,11 +142,11 @@ export function Projects({ showArchived, setShowArchived, projects, mode, onMode
     });
   }
 
-  function confirmDelete(projectId: number) {
+  function confirmDelete(project: Project) {
     void run(async () => {
-      await tool("ui_delete_project", { project_id: projectId });
-      setConfirmDeleteId(null);
-      await onChanged({ deletedProjectId: projectId });
+      await tool("ui_delete_project", { project_id: project.id, expected_updated_at: project.updated_at });
+      setDeleting(null);
+      await onChanged({ deletedProjectId: project.id });
     });
   }
 
@@ -162,7 +162,7 @@ export function Projects({ showArchived, setShowArchived, projects, mode, onMode
           <LinkArea openLink={openLink} report={report}>
             <ul className="project-list" role="list">
               {visible.map((project) => {
-                const confirming = confirmDeleteId === project.id;
+                const confirming = deleting?.id === project.id && deleting.updated_at === project.updated_at;
                 return (
                   <li className="project-item" key={project.id}>
                     <ProjectCardHeader project={project} focusId={`project-card-${project.id}`} disabled={pending} onOpen={onOpen} />
@@ -181,7 +181,7 @@ export function Projects({ showArchived, setShowArchived, projects, mode, onMode
                         <span>{t("Edit")}</span>
                       </button>
                       <button type="button" className="compact-button danger" disabled={pending} aria-expanded={confirming}
-                        onClick={() => { setFailure(undefined); setConfirmDeleteId(confirming ? null : project.id); }}>
+                        onClick={() => { setFailure(undefined); setDeleting(confirming ? null : project); }}>
                         <TrashIcon className="icon icon-xs" />
                         <span>{t("Delete")}</span>
                       </button>
@@ -195,9 +195,9 @@ export function Projects({ showArchived, setShowArchived, projects, mode, onMode
                         </p>
                         <div className="actions">
                           <button type="button" className="compact-button" disabled={pending}
-                            onClick={() => setConfirmDeleteId(null)}>{t("Cancel")}</button>
+                            onClick={() => setDeleting(null)}>{t("Cancel")}</button>
                           <button type="button" className="compact-button danger-solid" disabled={pending}
-                            onClick={() => confirmDelete(project.id)}>{t("Confirm delete")}</button>
+                            onClick={() => confirmDelete(project)}>{t("Confirm delete")}</button>
                         </div>
                       </div>
                     )}

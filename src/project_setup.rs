@@ -1,4 +1,6 @@
-use crate::{Project, ProjectDraft, ProjectPatch, Result};
+use crate::{Project, ProjectDraft};
+#[cfg(feature = "mcp")]
+use crate::{ProjectPatch, Result};
 
 impl From<&Project> for ProjectDraft {
     fn from(project: &Project) -> Self {
@@ -13,6 +15,7 @@ impl From<&Project> for ProjectDraft {
     }
 }
 
+#[cfg(feature = "mcp")]
 impl ProjectPatch {
     pub(super) fn apply(self, project: &Project) -> Result<ProjectDraft> {
         let previous = ProjectDraft::from(project);
@@ -39,7 +42,7 @@ impl ProjectPatch {
 #[cfg(feature = "mcp")]
 mod agent {
     use super::*;
-    use crate::{Error, Store, ensure_unique_project_name, project_by_id};
+    use crate::{Error, Store, project_by_id, projects::ensure_unique_project_name};
     use rusqlite::TransactionBehavior;
     use std::fmt::Write;
 
@@ -140,7 +143,7 @@ mod agent {
                 let mut db = self.connect()?;
                 let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
                 let project = project_by_id(&tx, id)?;
-                project.check_version(Some(version))?;
+                project.check_version(version)?;
                 let draft = changes.apply(&project)?;
                 if draft == ProjectDraft::from(&project) {
                     return Ok(project);

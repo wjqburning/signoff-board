@@ -9,17 +9,22 @@ export const agentStateLabels = {
   interrupted: "Interrupted", unknown: "Status unknown",
 } satisfies Record<AgentState, Message>;
 
-export function AgentSignal({ activity }: { activity: AgentActivity }) {
-  const { t } = useI18n();
+export function useCurrentActivity(activity: AgentActivity | null | undefined) {
   // A quiet claim crosses the threshold without a database write.
   const [, tick] = useReducer(n => n + 1, 0);
-  const deadline = activity.quiet_at;
-  const state = deadline !== null && Date.now() >= deadline ? "unknown" : activity.state;
+  const deadline = activity?.quiet_at ?? null;
+  const state = deadline !== null && Date.now() >= deadline ? "unknown" : activity?.state;
   useEffect(() => {
     if (deadline === null || state !== "running") return;
     const timer = window.setTimeout(tick, Math.max(0, deadline - Date.now()));
     return () => window.clearTimeout(timer);
   }, [deadline, state]);
+  return activity && state === "unknown" ? { ...activity, state } : activity;
+}
+
+export function AgentSignal({ activity }: { activity: AgentActivity }) {
+  const { t } = useI18n();
+  const { state } = activity;
   return <span className="agent-signal">
     {state !== "in_review" && <span className="card-chip" data-agent-state={state}>
       {t(activity.kind === "returned" ? "Returned" : activity.kind === "released" ? "Claim released" : agentStateLabels[state])}
@@ -30,12 +35,16 @@ export function AgentSignal({ activity }: { activity: AgentActivity }) {
   </span>;
 }
 
+export function latestProgress(detail: TaskDetail) {
+  return detail.events.items.find(event => event.kind === "progress") ?? detail.earlier_progress;
+}
+
 export function AgentProgress({ detail }: { detail: TaskDetail }) {
-  const activity = detail.agent_activity;
+  const activity = useCurrentActivity(detail.agent_activity);
   if (!activity) return null;
-  const progress = detail.events.items.find(e => e.kind === "progress" && e.id === activity.event_id);
+  const progress = latestProgress(detail);
   return <section className="agent-progress">
     <AgentSignal activity={activity} />
-    {progress ? <Markdown html={progress.note} /> : activity.state === "blocked" && <span>{activity.note}</span>}
+    {progress?.id === activity.event_id ? <Markdown html={progress.note} /> : activity.state === "blocked" && <span>{activity.note}</span>}
   </section>;
 }

@@ -290,7 +290,12 @@ mod tests {
         reopened
             .advance_task(task.id, started.edit_revision, TaskAction::Complete)
             .unwrap();
-        let archived = reopened.archive_task(task.id).unwrap();
+        let archived = reopened
+            .archive_task(
+                task.id,
+                reopened.detail(task.id, None).unwrap().task.edit_revision,
+            )
+            .unwrap();
         assert_eq!(reopened.detail(task.id, None).unwrap().attachments.len(), 2);
         reopened
             .delete_archived_task(task.id, archived.edit_revision)

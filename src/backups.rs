@@ -121,12 +121,7 @@ fn checksum(path: &Path) -> Result<String> {
         }
         digest.update(&buffer[..n]);
     }
-    use std::fmt::Write as _;
-    let mut hash = String::with_capacity(64);
-    for byte in digest.finalize().iter() {
-        write!(hash, "{byte:02x}").expect("formatting a string is infallible");
-    }
-    Ok(hash)
+    Ok(crate::sha256_hex(digest))
 }
 
 fn publish(

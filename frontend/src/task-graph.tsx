@@ -5,7 +5,8 @@ import { useI18n } from "./i18n";
 type GraphProps = { task: TaskReference; tool: Tool; onOpenTask: (id: number) => void };
 type DiagramProps = Pick<GraphProps, "onOpenTask"> & {
   graph: TaskGraph;
-  currentId: number;
+  currentId?: number;
+  stages?: number[][];
   kind: "family" | "dependencies";
 };
 
@@ -15,11 +16,12 @@ const columnGap = 52;
 const rowGap = 14;
 const padding = 14;
 
-function layout(tasks: GraphTask[], kind: DiagramProps["kind"]) {
+function layout(tasks: GraphTask[], kind: DiagramProps["kind"], stages?: number[][]) {
   // Each relation is acyclic separately. A parent can depend on its own child.
   const incoming = new Map(tasks.map(task => [task.id, kind === "dependencies" ? task.prerequisite_ids :
     task.parent_id === null ? [] : [task.parent_id]]));
   const levels = new Map<number, number>();
+  stages?.forEach((positions, index) => positions.forEach(id => levels.set(id, index)));
   function level(id: number): number {
     const cached = levels.get(id);
     if (cached !== undefined) return cached;
@@ -55,11 +57,11 @@ function layout(tasks: GraphTask[], kind: DiagramProps["kind"]) {
     height: rows * (height + rowGap) - rowGap + 2 * padding };
 }
 
-function Diagram({ graph, currentId, kind, onOpenTask }: DiagramProps) {
+export function Diagram({ graph, currentId, stages, kind, onOpenTask }: DiagramProps) {
   const { t } = useI18n();
   const viewport = useRef<HTMLDivElement>(null);
   const [highlight, setHighlight] = useState<number>();
-  const chart = useMemo(() => layout(graph.tasks, kind), [graph.tasks, kind]);
+  const chart = useMemo(() => layout(graph.tasks, kind, stages), [graph.tasks, kind, stages]);
   const family = kind === "family";
   const label = t(family ? "Parent → subtask" : "Prerequisite → dependent task");
   const current = chart.nodes.find(node => node.task.id === currentId);
@@ -72,7 +74,7 @@ function Diagram({ graph, currentId, kind, onOpenTask }: DiagramProps) {
   if (!chart.edges.length) return null;
   return <section className="relationship-diagram">
     <h4>{label}</h4>
-    <p className="muted">{t(family ? "Parent links do not block work." : "Dashed arrows mark inactive dependencies.")}</p>
+    {currentId !== undefined && <p className="muted">{t(family ? "Parent links do not block work." : "Dashed arrows mark inactive dependencies.")}</p>}
     <div ref={viewport} className="graph-scroll" tabIndex={0} role="region" aria-label={label}>
       <div className="graph-canvas" style={{ width: chart.width, height: chart.height }}>
         <svg width={chart.width} height={chart.height} aria-hidden>

@@ -198,12 +198,11 @@ fn candidates(branch: &str) -> Vec<String> {
 
 // Resolve all targets together, then compare immutable object IDs. Never let
 // Git guess between a remote-tracking ref, a same-named local branch or a tag.
-fn read_refs(repo: &str, branches: &[Option<String>]) -> Result<HashMap<String, String>> {
-    let refs: HashSet<_> = branches
-        .iter()
-        .flatten()
-        .flat_map(|name| candidates(name))
-        .collect();
+pub(super) fn read_refs<'a>(
+    repo: &str,
+    branches: impl IntoIterator<Item = &'a str>,
+) -> Result<HashMap<String, String>> {
+    let refs: HashSet<_> = branches.into_iter().flat_map(candidates).collect();
     let mut result = HashMap::new();
     if refs.is_empty() {
         return Ok(result);
@@ -386,7 +385,7 @@ impl Store {
             .iter()
             .map(|name| branches.get(name).map(|b| branch_name(b)).transpose())
             .collect::<Result<Vec<_>>>()?;
-        let refs = read_refs(repo, &configured)?;
+        let refs = read_refs(repo, configured.iter().filter_map(Option::as_deref))?;
         let mut cache = HashMap::new();
         let mut targets = Vec::new();
         for (environment, branch) in names.into_iter().zip(configured) {

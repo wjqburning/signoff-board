@@ -1,8 +1,7 @@
 use super::{GitDelivery, PushStatus, Reporter, review_url};
-use crate::{Error, Result, Store, Verification, git_links, identifier, task_by_id};
+use crate::{Error, Result, Store, git_links, identifier, task_by_id};
 use rusqlite::{Connection, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
-use std::collections::HashSet;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[cfg_attr(feature = "mcp", derive(schemars::JsonSchema))]
@@ -90,11 +89,12 @@ impl EnvironmentState {
     }
 }
 
+#[cfg(any(feature = "desktop", feature = "mcp", test))]
 pub(crate) fn validate_records(
     records: &mut [EnvironmentRecord],
-    verification: &Verification,
+    verification: &crate::Verification,
 ) -> Result<()> {
-    let mut keys = HashSet::new();
+    let mut keys = std::collections::HashSet::new();
     for record in records {
         git_links::validate_environment_name(&record.environment)?;
         if record.revision < 1

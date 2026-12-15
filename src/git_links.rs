@@ -1,8 +1,11 @@
 #[cfg(feature = "mcp")]
 pub(crate) mod agent;
+pub(crate) mod commits;
 mod detection;
 #[cfg(feature = "mcp")]
 pub(crate) mod document;
+#[cfg(feature = "mcp")]
+pub(crate) mod health;
 pub(crate) mod status;
 pub use detection::{GitDeliveryCheck, RoundAudit};
 
@@ -16,13 +19,15 @@ use std::{
     process::{Command, Stdio},
 };
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GitLink {
     pub id: i64,
     pub repository: String,
     pub worktree: String,
     pub branch: String,
     pub base_sha: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub commits: Option<commits::Snapshot>,
 }
 
 #[derive(Serialize)]
@@ -104,11 +109,16 @@ fn read_link(row: &rusqlite::Row<'_>) -> rusqlite::Result<GitLink> {
         worktree: row.get(2)?,
         branch: row.get(3)?,
         base_sha: row.get(4)?,
+        commits: row
+            .get::<_, Option<String>>(5)?
+            .map(|json| serde_json::from_str(&json))
+            .transpose()
+            .map_err(|err| crate::column_error(5, err))?,
     })
 }
 
 pub(super) fn list(db: &Connection, task_id: i64) -> Result<Vec<GitLink>> {
-    let mut stmt = db.prepare("SELECT id, repository, worktree, branch, base_sha FROM task_git_links WHERE task_id=? ORDER BY id")?;
+    let mut stmt = db.prepare("SELECT id, repository, worktree, branch, base_sha, commits_json FROM task_git_links WHERE task_id=? ORDER BY id")?;
     let links = stmt.query_map([task_id], read_link)?;
     Ok(links.collect::<rusqlite::Result<_>>()?)
 }
@@ -217,6 +227,19 @@ struct Checkout {
     locked: bool,
 }
 
+impl Checkout {
+    // A stale registration can now be an ordinary subdirectory. Git would
+    // otherwise walk up to an enclosing repository and report its identity.
+    fn verify(&self, common: &[u8]) -> Result<bool> {
+        let root = Path::new(&self.path);
+        if !root.is_absolute() || !root.join(".git").try_exists()? {
+            return Ok(false);
+        }
+        verify_identity(common, &self.path, self.branch.as_deref(), &self.head)?;
+        Ok(true)
+    }
+}
+
 fn worktrees(repo: &str) -> Result<Vec<GitWorktree>> {
     Ok(registered_worktrees(repo)?
         .into_iter()
@@ -275,33 +298,59 @@ fn registered_worktrees(repo: &str) -> Result<Vec<Checkout>> {
     Ok(result)
 }
 
+// An unqualified target like origin/dev can name either a local branch or a
+// remote-tracking ref. Ask even if only the local name without the remote matches.
+fn matches_target(target: &str, branch: &str) -> bool {
+    if let Some(local) = target.strip_prefix("refs/heads/") {
+        return local == branch;
+    }
+    let name = target.strip_prefix("refs/remotes/").unwrap_or(target);
+    name == branch
+        || name
+            .split_once('/')
+            .is_some_and(|(_, local)| local == branch)
+}
+
+fn is_target(project: &crate::Project, branch: &str) -> bool {
+    project
+        .default_branch
+        .iter()
+        .chain(project.environment_branches.values())
+        .any(|target| matches_target(target, branch))
+}
+
+fn branch_reflog(repo: &str, branch: &str) -> Result<Vec<u8>> {
+    git(
+        repo,
+        &[
+            "reflog",
+            "show",
+            "-n",
+            "256",
+            "--format=%H %gs",
+            &format!("refs/heads/{branch}"),
+            "--",
+        ],
+    )
+}
+
+fn creation_sha(log: &str) -> Option<&str> {
+    log.lines().rev().find_map(|line| {
+        line.split_once(' ')
+            .filter(|(_, message)| message.starts_with("branch: Created from "))
+            .map(|(id, _)| id)
+    })
+}
+
 fn base_commit(repo: &str, tree: &GitWorktree, manual: Option<String>) -> Result<String> {
     // A current merge base can move after a release sync. Only the creation
     // entry in the branch reflog supplies an automatic creation baseline.
     let sha = if let Some(sha) = manual {
         sha.trim().to_ascii_lowercase()
     } else {
-        let reference = format!("refs/heads/{}", tree.branch);
-        let log = git(
-            repo,
-            &[
-                "reflog",
-                "show",
-                "-n",
-                "256",
-                "--format=%H %gs",
-                &reference,
-                "--",
-            ],
-        )?;
-        let text = String::from_utf8_lossy(&log);
-        text.lines()
-            .rev()
-            .find_map(|line| {
-                line.split_once(' ')
-                    .filter(|(_, message)| message.starts_with("branch: Created from "))
-                    .map(|(id, _)| id.to_owned())
-            })
+        let log = branch_reflog(repo, &tree.branch)?;
+        creation_sha(&String::from_utf8_lossy(&log))
+            .map(str::to_owned)
             .ok_or(Error::Conflict(
                 "No branch creation record found. Enter the full base SHA.",
             ))?
@@ -408,7 +457,7 @@ fn diff_stats(output: &[u8]) -> Result<DiffStats> {
 fn linked_branch(db: &Connection, task_id: i64, link_id: i64) -> Result<GitLink> {
     let link = db
         .query_row(
-            "SELECT l.id, l.repository, l.worktree, l.branch, l.base_sha FROM task_git_links l
+            "SELECT l.id, l.repository, l.worktree, l.branch, l.base_sha, l.commits_json FROM task_git_links l
              JOIN tasks t ON t.id=l.task_id JOIN projects p ON p.id=t.project_id
              WHERE l.task_id=? AND l.id=? AND p.repository=l.repository",
             params![task_id, link_id],
@@ -531,7 +580,7 @@ impl Store {
             return Err(MOVED_HEAD);
         }
         verify_checkout(&link, &head)?;
-        crate::planning::open_directory(Path::new(&link.worktree), app)
+        crate::planning::workspace::open_directory(Path::new(&link.worktree), app)
     }
 
     pub fn git_worktrees(&self, task_id: i64) -> Result<GitWorktrees> {

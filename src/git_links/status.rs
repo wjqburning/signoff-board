@@ -1,4 +1,4 @@
-use super::{Checkout, common_dir, registered_worktrees, verify_identity, worktree_dirty};
+use super::{Checkout, common_dir, registered_worktrees, worktree_dirty};
 use crate::{Error, Result, Store, TaskReference, read_task_reference};
 use rusqlite::{Connection, params};
 use serde::Serialize;
@@ -48,16 +48,14 @@ pub enum CheckoutState {
 }
 
 fn inspect(tree: &Checkout, common: &[u8], configured: &Path) -> Result<CheckoutState> {
-    let path = Path::new(&tree.path);
-    if !path.is_absolute() || !path.join(".git").try_exists()? {
+    if !tree.verify(common)? {
         return Ok(CheckoutState::Missing);
     }
-    verify_identity(common, &tree.path, tree.branch.as_deref(), &tree.head)?;
     Ok(CheckoutState::Present {
         branch: tree.branch.clone(),
         head: tree.head.clone(),
         main: tree.main,
-        configured: path.canonicalize()? == configured,
+        configured: Path::new(&tree.path).canonicalize()? == configured,
         locked: tree.locked,
         dirty: worktree_dirty(&tree.path)?,
     })

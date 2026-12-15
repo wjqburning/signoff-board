@@ -133,7 +133,7 @@ impl Record {
         match kind.as_str() {
             "claimed" | "manual_started" => self.spans.execution_seconds += seconds,
             "progress" => {
-                let state = crate::progress_state(row.get("payload")?)?;
+                let state = crate::task_details::progress_state(row.get("payload")?)?;
                 match state {
                     ProgressState::Running => self.spans.execution_seconds += seconds,
                     ProgressState::WaitingInput => {

@@ -60,11 +60,27 @@ fn import_is_staged_and_restore_preserves_evidence_and_saves_a_reversible_copy()
     let (dir, service) = setup();
     let db = service.store.connect().unwrap();
     db.execute_batch(
-        "INSERT INTO task_templates(name,description,criteria_json) VALUES('Smoke','test','[]');
+        "INSERT INTO mcp_audit(operation,created_at,client,tool,task_id,resource,resource_id,outcome)
+            VALUES('test','now','Client','create_task',1,'task',1,'created');
+         INSERT INTO task_batch_proposals(agent,request_id,plan_json,decision,task_ids)
+            VALUES('Agent','75e99ca3-313a-4d3d-b716-fea844975930',
+              json_array(json_object('draft',json_object('title','Task','description','','criteria',json_array('Check')))),
+              'accepted','[1]');
+         INSERT INTO task_templates(name,description,criteria_json) VALUES('Smoke','test','[]');
          INSERT INTO recurrences VALUES(1,'monthly','2099-01-31',31);
          INSERT INTO task_tags(task_id,name) VALUES(1,'review');
          INSERT INTO defects(title,description,task_id,created_at) VALUES('test','',1,'');
         INSERT INTO attachments(defect_id,name,content) VALUES(1,'proof.log',X'CAFE');",
+    )
+    .unwrap();
+    let commits = serde_json::json!({
+        "head": "a".repeat(40),
+        "items": [{"sha": "a".repeat(40), "subject": "Fix", "state": "confirmed", "reason": "shared_branch"}]
+    });
+    db.execute(
+        "INSERT INTO task_git_links(task_id,repository,worktree,branch,base_sha,commits_json)
+         VALUES(1,'repo','tree','topic',?1,?2)",
+        ["b".repeat(40), commits.to_string()],
     )
     .unwrap();
     service
@@ -89,7 +105,7 @@ fn import_is_staged_and_restore_preserves_evidence_and_saves_a_reversible_copy()
     let path = dir.path().join(export);
     let bytes = fs::read(&path).unwrap();
     db.execute_batch(
-        "DELETE FROM task_templates; DELETE FROM recurrences; DELETE FROM task_comments; DELETE FROM attachments; DELETE FROM task_tags; UPDATE tasks SET title='newer';",
+        "DELETE FROM task_batch_proposals; DELETE FROM task_git_links; DELETE FROM mcp_audit; DELETE FROM task_templates; DELETE FROM recurrences; DELETE FROM task_comments; DELETE FROM attachments; DELETE FROM task_tags; UPDATE tasks SET title='newer';",
     )
     .unwrap();
     let newer = service
@@ -133,7 +149,18 @@ fn import_is_staged_and_restore_preserves_evidence_and_saves_a_reversible_copy()
     assert!(service.run(BackupAction::Restore { token }).is_err());
     let detail = service.store.detail(1, None).unwrap();
     assert_eq!(detail.task.title, "original");
+    assert_eq!(serde_json::json!(detail.git_links[0].commits), commits);
+    assert_eq!(service.store.task_batch(1).unwrap().task_ids, Some(vec![1]));
     assert_eq!(detail.task.tags, ["review"]);
+    assert_eq!(
+        service
+            .store
+            .list_mcp_audit(Some(1), None)
+            .unwrap()
+            .items
+            .len(),
+        1
+    );
     assert_eq!(detail.recurrence.unwrap().next_on, "2099-01-31");
     assert_eq!(
         service
@@ -257,6 +284,13 @@ fn interrupted_restore_rolls_back_all_live_changes() {
          BEGIN SELECT raise(ABORT, 'interrupted'); END;",
     )
     .unwrap();
+    let generation = |db: &rusqlite::Connection| {
+        db.query_row("SELECT token FROM board_generation", [], |row| {
+            row.get::<_, String>(0)
+        })
+        .unwrap()
+    };
+    let previous = generation(&db);
     let revision = snapshot::revision(&db).unwrap();
     let result = snapshot::restore(&mut db, &service.checked(&id).unwrap(), revision, || {
         service.create("safety", now()?)
@@ -270,6 +304,7 @@ fn interrupted_restore_rolls_back_all_live_changes() {
             .any(|item| item.kind == "safety")
     );
     let detail = service.store.detail(1, None).unwrap();
+    assert_eq!(generation(&db), previous);
     assert_eq!(detail.task.title, "keep me");
     assert_eq!(detail.events.items.len(), 1);
 }

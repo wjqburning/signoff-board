@@ -1,15 +1,15 @@
 import type { ReactNode } from "react";
-import { AgentSignal } from "./agent-activity";
+import { AgentSignal, useCurrentActivity } from "./agent-activity";
 import { DefectCard, TaskCard, type CardControls } from "./cards";
 import { ReportPanel, type ReportControls } from "./work-report";
 import { Choice } from "./controls";
-import type { AgentActivity, DashboardSection, DashboardSnapshot, DashboardTab, QueueKey, QueueKind, QueueQuery, ReviewQueue } from "./contract";
+import type { AgentActivity, DashboardSection, DashboardSnapshot, DashboardTab, QueueKey, QueueKind, QueueQuery, ReviewQueue, TaskSummary } from "./contract";
 import { isQueueKind, queueLabels } from "./contract";
 import { ClearFilters } from "./filter-panel";
 import { useI18n } from "./i18n";
 import { BranchIcon, BugIcon, EyeIcon, CalendarIcon, CheckIcon, ClockIcon, PlayIcon, ReturnIcon, CloseIcon } from "./icons";
 import { ProjectCardHeader } from "./projects";
-import { outcomeLabels } from "./task-detail";
+import { outcomeLabels } from "./verification-checks";
 import { AppPage, CardFrame, PageButtons } from "./page";
 
 const sections = {
@@ -28,18 +28,28 @@ function jumpTo(section: DashboardSection) {
   heading?.scrollIntoView({ block: "start" });
 }
 
-function Activity({ event }: { event: AgentActivity }) {
+type OpenTask = (id: number, focusId: string, transferEventId?: number) => void;
+
+function DashboardTask({ task, activity, section, today, controls, onTask }: {
+  task: TaskSummary; activity?: AgentActivity; section: DashboardSection;
+  today: string; controls: CardControls; onTask: OpenTask;
+}) {
   const { t } = useI18n();
-  return <span className="agent-activity">
-    <AgentSignal activity={event} />
-    {event.verification_outcome && <span>{t("Agent verification")} · {t(outcomeLabels[event.verification_outcome])}</span>}
-    {event.note && <span className="agent-note">{event.note}</span>}
-  </span>;
+  const event = useCurrentActivity(activity);
+  const transferId = event && ["failed", "blocked", "unknown", "interrupted"].includes(event.state) ? event.event_id : null;
+  return <TaskCard scope="dashboard" period={section} task={task} today={today} controls={controls} onTask={onTask}
+    onTransfer={transferId === null ? undefined : focusId => onTask(task.id, focusId, transferId)}>
+    {event && <span className="agent-activity">
+      <AgentSignal activity={event} />
+      {event.verification_outcome && <span>{t("Agent verification")} · {t(outcomeLabels[event.verification_outcome])}</span>}
+      {event.note && <span className="agent-note">{event.note}</span>}
+    </span>}
+  </TaskCard>;
 }
 
 const queueIcons = {
   review: CheckIcon, needs_review: BugIcon, awaiting_verification: EyeIcon,
-  waiting_input: ClockIcon, failed: CloseIcon, blocked: EyeIcon, interrupted: ReturnIcon, proposal: BranchIcon,
+  waiting_input: ClockIcon, failed: CloseIcon, blocked: EyeIcon, interrupted: ReturnIcon, proposal: BranchIcon, task_batch: BranchIcon,
 } satisfies Record<QueueKind, typeof CheckIcon>;
 
 export const initialQueue: QueueQuery = { page: 1, kind: null, project_id: null };
@@ -108,7 +118,7 @@ export function Dashboard({ data, report, reportView, onReportView, onCardRefres
   today: string;
   controls: CardControls;
   onPage: (section: DashboardSection, page: number) => void;
-  onTask: (id: number, focusId: string) => void;
+  onTask: OpenTask;
   onDefect: (id: number, focusId: string) => void;
   onProject: (id: number) => void;
   onAllProjects: () => void;
@@ -142,9 +152,7 @@ export function Dashboard({ data, report, reportView, onReportView, onCardRefres
   function taskPanel(section: Exclude<DashboardSection, "defects">) {
     return panel(section, data[section].items.map((task) => {
       const event = agentStatusOpen || section === "agent" ? data.activity[task.id] : undefined;
-      return <TaskCard key={task.id} scope="dashboard" period={section} task={task} today={today} controls={controls} onTask={onTask}>
-        {event && <Activity event={event} />}
-      </TaskCard>;
+      return <DashboardTask key={task.id} task={task} activity={event} section={section} today={today} controls={controls} onTask={onTask} />;
     }));
   }
 

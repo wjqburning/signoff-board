@@ -1,11 +1,20 @@
+pub(crate) mod batches;
+pub(crate) mod recurrence;
+mod templates;
+pub(crate) mod workspace;
+
 use super::{
-    Error, InitialStatus, NEXT_PROJECT_UPDATE, Project, Result, Status, Store, Task, TaskAction,
-    TaskContext, TaskDraft, TaskPlacement, column_error, identifier, project_by_id, required,
-    task_by_id, validate_calendar_date,
+    Error, InitialStatus, NEXT_PROJECT_UPDATE, Result, Status, Store, Task, TaskAction,
+    TaskContext, TaskDraft, TaskPlacement, identifier, required, task_by_id,
+    validate_calendar_date,
 };
 use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
-use std::path::Path;
+
+pub use recurrence::{Cadence, Recurrence};
+pub use templates::{TaskTemplate, TemplateAction, TemplateList};
+pub use workspace::RepositoryApp;
+use workspace::open_repository;
 
 #[derive(Debug, Deserialize)]
 #[cfg_attr(feature = "mcp", derive(schemars::JsonSchema))]
@@ -28,6 +37,12 @@ pub enum PlanningAction {
         repository: String,
         worktree: crate::GitWorktree,
         base_sha: Option<String>,
+    },
+    SyncGitCommits {
+        task_id: i64,
+        expected_revision: i64,
+        link_id: i64,
+        decision: Option<crate::git_links::commits::Decision>,
     },
     UnlinkGit {
         task_id: i64,
@@ -55,6 +70,11 @@ pub enum PlanningAction {
         expected_revision: i64,
         rule: Option<Recurrence>,
     },
+    DecideBatch {
+        proposal_id: i64,
+        request_id: String,
+        accept: bool,
+    },
     Decide {
         task_id: i64,
         expected_revision: i64,
@@ -63,41 +83,11 @@ pub enum PlanningAction {
     },
 }
 
-#[derive(Debug, Deserialize)]
-#[cfg_attr(feature = "mcp", derive(schemars::JsonSchema))]
-#[serde(rename_all = "snake_case")]
-pub enum RepositoryApp {
-    Finder,
-    Terminal,
-    Editor,
-    #[serde(rename = "openidea")]
-    OpenIdea,
-    Codex,
-    Cursor,
-    Antigravity,
-}
-
-#[derive(Debug, Clone, Deserialize, Serialize)]
-#[cfg_attr(feature = "mcp", derive(schemars::JsonSchema))]
-#[serde(rename_all = "snake_case")]
-pub enum Cadence {
-    Daily,
-    Weekly,
-    Monthly,
-}
-
-#[derive(Debug, Clone, Deserialize, Serialize)]
-#[cfg_attr(feature = "mcp", derive(schemars::JsonSchema))]
-pub struct Recurrence {
-    pub cadence: Cadence,
-    pub next_on: String,
-}
-
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[cfg_attr(feature = "mcp", derive(schemars::JsonSchema))]
 pub struct ProposedTask {
     pub draft: TaskDraft,
-    /// 1-based positions of earlier items in this plan.
+    /// 1-based positions in the plan. Subtask proposals require earlier positions.
     #[serde(default)]
     pub depends_on: Vec<usize>,
 }
@@ -131,130 +121,105 @@ pub(super) fn proposal(db: &Connection, id: i64) -> Result<Option<Proposal>> {
         Ok(Proposal {
             id,
             agent,
-            children: validate_plan(serde_json::from_str(&json)?)?,
+            children: PlanKind::Subtasks.validate(serde_json::from_str(&json)?)?,
         })
     })
     .transpose()
 }
 
-pub(crate) fn validate_plan(children: Vec<ProposedTask>) -> Result<Vec<ProposedTask>> {
-    if !(1..=30).contains(&children.len()) {
-        return Err(Error::Invalid("Propose 1–30 subtasks.".into()));
-    }
-    children
-        .into_iter()
-        .enumerate()
-        .map(|(index, mut child)| {
-            child.draft = child.draft.validated(false)?;
-            child.depends_on.sort_unstable();
-            if child
-                .depends_on
-                .iter()
-                .any(|position| *position == 0 || *position > index)
-                || child.depends_on.windows(2).any(|w| w[0] == w[1])
-            {
-                return Err(Error::Invalid(
-                    "Dependencies must be unique earlier positions starting at 1.".into(),
-                ));
-            }
-            Ok(child)
-        })
-        .collect()
+pub(crate) enum PlanKind {
+    Subtasks,
+    Batch,
 }
 
-pub(super) fn recurrence(db: &Connection, id: i64) -> Result<Option<Recurrence>> {
-    let row = db
-        .query_row(
-            "SELECT cadence,next_on FROM recurrences WHERE task_id=?",
-            [id],
-            |r| Ok((r.get::<_, String>(0)?, r.get(1)?)),
-        )
-        .optional()?;
-    row.map(|(value, next_on)| {
-        Ok(Recurrence {
-            cadence: serde_json::from_value(value.into())?,
-            next_on,
-        })
-    })
-    .transpose()
-}
-
-impl Project {
-    pub(super) fn repository_shortcut_path(&self) -> Result<&Path> {
-        if !cfg!(target_os = "macos") {
-            return Err(Error::Conflict("Repository shortcuts require macOS."));
-        }
-        let path = self
-            .repository
-            .as_deref()
-            .ok_or(Error::Conflict("Set a local repository first."))?;
-        let path = Path::new(path);
-        if !path.is_absolute() {
-            return Err(Error::Conflict(
-                "Set an existing absolute repository directory.",
+impl PlanKind {
+    pub(crate) fn validate(self, tasks: Vec<ProposedTask>) -> Result<Vec<ProposedTask>> {
+        let count = tasks.len();
+        if !(1..=30).contains(&count) {
+            return Err(Error::Invalid(
+                match self {
+                    PlanKind::Subtasks => "Propose 1–30 subtasks.",
+                    PlanKind::Batch => "Propose 1–30 tasks.",
+                }
+                .into(),
             ));
         }
-        Ok(path)
-    }
-}
-
-fn open_repository(db: &Connection, project_id: i64, app: RepositoryApp) -> Result<()> {
-    let project = project_by_id(db, project_id)?;
-    open_workspace(&project, app)
-}
-
-pub(crate) fn open_workspace(project: &Project, app: RepositoryApp) -> Result<()> {
-    open_directory(project.repository_shortcut_path()?, app)
-}
-
-pub(super) fn open_directory(path: &Path, app: RepositoryApp) -> Result<()> {
-    if !cfg!(target_os = "macos") {
-        return Err(Error::Conflict("Repository shortcuts require macOS."));
-    }
-    if !path.is_absolute() || !path.is_dir() {
-        return Err(Error::Conflict(
-            "Set an existing absolute repository directory.",
-        ));
-    }
-    let name = match app {
-        RepositoryApp::Finder => "Finder",
-        RepositoryApp::Terminal => "Terminal",
-        RepositoryApp::Editor => "Visual Studio Code",
-        RepositoryApp::OpenIdea => {
-            let installed = |name: &str| {
-                let bundle = format!("Applications/{name}.app");
-                Path::new("/").join(&bundle).is_dir()
-                    || std::env::var_os("HOME")
-                        .is_some_and(|home| Path::new(&home).join(&bundle).is_dir())
-            };
-            if !installed("OpenIDEA") && installed("OpenIDEA Local") {
-                "OpenIDEA Local"
-            } else {
-                "OpenIDEA"
+        let mut titles = std::collections::HashSet::new();
+        let mut validated = Vec::with_capacity(count);
+        for (index, mut task) in tasks.into_iter().enumerate() {
+            task.draft = task.draft.validated(matches!(self, PlanKind::Batch))?;
+            if matches!(self, PlanKind::Batch) && !titles.insert(task.draft.title.to_lowercase()) {
+                return Err(Error::Invalid(
+                    "Each task in a batch needs a distinct title.".into(),
+                ));
             }
+            task.depends_on.sort_unstable();
+            let limit = match self {
+                PlanKind::Subtasks => index,
+                PlanKind::Batch => count,
+            };
+            if task
+                .depends_on
+                .iter()
+                .any(|&p| p == 0 || p > limit || p == index + 1)
+                || task.depends_on.windows(2).any(|w| w[0] == w[1])
+            {
+                let message = match self {
+                    PlanKind::Subtasks => {
+                        "Dependencies must be unique earlier positions starting at 1."
+                    }
+                    PlanKind::Batch => "Use unique 1-based positions of other tasks in this batch.",
+                };
+                return Err(Error::Invalid(message.into()));
+            }
+            validated.push(task);
         }
-        RepositoryApp::Codex => "Codex",
-        RepositoryApp::Cursor => "Cursor",
-        RepositoryApp::Antigravity => "Antigravity",
-    };
-    if !std::process::Command::new("/usr/bin/open")
-        .args(["-a", name])
-        .arg(path.canonicalize()?)
-        .status()?
-        .success()
-    {
-        return Err(Error::Conflict(
-            "Could not open this directory. Check the application is installed.",
-        ));
+        Ok(validated)
     }
-    Ok(())
+}
+
+fn create_plan(
+    tx: &rusqlite::Transaction<'_>,
+    tasks: Vec<ProposedTask>,
+    project_id: Option<i64>,
+    parent_task_id: Option<i64>,
+) -> Result<Vec<i64>> {
+    let mut ids = Vec::with_capacity(tasks.len());
+    let mut dependencies = Vec::with_capacity(tasks.len());
+    for task in tasks {
+        ids.push(Store::insert_task_in(
+            tx,
+            task.draft,
+            project_id,
+            TaskContext::default(),
+            None,
+            None,
+            TaskPlacement {
+                parent_task_id,
+                status: if parent_task_id.is_some() {
+                    InitialStatus::Planned
+                } else {
+                    InitialStatus::Ready
+                },
+                ..Default::default()
+            },
+        )?);
+        dependencies.push(task.depends_on);
+    }
+    let mut edge = tx.prepare("INSERT INTO task_dependencies(task_id,blocker_id) VALUES(?,?)")?;
+    for (&id, positions) in ids.iter().zip(dependencies) {
+        for position in positions {
+            edge.execute(params![id, ids[position - 1]])?;
+        }
+    }
+    Ok(ids)
 }
 
 impl Store {
     pub fn propose_subtasks(&self, input: ProposalInput) -> Result<i64> {
         let agent = required(input.agent.trim(), "Agent name", 120)?;
         let request = identifier(&input.request_id)?;
-        let plan = serde_json::to_string(&validate_plan(input.children)?)?;
+        let plan = serde_json::to_string(&PlanKind::Subtasks.validate(input.children)?)?;
         let mut db = self.connect()?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
         let previous = tx
@@ -314,6 +279,23 @@ impl Store {
             return self.open_git_worktree(task_id, link_id, expected_head.as_deref(), app);
         }
         let mut db = self.connect()?;
+        if let SyncGitCommits {
+            task_id,
+            expected_revision,
+            link_id,
+            decision,
+        } = action
+        {
+            crate::git_links::commits::sync(
+                &mut db,
+                task_id,
+                link_id,
+                expected_revision,
+                decision,
+                |db| task_by_id(db, task_id),
+            )?;
+            return Ok(());
+        }
         if let OpenRepository { project_id, app } = action {
             return open_repository(&db, project_id, app);
         }
@@ -408,6 +390,11 @@ impl Store {
                     [task_id],
                 )?;
             }
+            DecideBatch {
+                proposal_id,
+                request_id,
+                accept,
+            } => batches::decide(&tx, proposal_id, &request_id, accept)?,
             Decide {
                 task_id,
                 expected_revision,
@@ -422,29 +409,12 @@ impl Store {
                     if parent.status == Status::Done {
                         return Err(Error::Conflict("Cannot split a completed task."));
                     }
-                    let mut child_ids = Vec::with_capacity(plan.children.len());
-                    for child in plan.children {
-                        let id = Self::insert_task_in(
-                            &tx,
-                            child.draft,
-                            parent.project.as_ref().map(|p| p.id),
-                            TaskContext::default(),
-                            None,
-                            None,
-                            TaskPlacement {
-                                parent_task_id: Some(task_id),
-                                status: InitialStatus::Planned,
-                                ..Default::default()
-                            },
-                        )?;
-                        for position in child.depends_on {
-                            tx.execute(
-                                "INSERT INTO task_dependencies(task_id,blocker_id) VALUES(?,?)",
-                                params![id, child_ids[position - 1]],
-                            )?;
-                        }
-                        child_ids.push(id);
-                    }
+                    create_plan(
+                        &tx,
+                        plan.children,
+                        parent.project.as_ref().map(|p| p.id),
+                        Some(task_id),
+                    )?;
                 }
                 tx.execute(
                     "UPDATE subtask_proposals SET decision=? WHERE id=?",
@@ -460,73 +430,20 @@ impl Store {
                 expected_revision,
                 link_id,
             } => crate::git_links::unlink(&tx, task_id, expected_revision, link_id)?,
-            OpenRepository { .. } | OpenWorktree { .. } | LinkGit { .. } => unreachable!(),
+            OpenRepository { .. }
+            | OpenWorktree { .. }
+            | LinkGit { .. }
+            | SyncGitCommits { .. } => unreachable!(),
         }
         tx.commit()?;
         Ok(())
-    }
-
-    // The schedule and generated rows commit together. Concurrent UI instances serialize here.
-    pub fn generate_due(&self, today: &str) -> Result<usize> {
-        let mut db = self.connect()?;
-        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        validate_calendar_date(&tx, today)?;
-        let mut count = 0;
-        while count < 50 {
-            let due = tx
-                .query_row(
-                    "SELECT task_id, next_on FROM recurrences WHERE next_on<=?
-                 ORDER BY next_on, task_id LIMIT 1",
-                    [today],
-                    |r| Ok((r.get(0)?, r.get::<_, String>(1)?)),
-                )
-                .optional()?;
-            let Some((id, date)) = due else { break };
-            let task = task_by_id(&tx, id)?;
-            Self::insert_task_in(
-                &tx,
-                TaskDraft {
-                    title: task.title,
-                    description: task.description,
-                    criteria: task.criteria,
-                },
-                task.project.map(|p| p.id),
-                TaskContext::default(),
-                None,
-                None,
-                TaskPlacement {
-                    tags: task.tags,
-                    priority: task.priority,
-                    status: InitialStatus::Planned,
-                    planned_date: Some(date),
-                    ..Default::default()
-                },
-            )?;
-            tx.execute(
-                "UPDATE recurrences SET next_on=CASE cadence
-                WHEN 'daily' THEN date(next_on,'+1 day')
-                WHEN 'weekly' THEN date(next_on,'+7 days')
-                ELSE min(date(next_on,'start of month','+1 month',printf('+%d days',anchor_day-1)),
-                         date(next_on,'start of month','+2 months','-1 day')) END WHERE task_id=?",
-                [id],
-            )?;
-            tx.execute(
-                "UPDATE tasks SET edit_revision=edit_revision+1 WHERE id=?",
-                [id],
-            )?;
-            count += 1;
-        }
-        tx.commit()?;
-        Ok(count)
     }
 }
 
 fn checked_task(db: &Connection, id: i64, revision: i64) -> Result<Task> {
     let task = task_by_id(db, id)?;
     if task.edit_revision != revision {
-        return Err(Error::Conflict(
-            "The task changed. Refresh it before moving it.",
-        ));
+        return Err(Error::Conflict(crate::task_lifecycle::STALE_MOVE));
     }
     Ok(task)
 }
@@ -563,82 +480,4 @@ fn reorder(db: &Connection, task: &Task, target: Status, before: Option<i64>) ->
         params![target.key(), task.id, task.priority as i64, before],
     )?;
     Ok(())
-}
-
-#[derive(Deserialize)]
-#[cfg_attr(feature = "mcp", derive(schemars::JsonSchema))]
-#[serde(tag = "kind", rename_all = "snake_case")]
-pub enum TemplateAction {
-    List,
-    Save { draft: TaskDraft },
-    Delete { id: i64 },
-}
-
-#[derive(Serialize)]
-pub struct TemplateList {
-    pub items: Vec<TaskTemplate>,
-}
-
-#[derive(Serialize)]
-pub struct TaskTemplate {
-    pub id: i64,
-    pub draft: TaskDraft,
-}
-
-impl Store {
-    pub fn templates(&self, action: TemplateAction) -> Result<TemplateList> {
-        let mut db = self.connect()?;
-        let tx = db.transaction_with_behavior(if matches!(action, TemplateAction::List) {
-            TransactionBehavior::Deferred
-        } else {
-            TransactionBehavior::Immediate
-        })?;
-        match action {
-            TemplateAction::List => {}
-            TemplateAction::Save { draft } => {
-                let draft = draft.validated(false)?;
-                if draft.criteria.is_empty() && draft.description.trim().is_empty() {
-                    return Err(Error::Conflict("Add a description or acceptance criteria."));
-                }
-                let inserted = tx.execute(
-                    "INSERT INTO task_templates(name, description, criteria_json)
-                     SELECT ?, ?, ? WHERE (SELECT count(*) FROM task_templates) < 50
-                     ON CONFLICT(name) DO NOTHING",
-                    params![
-                        draft.title,
-                        draft.description,
-                        serde_json::to_string(&draft.criteria)?
-                    ],
-                )?;
-                if inserted == 0 {
-                    return Err(Error::Conflict(
-                        "Use a unique template name and keep at most 50 templates.",
-                    ));
-                }
-            }
-            TemplateAction::Delete { id } => {
-                tx.execute("DELETE FROM task_templates WHERE id=?", [id])?;
-            }
-        }
-        let items = tx
-            .prepare(
-                "SELECT id, name, description, criteria_json FROM task_templates
-             ORDER BY name COLLATE NOCASE",
-            )?
-            .query_map([], |r| {
-                let criteria = r.get::<_, String>(3)?;
-                Ok(TaskTemplate {
-                    id: r.get(0)?,
-                    draft: TaskDraft {
-                        title: r.get(1)?,
-                        description: r.get(2)?,
-                        criteria: serde_json::from_str(&criteria)
-                            .map_err(|err| column_error(3, err))?,
-                    },
-                })
-            })?
-            .collect::<rusqlite::Result<_>>()?;
-        tx.commit()?;
-        Ok(TemplateList { items })
-    }
 }

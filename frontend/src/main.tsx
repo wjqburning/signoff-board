@@ -1,20 +1,21 @@
 import * as Tooltip from "@radix-ui/react-tooltip";
 import { setNonce } from "get-nonce";
-import { createRef, useEffect, useEffectEvent, useImperativeHandle, useLayoutEffect, useRef, useState, type Ref } from "react";
+import {
+  createRef, useEffect, useEffectEvent, useImperativeHandle, useLayoutEffect, useRef, useState,
+  type Ref,
+} from "react";
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
-import { localCalendarDate } from "./controls";
+import { LinkArea, localCalendarDate } from "./controls";
 import {
-  emptyFilters, errorMessage, initialDetailView,
-  type BoardHost, type BoardScope, type BoardView, type CalendarMove,
-  type DashboardPages, type DashboardTab, type QueueKey, type ReportView,
-  type DefectView, type DetailView, type DuePeriod, type Filters, type PageDepths,
-  type ProjectReturn, type ProjectSnapshot, type ProjectView, type RecordLayout,
-  type ReviewDraft, type ScrollPosition, type SearchHit, type SearchView, type Task, type TaskDetail, type TaskReturn,
-  type Status, type ViewPage, type ViewScope,
+  emptyFilters, errorMessage, initialDetailView, type BoardHost, type BoardView, type CalendarMove,
+  type DashboardTab, type QueueKey, type ReportView, type DefectView, type DetailView, type Filters,
+  type ProjectReturn, type ProjectView, type RecordLayout, type ReviewDraft, type ScrollPosition,
+  type SearchHit, type SearchView, type Task, type TaskDetail, type TaskReturn, type ViewPage,
+  type ViewScope,
 } from "./contract";
-import { appendPage, refreshPage, type TimelineDetail } from "./task-timeline";
-import { TaskDetailsPage, type DetailPage } from "./task-detail";
+import { TaskDetailsPage } from "./task-detail";
+import { QueueBatch } from "./task-planning";
 import { AppPage } from "./page";
 import { AgentProvider, useHandoff } from "./agents";
 import { DraftProvider, DraftSlot } from "./drafts";
@@ -25,7 +26,7 @@ import { useBoardDrag } from "./board-drag";
 import { BatchBar, useTaskSelection } from "./batch";
 import type { CardControls } from "./cards";
 import { BoardToolbar, type BoardDestination, type ToolbarPrimaryAction } from "./board-toolbar";
-import { TaskColumn, isDuePeriod, type BoardColumn } from "./task-column";
+import { TaskColumn } from "./task-column";
 import { ProjectDetailsPage } from "./project-detail";
 import { Projects, type ProjectPageMode } from "./projects";
 import { Defects, type DefectsHandle } from "./defects";
@@ -33,13 +34,17 @@ import { CustomViews } from "./custom-views";
 import type { ViewTarget } from "./saved-views";
 import { BoardFilters } from "./filter-panel";
 import { GlobalSearch, searchHitId } from "./global-search";
-import { ConversationCard, readCard } from "./conversation-card";
-import { appendColumnPage, readBoardSnapshot, type DisplaySnapshot } from "./board-snapshot";
+import { ConversationCard } from "./conversation-card";
 import { Dashboard, initialQueue, queueItemId } from "./dashboard";
 import { useWorkReport } from "./work-report";
 import { MonthCalendar } from "./month-calendar";
 import { Settings, useNotifications } from "./settings";
 import { useTheme } from "./theme";
+import { useBoardData } from "./use-board-data";
+import { useTaskDetail } from "./use-task-detail";
+import { useProjectDetail } from "./use-project-detail";
+import { usePageNavigation, useRestorePosition, scrollPosition, type ActivePage } from "./page-navigation";
+import { useBoardPoll } from "./use-board-poll";
 import "./styles.css";
 
 declare global {
@@ -49,7 +54,6 @@ declare global {
 }
 
 type BoardControls = Omit<BoardView, "dispose">;
-type ActivePage = ViewPage | "task-editor";
 type EditingTask = {
   detail: TaskDetail | null;
   parent?: Task;
@@ -60,10 +64,6 @@ type EditingTask = {
   origin: TaskReturn;
   cancelPage?: ViewPage;
 };
-
-function scrollPosition(): ScrollPosition {
-  return { left: window.scrollX, top: window.scrollY };
-}
 
 function projectOrigin(project: ProjectView, focusId?: string): ProjectReturn {
   return { page: "project-detail", project, ...scrollPosition(), focusId };
@@ -82,6 +82,27 @@ function savedLayout(): RecordLayout {
 function Board({ host, viewRef, restored, onRestored }: {
   host: BoardHost; viewRef: Ref<BoardControls>; restored: boolean; onRestored: (safety: string) => void;
 }) {
+  const [error, setError] = useState("");
+  const selection = useTaskSelection();
+  const {
+    projectView, currentProject, projectDetail, selectProject, leaveProject,
+    loadProject, changeProjectView, projectBusy, projectEpoch,
+  } = useProjectDetail(host, setError, selection.close);
+  const { activePage, activePageRef, showPage, pendingRestore } =
+    usePageNavigation(host, selection.close, leaveProject, setError);
+  const {
+    snapshot, setSnapshot, today, calendarDate, setCalendarDate, calendar, value, scope, scopeRef, setScope,
+    dashboardPages, filtersRef, displayedDate, boardViewState, cancelQueued,
+    listEpoch, boardBusy, more, dashboardCard,
+    loadBoard, loadMore, changeDashboardPage, changeFilters, applyFilters,
+  } = useBoardData(host, activePageRef, setError, selection.close);
+  const {
+    detail, restoreTask, detailView, detailViewRef, reviewDraft, currentTask, paging,
+    loadTask, closeTask, loadDetailPage, changeDetailView, detailEpoch, detailBusy,
+  } = useTaskDetail(host, setError);
+  useRestorePosition(pendingRestore, activePage,
+    activePage === "task-detail" ? !!detail : activePage === "project-detail" ? !!projectDetail :
+      !!activePage || scope !== "dashboard" || !!snapshot.dashboard || !!snapshot.card);
   const [backupPending, setBackupPending] = useState(false);
   const [showRestored, setShowRestored] = useState(restored);
   const { t, diagnostic, preference } = useI18n();
@@ -96,13 +117,6 @@ function Board({ host, viewRef, restored, onRestored }: {
   }
 
   const notifications = useNotifications(host.notifications);
-  const [snapshot, setSnapshot] = useState<DisplaySnapshot>({ columns: [], projects: [], agents: [], tags: [] });
-  const [today, setToday] = useState(localCalendarDate);
-  const [calendarDate, setCalendarDate] = useState(() => host.previousView?.calendar?.date ?? today);
-  const [boardFilters, setBoardFilters] = useState(() => host.previousFilters ?? emptyFilters());
-  const [inboxFilters, setInboxFilters] = useState(() => host.previousView?.inboxFilters ?? emptyFilters());
-  const [scope, setScope] = useState<ViewScope>(() => host.previousView?.scope ?? "dashboard");
-  const [detail, setDetail] = useState<TimelineDetail | null>(null);
   const [taskDrafts, setTaskDrafts] = useState<EditingTask[]>([]);
   const editing = taskDrafts.at(-1) ?? null;
   const [quickOpen, setQuickOpen] = useState(false);
@@ -113,9 +127,6 @@ function Board({ host, viewRef, restored, onRestored }: {
   const [defectView, setDefectView] = useState<DefectView | null>(host.previousView?.defects ?? null);
   const [defectDrafts, setDefectDrafts] = useState<DefectView[]>([]);
   const defectViewRef = useRef(defectView);
-  const [activePage, setActivePage] = useState<ActivePage | null>(() =>
-    host.previousView?.managementPage ?? (host.selectedTask != null ? "task-detail" : null));
-  const activePageRef = useRef(activePage);
   const [search, setSearch] = useState<SearchView>(() => host.previousView?.search ?? { query: "", page: 1 });
   const [searchVersion, setSearchVersion] = useState(0);
   const searchOrigin = useRef<{
@@ -124,229 +135,20 @@ function Board({ host, viewRef, restored, onRestored }: {
     task?: { id: number; origin: TaskReturn; view: DetailView; draft?: ReviewDraft };
   } | null>(null);
 
-  const selection = useTaskSelection();
   const taskReturn = useRef<TaskReturn>(host.previousView?.taskReturn ?? { page: null, left: 0, top: 0 });
-  const pendingRestore = useRef<{ page: ActivePage | null; position: ScrollPosition; focusId?: string } | undefined>(undefined);
   const defectsRef = useRef<DefectsHandle>(null);
   const [defectSaving, setDefectSaving] = useState(false);
-  const projectView = useRef<ProjectView | undefined>(host.previousView?.projectView);
-  const [currentProject, setCurrentProject] = useState(projectView.current);
-  const [projectDetail, setProjectDetail] = useState<{ view: ProjectView; data: ProjectSnapshot } | null>(null);
-  const projectTimer = useRef<number | undefined>(undefined);
-  const projectEpoch = useRef(0);
-  const projectBusy = useRef(false);
   const [projectMode, setProjectMode] = useState<ProjectPageMode>("list");
   const [projectSaving, setProjectSaving] = useState(false);
-  const [error, setError] = useState("");
-  const [liveError, setLiveError] = useState("");
   const [refreshing, setRefreshing] = useState(false);
-  const [more, setMore] = useState<ReadonlySet<string>>(() => new Set());
-  const [detailView, setDetailView] = useState(() => host.previousView?.detail ?? initialDetailView());
-  const [paging, setPaging] = useState<DetailPage | null>(null);
-  const filtersRef = useRef(boardFilters);
-  const inboxFiltersRef = useRef(inboxFilters);
-  const value = scope === "inbox" ? inboxFilters : boardFilters;
-  function currentFilters() {
-    return scopeRef.current === "inbox" ? inboxFiltersRef.current : filtersRef.current;
-  }
-  const displayedFilters = useRef(value);
-  const displayedDate = useRef(today);
-  const scopeRef = useRef(scope);
-  const pages = useRef<Record<BoardScope, PageDepths<Status>>>({
-    inbox: host.previousView?.inboxPages ?? {},
-    board: host.previousView?.lanePages ?? {}, archive: host.previousView?.archivePages ?? {},
-  });
-  const cardTarget = host.card;
-  const dashboardCard = cardTarget?.kind === "queue" || cardTarget?.kind === "agent_status";
   const [dashboardTab, setDashboardTab] = useState<DashboardTab>(host.card?.kind === "queue" ? "queue" :
     host.card?.kind === "agent_status" ? "agent" : host.previousView?.dashboardTab ?? "overview");
   const [reportView, setReportView] = useState<ReportView>(host.previousView?.reportView ?? { period: "day", project_id: null, page: 1 });
   const reportOpen = scope === "dashboard" && dashboardTab === "report";
   const report = useWorkReport(host.tool, reportOpen ? snapshot.dashboard : undefined, today, reportView);
-  const dashboardPages = useRef<DashboardPages>(host.previousView?.dashboardPages ?? (host.card?.kind === "queue" ? { queue: initialQueue } : {}));
-  const todayPages = useRef<PageDepths<DuePeriod>>(host.previousView?.todayPages ?? {});
-  const weekPages = useRef<PageDepths<string>>(host.previousView?.weekPages ?? {});
-  const calendar = useRef({ date: calendarDate, pages: host.previousView?.calendar?.pages ?? 1 });
-  const detailViewRef = useRef(detailView);
-  const reviewDraft = useRef<ReviewDraft | undefined>(host.previousView?.reviewDraft);
-  const queued = useRef<number | undefined>(undefined);
-  const listEpoch = useRef(0);
-  const detailEpoch = useRef(0);
-  const listBusy = useRef(false);
-  const detailBusy = useRef(false);
-  const detailPaging = useRef<DetailPage | null>(null);
-  const moreBusy = useRef(new Set<string>());
-  const polling = useRef(false);
-  const lastRevision = useRef<number | undefined>(undefined);
-  const currentTask = useRef(host.selectedTask ?? null);
-
-  useLayoutEffect(() => {
-    const restore = pendingRestore.current;
-    if (!restore || restore.page !== activePage || (activePage === "task-detail" && !detail) ||
-      (activePage === "project-detail" && !projectDetail) ||
-      (!activePage && scope === "dashboard" && !snapshot.dashboard && !snapshot.card)) return;
-    pendingRestore.current = undefined;
-    window.scrollTo(restore.position);
-    if (restore.focusId) {
-      const target = document.getElementById(restore.focusId);
-      target?.focus({ preventScroll: true });
-      if (restore.focusId === "global-query" && target instanceof HTMLInputElement) target.select();
-    }
-  }, [activePage, detail, projectDetail, scope, snapshot.dashboard, snapshot.card]);
-
-  useEffect(() => () => {
-    window.clearTimeout(queued.current);
-    window.clearTimeout(projectTimer.current);
-    listEpoch.current++;
-    projectEpoch.current++;
-    detailEpoch.current++;
-  }, []);
-
-  function changeDetailView(change: Partial<DetailView>) {
-    const next = { ...detailViewRef.current, ...change };
-    detailViewRef.current = next;
-    setDetailView(next);
-  }
-
-  function commitResults(update: () => void) {
-    if (host.root.isConnected) update();
-    else flushSync(update);
-  }
-
-  async function loadBoard(after?: QueueKey) {
-    if (host.card && !dashboardCard && activePageRef.current) {
-      if (activePageRef.current === "project-detail") {
-        const options = await host.tool("ui_editor_options", {});
-        setSnapshot(previous => ({ ...previous, ...options }));
-      }
-      return;
-    }
-    const epoch = ++listEpoch.current;
-    const requestedFilters = currentFilters();
-    const currentScope = scopeRef.current;
-    const date = localCalendarDate();
-    if (date !== displayedDate.current) {
-      todayPages.current = {};
-      dashboardPages.current = { queue: dashboardPages.current.queue };
-    }
-    listBusy.current = true;
-    moreBusy.current.clear();
-    setMore(new Set());
-    try {
-      let result: DisplaySnapshot;
-      if (cardTarget && !dashboardCard) {
-        const card = await readCard(host.tool, cardTarget);
-        result = { card, columns: [], agents: [], tags: snapshot.tags, projects: snapshot.projects };
-      } else {
-        result = await readBoardSnapshot(host.tool, {
-          ...requestedFilters, scope: currentScope, date, after,
-          dashboard: dashboardPages.current, today: todayPages.current, week: weekPages.current,
-          calendar: calendar.current, lanes: pages.current,
-        });
-      }
-      if (epoch === listEpoch.current) {
-        if (currentScope === "week") {
-          const visibleDates = new Set(result.columns.map(({ key }) => key));
-          weekPages.current = Object.fromEntries(Object.entries(weekPages.current).filter(([key]) => visibleDates.has(key)));
-        }
-        if (result.dashboard) {
-          const { planned, overdue, review, agent, interrupted, defects, queue } = result.dashboard;
-          dashboardPages.current = {
-            planned: planned.page, overdue: overdue.page, review: review.page, agent: agent.page,
-            interrupted: interrupted.page, defects: defects.page,
-            queue: queue && dashboardPages.current.queue ? { kind: queue.kind, project_id: queue.project_id, page: queue.page } : undefined,
-          };
-        }
-        displayedFilters.current = requestedFilters;
-        displayedDate.current = date;
-        commitResults(() => { setToday(date); setSnapshot({ ...result, scope: currentScope }); });
-        return result.dashboard?.queue;
-      }
-    } catch (cause) {
-      if (epoch === listEpoch.current) throw cause;
-    } finally {
-      if (epoch === listEpoch.current) listBusy.current = false;
-    }
-  }
-
-  async function loadTask(id: number) {
-    const epoch = ++detailEpoch.current;
-    if (id !== currentTask.current) {
-      setDetail(null);
-      changeDetailView(initialDetailView());
-      reviewDraft.current = undefined;
-    }
-    currentTask.current = id;
-    detailBusy.current = true;
-    detailPaging.current = null;
-    setPaging(null);
-    const { activityPages, verificationPages } = detailViewRef.current;
-    try {
-      const [next, edits] = await Promise.all([
-        host.tool("ui_get_task", { task_id: id, activity_pages: activityPages, verification_pages: verificationPages }),
-        host.tool("ui_edit_history", { target: { task: id } })
-          .catch((cause: unknown) => ({ error: errorMessage(cause) })),
-      ]);
-      if (epoch === detailEpoch.current) {
-        if (next.task.status !== "in_review" || next.latest_verification?.id !== reviewDraft.current?.verificationId) {
-          reviewDraft.current = undefined;
-        }
-        commitResults(() => setDetail(previous => {
-          const current = previous?.task.id === id ? previous : undefined;
-          return {
-            ...next,
-            edits: "error" in edits ? edits :
-              refreshPage(current && "items" in current.edits ? current.edits : undefined, edits),
-            comments: refreshPage(current?.comments, next.comments),
-          };
-        }));
-      }
-    } catch (cause) {
-      if (epoch === detailEpoch.current) throw cause;
-    } finally {
-      if (epoch === detailEpoch.current) detailBusy.current = false;
-    }
-  }
-
-  function changeProjectView(view: ProjectView, delay = 0) {
-    selection.close();
-    setError("");
-    projectView.current = view;
-    setCurrentProject(view);
-    projectEpoch.current++;
-    projectBusy.current = true;
-    window.clearTimeout(projectTimer.current);
-    projectTimer.current = window.setTimeout(() => {
-      void loadProject(view).catch((cause: unknown) => setError(errorMessage(cause)));
-    }, delay);
-  }
-
-  async function loadProject(view: ProjectView) {
-    window.clearTimeout(projectTimer.current);
-    const epoch = ++projectEpoch.current;
-    projectBusy.current = true;
-    try {
-      const data = await host.tool("ui_project_snapshot", {
-        project_id: view.id, filters: view.filters, before_task: view.tasks.at(-1), before_defect: view.defects.at(-1),
-      });
-      if (epoch !== projectEpoch.current) return;
-      commitResults(() => setProjectDetail({ view, data }));
-    } catch (cause) {
-      if (epoch !== projectEpoch.current) return;
-      // Restore the filters and cursors that match the visible cards after a failed request.
-      if (projectDetail && projectDetail.view.id === view.id) {
-        projectView.current = projectDetail.view;
-        setCurrentProject(projectDetail.view);
-      }
-      throw cause;
-    } finally {
-      if (epoch === projectEpoch.current) projectBusy.current = false;
-    }
-  }
 
   async function refresh() {
-    window.clearTimeout(queued.current);
-    queued.current = undefined;
+    cancelQueued();
     const id = currentTask.current;
     const page = activePageRef.current;
     if (page === "search") setSearchVersion((version) => version + 1);
@@ -445,14 +247,22 @@ function Board({ host, viewRef, restored, onRestored }: {
   };
 
   function canPoll() {
-    return !quickOpen && host.root.isConnected && !document.hidden && !dragging.current && queued.current === undefined &&
+    return !quickOpen && host.root.isConnected && !document.hidden && !dragging.current &&
       !backupPending && !taskActionPending &&
-      !listBusy.current && !projectBusy.current && !detailBusy.current && !moreBusy.current.size &&
-      !detailPaging.current && activePageRef.current !== "task-editor" &&
+      !boardBusy() && !projectBusy.current && !detailBusy() && activePageRef.current !== "task-editor" &&
       (activePageRef.current !== "defects" || defectsRef.current?.canRefresh() !== false) &&
       (activePageRef.current !== "projects" || (!projectSaving && projectMode === "list")) &&
       !document.querySelector(".choice-menu");
   }
+
+  const { poll, liveError } = useBoardPoll(host, canPoll, displayedDate, async () => {
+    const pending = refresh();
+    const boardRequest = listEpoch.current;
+    const taskRequest = detailEpoch.current;
+    const projectRequest = projectEpoch.current;
+    await pending;
+    return boardRequest === listEpoch.current && taskRequest === detailEpoch.current && projectRequest === projectEpoch.current;
+  });
 
   useImperativeHandle(viewRef, () => ({
     refresh,
@@ -460,156 +270,13 @@ function Board({ host, viewRef, restored, onRestored }: {
     selectedTask: () => activePageRef.current === "task-detail" ? currentTask.current :
       activePageRef.current === "task-editor" ? editing?.returnTaskId ?? null : null,
     filters: () => filtersRef.current,
-    viewState: () => ({ language: preference, theme, layout, scope: scopeRef.current, lanePages: pages.current.board, archivePages: pages.current.archive,
-      inboxPages: pages.current.inbox, inboxFilters: inboxFiltersRef.current,
-      search, dashboardTab, reportView, dashboardPages: dashboardPages.current, todayPages: todayPages.current, weekPages: weekPages.current, calendar: calendar.current,
+    viewState: () => ({
+      ...boardViewState(), language: preference, theme, layout, search, dashboardTab, reportView,
       managementPage: activePageRef.current === "task-editor" ? null : activePageRef.current,
       defects: defectViewRef.current ?? undefined, projectView: projectView.current,
       detail: detailViewRef.current, taskReturn: taskReturn.current, reviewDraft: reviewDraft.current }),
-    async poll() {
-      if (polling.current || !canPoll()) return;
-      polling.current = true;
-      try {
-        const { revision } = await host.tool("ui_board_revision", {});
-        if ((revision !== lastRevision.current || displayedDate.current !== localCalendarDate()) && canPoll()) {
-          const boardRequest = listEpoch.current + 1;
-          const taskRequest = detailEpoch.current + (currentTask.current !== null && activePageRef.current === "task-detail" ? 1 : 0);
-          await refresh();
-          if (boardRequest === listEpoch.current && taskRequest === detailEpoch.current) {
-            lastRevision.current = revision;
-          }
-        }
-        setLiveError("");
-      } catch (cause) {
-        setLiveError(errorMessage(cause));
-      } finally {
-        polling.current = false;
-      }
-    },
+    poll,
   }));
-
-  function applyFilters(next: Filters, target = scopeRef.current) {
-    if (target === "inbox") {
-      pages.current.inbox = {};
-      inboxFiltersRef.current = next;
-      setInboxFilters(next);
-      return;
-    }
-    const prior = filtersRef.current;
-    if (next.filters.query !== prior.filters.query ||
-      next.filters.tag !== prior.filters.tag || next.filters.project_id !== prior.filters.project_id || next.filters.agent !== prior.filters.agent) {
-      pages.current.board = {};
-      pages.current.archive = {};
-      todayPages.current = {};
-      weekPages.current = {};
-      calendar.current.pages = 1;
-    } else if (next.status !== prior.status) {
-      pages.current.board = {};
-    }
-    filtersRef.current = next;
-    setBoardFilters(next);
-  }
-
-  function changeFilters(next: Filters, delay = 0) {
-    selection.close();
-    applyFilters(next);
-    setError("");
-    // Invalidate the old result immediately, including while a search is being typed.
-    listEpoch.current++;
-    window.clearTimeout(queued.current);
-    queued.current = window.setTimeout(() => {
-      queued.current = undefined;
-      void loadBoard().catch((cause: unknown) => setError(errorMessage(cause)));
-    }, delay);
-  }
-
-  async function loadMore(column: BoardColumn, cursor: number) {
-    const { key, kind } = column;
-    const epoch = listEpoch.current;
-    if (queued.current !== undefined || listBusy.current || displayedFilters.current !== currentFilters() ||
-      moreBusy.current.has(key)) return;
-    if (scopeRef.current === "calendar") {
-      // The selected day combines plans and deadlines. The week cursor is due-only.
-      calendar.current.pages++;
-      await loadBoard().catch((cause: unknown) => {
-        calendar.current.pages--;
-        setError(errorMessage(cause));
-      });
-      return;
-    }
-    moreBusy.current.add(key);
-    setMore(new Set(moreBusy.current));
-    const currentScope = scopeRef.current;
-    const request = { before_id: cursor, filters: displayedFilters.current.filters };
-    try {
-      const page = kind === "date"
-        ? await host.tool("ui_list_due_tasks", { ...request, date: key, period: "due_today" })
-        : isDuePeriod(key)
-        ? await host.tool("ui_list_due_tasks", { ...request, date: host.card?.kind === "plan" ? host.card.date : displayedDate.current, period: key })
-        : currentScope === "inbox" ? await host.tool("list_inbox", request)
-        : currentScope === "archive" ? await host.tool("ui_list_archived", request)
-        : await host.tool("list_tasks", { ...request, status: key, include_blocked: host.card?.kind !== "ready" });
-      if (epoch !== listEpoch.current) return;
-      if (kind === "date") {
-        weekPages.current[key] = (weekPages.current[key] ?? 1) + 1;
-      } else if (isDuePeriod(key)) {
-        todayPages.current[key] = (todayPages.current[key] ?? 1) + 1;
-      } else if (currentScope === "board" || currentScope === "archive" || currentScope === "inbox") {
-        const counts = pages.current[currentScope];
-        counts[key] = (counts[key] ?? 1) + 1;
-      }
-      setSnapshot(prior => appendColumnPage(prior, column, cursor, page));
-    } catch (cause) {
-      if (epoch === listEpoch.current) setError(errorMessage(cause));
-    } finally {
-      if (epoch === listEpoch.current) {
-        moreBusy.current.delete(key);
-        setMore(new Set(moreBusy.current));
-      }
-    }
-  }
-
-  async function loadDetailPage(kind: DetailPage) {
-    if (!detail || detailBusy.current || detailPaging.current) return;
-    const id = detail.task.id;
-    const history = detail.earlier_verifications;
-    const stream = kind === "history" ? history : detail[kind];
-    if (stream && "error" in stream) return;
-    const before = stream ? stream.next_before_id : detail.latest_verification?.id;
-    if (before == null) return;
-    const epoch = detailEpoch.current;
-    detailPaging.current = kind;
-    setPaging(kind);
-    try {
-      if (kind === "comments") {
-        const page = await host.tool("ui_list_task_comments", { task_id: id, before_id: before });
-        if (epoch !== detailEpoch.current) return;
-        setDetail({ ...detail, comments: appendPage(detail.comments, page) });
-      } else if (kind === "edits") {
-        if ("error" in detail.edits) return;
-        const page = await host.tool("ui_edit_history", { target: { task: id }, before_id: before });
-        if (epoch !== detailEpoch.current) return;
-        setDetail({ ...detail, edits: appendPage(detail.edits, page) });
-      } else if (kind === "events") {
-        const { events } = await host.tool("ui_get_task", { task_id: id, before_event_id: before });
-        if (epoch !== detailEpoch.current) return;
-        changeDetailView({ activityPages: detailViewRef.current.activityPages + 1 });
-        setDetail({ ...detail, events: appendPage(detail.events, events) });
-      } else {
-        const page = await host.tool("ui_verification_history", { task_id: id, before_event_id: before });
-        if (epoch !== detailEpoch.current) return;
-        changeDetailView({ verificationPages: detailViewRef.current.verificationPages + 1 });
-        setDetail({ ...detail, earlier_verifications: { ...page, items: [...(history?.items ?? []), ...page.items] } });
-      }
-    } catch (cause) {
-      if (epoch === detailEpoch.current) setError(errorMessage(cause));
-    } finally {
-      if (epoch === detailEpoch.current) {
-        detailPaging.current = null;
-        setPaging(null);
-      }
-    }
-  }
 
   async function reload() {
     setError("");
@@ -619,18 +286,6 @@ function Board({ host, viewRef, restored, onRestored }: {
     } finally {
       setRefreshing(false);
     }
-  }
-
-  function closeTask() {
-    detailEpoch.current++;
-    currentTask.current = null;
-    detailBusy.current = false;
-    detailPaging.current = null;
-    setPaging(null);
-    changeDetailView(initialDetailView());
-    reviewDraft.current = undefined;
-    setDetail(null);
-    setError("");
   }
 
   function toggleScope(next: ViewScope) {
@@ -654,13 +309,6 @@ function Board({ host, viewRef, restored, onRestored }: {
       selection.close();
       dashboardPages.current.queue = undefined;
     }
-  }
-
-  function changeDashboardPage<K extends keyof DashboardPages>(section: K, page: DashboardPages[K]) {
-    selection.close();
-    dashboardPages.current = { ...dashboardPages.current, [section]: page };
-    setError("");
-    void loadBoard().catch((cause: unknown) => setError(errorMessage(cause)));
   }
 
   function changeCalendarDay(date: string) {
@@ -696,24 +344,8 @@ function Board({ host, viewRef, restored, onRestored }: {
     await Promise.all([loadTask(task.id), loadBoard()]).catch((cause: unknown) => setError(errorMessage(cause)));
   }
 
-  function showPage(page: ActivePage | null, position?: ScrollPosition, focusId?: string) {
-    selection.close();
-    if (activePageRef.current === "project-detail" && page !== "project-detail") {
-      window.clearTimeout(projectTimer.current);
-      projectEpoch.current++;
-      projectBusy.current = false;
-      setProjectDetail(null);
-    }
-    pendingRestore.current = position ? { page, position, focusId } : undefined;
-    activePageRef.current = page;
-    setActivePage(page);
-    setError("");
-    if (!position) window.scrollTo(0, 0);
-  }
-
   function openProject(view: ProjectView, origin?: ProjectReturn) {
-    projectView.current = view;
-    setCurrentProject(view);
+    selectProject(view);
     showPage("project-detail", origin, origin?.focusId);
     void loadProject(view).catch((cause: unknown) => setError(errorMessage(cause)));
   }
@@ -740,14 +372,14 @@ function Board({ host, viewRef, restored, onRestored }: {
     showPage("projects", view?.listPosition, view && `project-card-${view.id}`);
   }
 
-  function openTask(id: number, focusId?: string) {
+  function openTask(id: number, focusId?: string, transferEventId?: number) {
     if (activePageRef.current !== "task-detail") {
       taskReturn.current = activePageRef.current === "project-detail" && projectView.current
         ? projectOrigin(projectView.current, focusId)
         : { page: activePageRef.current === "search" ? "search" : activePageRef.current === "defects" ? "defects" : null, ...scrollPosition(), focusId };
     }
     showPage("task-detail");
-    void loadTask(id).catch((cause: unknown) => setError(errorMessage(cause)));
+    void loadTask(id, transferEventId).catch((cause: unknown) => setError(errorMessage(cause)));
   }
 
   function openQueueItem(item: QueueKey, position = scrollPosition()) {
@@ -758,6 +390,7 @@ function Board({ host, viewRef, restored, onRestored }: {
         origin: { ...origin, page: "dashboard" } });
     } else {
       taskReturn.current = { ...origin, page: null };
+      if (item.kind === "task_batch") return showPage("task-batch");
       showPage("task-detail");
       void loadTask(item.id).catch((cause: unknown) => setError(errorMessage(cause)));
     }
@@ -767,7 +400,8 @@ function Board({ host, viewRef, restored, onRestored }: {
     const page = activePageRef.current;
     const previousPage = dashboardPages.current.queue?.page;
     const stillOpen = () => activePageRef.current === page && scopeRef.current === "dashboard" &&
-      (page === "task-detail" ? currentTask.current === item.id && taskReturn.current.page === null && taskReturn.current.queueItem === item
+      (page === "task-batch" ? taskReturn.current.page === null && taskReturn.current.queueItem === item
+        : page === "task-detail" ? currentTask.current === item.id && taskReturn.current.page === null && taskReturn.current.queueItem === item
         : page === "defects" && defectViewRef.current?.origin === position);
     if (!stillOpen()) return;
     try {
@@ -858,13 +492,7 @@ function Board({ host, viewRef, restored, onRestored }: {
         ...filtersRef.current,
         filters: { ...filtersRef.current.filters, project_id: null },
       };
-      filtersRef.current = next;
-      pages.current.board = {};
-      pages.current.archive = {};
-      todayPages.current = {};
-      weekPages.current = {};
-      calendar.current.pages = 1;
-      setBoardFilters(next);
+      applyFilters(next, "board");
     }
     await refresh().catch((cause: unknown) => setError(errorMessage(cause)));
   }
@@ -1008,11 +636,7 @@ function Board({ host, viewRef, restored, onRestored }: {
     }
     if (task) {
       taskReturn.current = task.origin;
-      currentTask.current = task.id;
-      setDetail(null);
-      changeDetailView(task.view);
-      reviewDraft.current = task.draft;
-      void loadTask(task.id).catch((cause: unknown) => setError(errorMessage(cause)));
+      void restoreTask(task.id, task.view, task.draft).catch((cause: unknown) => setError(errorMessage(cause)));
     }
     showPage(page, position, focusId);
   }
@@ -1055,7 +679,7 @@ function Board({ host, viewRef, restored, onRestored }: {
         openDefects({ ...target.filters, route: { kind: "list" }, cursors: [] });
         return;
       case "project-detail":
-        setProjectDetail(null);
+        leaveProject();
         openProject({ id: target.projectId, filters: target.filters, listPosition: { left: 0, top: 0 }, tasks: [], defects: [] });
         return;
       case "queue":
@@ -1214,9 +838,28 @@ function Board({ host, viewRef, restored, onRestored }: {
           ))}
         </main>
         </>}
+        {activePage === "task-batch" && taskQueueItem && <AppPage id="task-batch" title={t("Task batch")}
+          back={{ ...taskBack, disabled: taskActionPending }}>
+          <LinkArea openLink={host.openLink} report={setError}>
+            <QueueBatch key={taskQueueItem.id} id={taskQueueItem.id} tool={host.tool} snapshot={snapshot.dashboard}
+              pending={taskActionPending} onOpenTask={id => openTask(id, "task-batch")}
+              onDecision={async action => {
+                setTaskActionPending(true);
+                setError("");
+                try {
+                  await host.tool("ui_plan", { action });
+                  await advanceQueue(taskQueueItem, taskReturn.current);
+                } catch (cause) {
+                  setError(errorMessage(cause));
+                } finally {
+                  setTaskActionPending(false);
+                }
+              }} />
+          </LinkArea>
+        </AppPage>}
         {taskDetailsOpen && (detail ? (
           <TaskDetailsPage plan={controls} key={detail.task.id} detail={detail} today={today} tool={host.tool} openLink={host.openLink} report={setError}
-            view={detailView} paging={paging} onViewChanged={changeDetailView} onLoadPage={(kind) => void loadDetailPage(kind)}
+            transferEventId={detail.transferEventId} view={detailView} paging={paging} onViewChanged={changeDetailView} onLoadPage={(kind) => void loadDetailPage(kind)}
             reviewDraft={reviewDraft.current} saveReviewDraft={(draft) => { reviewDraft.current = draft; }}
             back={taskBack} queueKind={taskQueueItem?.id === detail.task.id ? taskQueueItem.kind : undefined} onEdit={() => openTaskEditor(detail)}
             onAddSubtask={() => openTaskEditor(null, detail.task)} editorHasDraft={editing !== null}

@@ -3,11 +3,11 @@ mod agent_setup;
 use signoff_board::agents::{self, codex};
 use signoff_board::backups::{BackupAction, BackupReply, Backups};
 use signoff_board::{
-    AttachmentChanges, AttachmentContent, BoardScope, BoardSnapshot, CalendarSnapshot, CardChanges,
-    DashboardPages, DashboardSnapshot, DeadlineSnapshot, Decision, DefectAction, DefectDraft,
-    DefectQuery, DefectSummary, DependencyAction, DueLane, DuePeriod, Page, Project,
-    ProjectFilters, SavedAttachment, SearchResults, Status, Store, Task, TaskAction, TaskFilters,
-    TaskRelations, TaskSummary, WeekLane, board_ui, markdown,
+    AttachmentChanges, AttachmentContent, BoardScope, BoardSnapshot, CalendarSnapshot,
+    DashboardPages, DashboardSnapshot, DeadlineSnapshot, DefectAction, DefectDraft, DefectQuery,
+    DefectSummary, DependencyAction, DueLane, DuePeriod, Page, Project, ProjectFilters,
+    SavedAttachment, SearchResults, Status, Store, Task, TaskFilters, TaskRelations, TaskSummary,
+    WeekLane, board_ui, markdown,
 };
 use std::collections::HashMap;
 use tauri::{Manager, State, Theme, WebviewWindow, WebviewWindowBuilder};
@@ -63,6 +63,13 @@ fn ui_board_source() -> Result<board_ui::Source, String> {
 #[tauri::command(async)]
 fn ui_preview_markdown(source: String) -> Result<board_ui::Source, String> {
     board_ui::preview_markdown(&source).map_err(|error| error.to_string())
+}
+
+#[tauri::command(async)]
+fn ui_mcp_diagnostics(
+    store: State<'_, Store>,
+) -> Result<signoff_board::mcp_sessions::Diagnostics, String> {
+    store.mcp_diagnostics().map_err(|error| error.to_string())
 }
 
 #[tauri::command(async)]
@@ -297,18 +304,28 @@ fn ui_list_archived(
 }
 
 #[tauri::command(async, rename_all = "snake_case")]
-fn ui_archive_task(store: State<'_, Store>, task_id: i64) -> Result<Task, String> {
+fn ui_archive_task(
+    store: State<'_, Store>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<Task, String> {
+    let signoff_board::TaskVersion {
+        task_id,
+        expected_revision,
+    } = parse_request(&request)?;
     store
-        .archive_task(task_id)
+        .archive_task(task_id, expected_revision)
         .map_err(|error| error.to_string())
 }
 
 #[tauri::command(async, rename_all = "snake_case")]
 fn ui_unarchive_task(
     store: State<'_, Store>,
-    task_id: i64,
-    expected_revision: i64,
+    request: tauri::ipc::Request<'_>,
 ) -> Result<Task, String> {
+    let signoff_board::TaskVersion {
+        task_id,
+        expected_revision,
+    } = parse_request(&request)?;
     store
         .unarchive_task(task_id, expected_revision)
         .map_err(|error| error.to_string())
@@ -317,9 +334,12 @@ fn ui_unarchive_task(
 #[tauri::command(async, rename_all = "snake_case")]
 fn ui_delete_archived_task(
     store: State<'_, Store>,
-    task_id: i64,
-    expected_revision: i64,
+    request: tauri::ipc::Request<'_>,
 ) -> Result<serde_json::Value, String> {
+    let signoff_board::TaskVersion {
+        task_id,
+        expected_revision,
+    } = parse_request(&request)?;
     store
         .delete_archived_task(task_id, expected_revision)
         .map(|()| serde_json::json!({ "deleted": true }))
@@ -367,6 +387,17 @@ fn list_tasks(
             &filters.unwrap_or_default(),
             include_blocked.unwrap_or(true),
         )
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command(async, rename_all = "snake_case")]
+fn list_mcp_audit(
+    store: State<'_, Store>,
+    task_id: Option<i64>,
+    before_id: Option<i64>,
+) -> Result<Page<signoff_board::mcp_audit::Record>, String> {
+    store
+        .list_mcp_audit(task_id, before_id)
         .map_err(|error| error.to_string())
 }
 
@@ -476,11 +507,11 @@ fn ui_create_project(
 #[tauri::command(async, rename_all = "snake_case")]
 fn ui_update_project(
     store: State<'_, Store>,
-    project_id: i64,
     request: tauri::ipc::Request<'_>,
 ) -> Result<Project, String> {
+    let input: board_ui::UpdateProject = parse_request(&request)?;
     store
-        .update_project(project_id, parse_request(&request)?)
+        .update_project(input.project_id, &input.expected_updated_at, input.draft)
         .map_err(|error| error.to_string())
 }
 
@@ -559,10 +590,11 @@ fn ui_git_worktrees(
 #[tauri::command(async, rename_all = "snake_case")]
 fn ui_delete_project(
     store: State<'_, Store>,
-    project_id: i64,
+    request: tauri::ipc::Request<'_>,
 ) -> Result<serde_json::Value, String> {
+    let input: board_ui::ProjectVersion = parse_request(&request)?;
     store
-        .delete_project(project_id)
+        .delete_project(input.project_id, &input.expected_updated_at)
         .map(|()| serde_json::json!({ "deleted": true }))
         .map_err(|error| error.to_string())
 }
@@ -604,6 +636,17 @@ fn ui_task_templates(
 }
 
 #[tauri::command(async, rename_all = "snake_case")]
+fn ui_get_task_batch(
+    store: State<'_, Store>,
+    proposal_id: i64,
+) -> Result<signoff_board::board_ui::BoardTaskBatch, String> {
+    store
+        .task_batch(proposal_id)
+        .map(Into::into)
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command(async, rename_all = "snake_case")]
 fn ui_plan(
     store: State<'_, Store>,
     action: signoff_board::PlanningAction,
@@ -625,25 +668,20 @@ fn ui_batch_tasks(
 #[tauri::command(async, rename_all = "snake_case")]
 fn ui_edit_task_card(
     store: State<'_, Store>,
-    task_id: i64,
-    expected_revision: i64,
-    changes: CardChanges,
+    request: tauri::ipc::Request<'_>,
 ) -> Result<Task, String> {
-    store
-        .edit_task_card(task_id, expected_revision, changes)
+    parse_request::<board_ui::EditCard>(&request)?
+        .save(&store)
         .map_err(|error| error.to_string())
 }
 
 #[tauri::command(async, rename_all = "snake_case")]
 fn ui_set_today_plan(
     store: State<'_, Store>,
-    task_id: i64,
-    expected_revision: i64,
-    date: String,
-    planned: bool,
+    request: tauri::ipc::Request<'_>,
 ) -> Result<Task, String> {
-    store
-        .set_today_plan(task_id, expected_revision, &date, planned)
+    parse_request::<board_ui::TodayPlan>(&request)?
+        .save(&store)
         .map_err(|error| error.to_string())
 }
 
@@ -657,37 +695,30 @@ fn ui_edit_task(store: State<'_, Store>, request: tauri::ipc::Request<'_>) -> Re
 #[tauri::command(async, rename_all = "snake_case")]
 fn ui_advance_task(
     store: State<'_, Store>,
-    task_id: i64,
-    expected_revision: i64,
-    action: TaskAction,
+    request: tauri::ipc::Request<'_>,
 ) -> Result<Task, String> {
-    store
-        .advance_task(task_id, expected_revision, action)
+    parse_request::<board_ui::AdvanceTask>(&request)?
+        .save(&store)
         .map_err(|error| error.to_string())
 }
 
 #[tauri::command(async, rename_all = "snake_case")]
 fn ui_review_task(
     store: State<'_, Store>,
-    task_id: i64,
-    verification_id: i64,
-    decision: Decision,
-    note: String,
+    request: tauri::ipc::Request<'_>,
 ) -> Result<Task, String> {
-    store
-        .review(task_id, verification_id, decision, &note)
+    parse_request::<board_ui::Review>(&request)?
+        .save(&store)
         .map_err(|error| error.to_string())
 }
 
 #[tauri::command(async, rename_all = "snake_case")]
 fn ui_release_claim(
     store: State<'_, Store>,
-    task_id: i64,
-    claim_event_id: i64,
-    reason: String,
+    request: tauri::ipc::Request<'_>,
 ) -> Result<Task, String> {
-    store
-        .release_claim(task_id, claim_event_id, &reason)
+    parse_request::<board_ui::ReleaseClaim>(&request)?
+        .save(&store)
         .map_err(|error| error.to_string())
 }
 
@@ -840,6 +871,7 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             ui_start_agent_task,
             ui_transfer_agent_task,
             agent_setup::ui_agent_setup,
+            ui_mcp_diagnostics,
             list_tasks,
             ui_get_task,
             ui_add_task_comment,
@@ -860,11 +892,13 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             ui_audit_verification,
             ui_check_git_delivery,
             ui_git_summary,
+            ui_get_task_batch,
             ui_plan,
             ui_edit_task_card,
             ui_set_today_plan,
             ui_advance_task,
             get_task_graph,
+            list_mcp_audit,
             ui_search_prerequisites,
             ui_update_dependency,
             ui_review_task,

@@ -1,3 +1,4 @@
+mod task_actions;
 use crate::{
     AttachmentChanges, BoardScope, BoardSnapshot, Defect, Error, Page, Priority, Result, Status,
     Store, Task, TaskContext, TaskDetail, TaskDraft, TaskEditOptions, TaskEvent, TaskFilters,
@@ -6,11 +7,9 @@ use crate::{
 };
 use rusqlite::{Connection, OptionalExtension};
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use std::{
     collections::HashMap,
     env,
-    fmt::Write,
     fs::File,
     io::Read,
     path::Path,
@@ -18,6 +17,24 @@ use std::{
     sync::{LazyLock, Mutex},
     time::Duration,
 };
+pub use task_actions::{AdvanceTask, EditCard, ReleaseClaim, Review, TodayPlan};
+
+#[derive(Deserialize)]
+#[cfg_attr(feature = "mcp", derive(schemars::JsonSchema))]
+pub struct UpdateProject {
+    pub project_id: i64,
+    pub expected_updated_at: String,
+    #[serde(flatten)]
+    pub draft: crate::ProjectDraft,
+}
+
+#[derive(Deserialize)]
+#[cfg_attr(feature = "mcp", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct ProjectVersion {
+    pub project_id: i64,
+    pub expected_updated_at: String,
+}
 
 #[derive(Deserialize)]
 #[cfg_attr(feature = "mcp", derive(schemars::JsonSchema))]
@@ -217,6 +234,36 @@ struct ProposalText {
     criteria: Vec<String>,
 }
 
+impl From<&TaskDraft> for ProposalText {
+    fn from(draft: &TaskDraft) -> Self {
+        Self {
+            description: markdown::to_html(&draft.description),
+            criteria: render_criteria(&draft.criteria),
+        }
+    }
+}
+
+#[derive(Serialize)]
+pub struct BoardTaskBatch {
+    #[serde(flatten)]
+    batch: crate::TaskBatch,
+    proposal_html: Vec<ProposalText>,
+}
+
+impl From<crate::TaskBatch> for BoardTaskBatch {
+    fn from(batch: crate::TaskBatch) -> Self {
+        let proposal_html = batch
+            .tasks
+            .iter()
+            .map(|task| ProposalText::from(&task.draft))
+            .collect();
+        Self {
+            batch,
+            proposal_html,
+        }
+    }
+}
+
 #[derive(Serialize)]
 struct DeliveryNotes {
     dependencies: Vec<String>,
@@ -239,6 +286,8 @@ pub struct BoardTaskDetail {
     pub raw_description: String,
     pub criteria_html: Vec<String>,
     pub events: Page<BoardEvent>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub earlier_progress: Option<BoardEvent>,
     pub latest_verification: Option<BoardEvent>,
     pub return_items: Vec<String>,
     pub comparison: Option<crate::RoundComparison>,
@@ -450,16 +499,10 @@ pub struct Revision {
 
 impl BoardRevision {
     pub fn new(store: &Store) -> Result<Self> {
-        // WebViews share an origin even when they open different local boards.
-        let path = store.path.canonicalize()?;
-        let mut draft_scope = String::with_capacity(64);
-        for byte in Sha256::digest(path.as_os_str().as_encoded_bytes()) {
-            write!(draft_scope, "{byte:02x}").expect("formatting a string is infallible");
-        }
         Ok(Self {
             store: store.clone(),
             connection: Mutex::new(store.connect()?),
-            draft_scope,
+            draft_scope: crate::sha256_hex(store.board_scope_hash()?),
         })
     }
 
@@ -552,6 +595,7 @@ pub fn task_detail(
         mut task,
         relations,
         events,
+        earlier_progress,
         latest_verification,
         return_items,
         mut comparison,
@@ -583,10 +627,7 @@ pub fn task_detail(
     let proposal_html = proposal
         .iter()
         .flat_map(|p| &p.children)
-        .map(|child| ProposalText {
-            description: markdown::to_html(&child.draft.description),
-            criteria: render_criteria(&child.draft.criteria),
-        })
+        .map(|child| ProposalText::from(&child.draft))
         .collect();
     Ok(BoardTaskDetail {
         agent_activity,
@@ -603,6 +644,7 @@ pub fn task_detail(
         raw_description,
         criteria_html,
         events: render_event_page(events),
+        earlier_progress: earlier_progress.map(render_event),
         latest_verification: latest_verification.map(render_event),
         return_items: render_entries(&return_items),
         comparison,
@@ -918,13 +960,19 @@ mod tests {
         assert_expired(&original);
         let assigned = prepare();
         draft.notes = "Notes only".into();
-        store.update_project(project.id, draft.clone()).unwrap();
+        let project = store
+            .update_project(project.id, &project.updated_at, draft.clone())
+            .unwrap();
         assert_eq!(prepare(), assigned);
         draft.repository = Some("https://github.com/example/other".into());
-        store.update_project(project.id, draft).unwrap();
+        let project = store
+            .update_project(project.id, &project.updated_at, draft)
+            .unwrap();
         assert_expired(&assigned);
         let moved = prepare();
-        store.delete_project(project.id).unwrap();
+        store
+            .delete_project(project.id, &project.updated_at)
+            .unwrap();
         assert_expired(&moved);
     }
 

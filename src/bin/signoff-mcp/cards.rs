@@ -30,6 +30,9 @@ pub(super) enum Card {
     Project {
         id: i64,
     },
+    TaskBatch {
+        id: i64,
+    },
     Queue,
     AgentStatus,
     NewTask {
@@ -105,6 +108,20 @@ impl Card {
                         summary["references"] = json!(report.references);
                         summary["checks"] = json!(report.checks);
                     }
+                }
+                summary
+            }
+            Self::TaskBatch { id } => {
+                let batch = store.task_batch(*id)?;
+                let tasks: Vec<_> = batch
+                    .tasks
+                    .iter()
+                    .map(|item| json!({"title":item.draft.title,"depends_on":item.depends_on}))
+                    .collect();
+                let mut summary = json!({"agent":batch.agent,"project_id":batch.project_id,"project_name":batch.project_name,
+                    "tasks":tasks,"stages":batch.stages,"decision":batch.decision,"task_ids":batch.task_ids});
+                if batch.decision.is_none() {
+                    summary["decision_key"] = json!(QueueKind::TaskBatch.decision_key(*id, *id));
                 }
                 summary
             }

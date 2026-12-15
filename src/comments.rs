@@ -322,7 +322,12 @@ mod tests {
         store
             .advance_task(task.id, started.edit_revision, TaskAction::Complete)
             .unwrap();
-        let archived = store.archive_task(task.id).unwrap();
+        let archived = store
+            .archive_task(
+                task.id,
+                store.detail(task.id, None).unwrap().task.edit_revision,
+            )
+            .unwrap();
         assert!(
             store
                 .add_task_comment(comment(task.id, None), None)

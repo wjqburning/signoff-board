@@ -125,7 +125,7 @@ window.addEventListener("message", event => {
       (target.kind === "verify_defect" && validId(target.id) &&
         Number.isSafeInteger(summary?.edit_revision) && summary.edit_revision >= 0) ||
       (target.kind === "plan" && /^\d{4}-\d{2}-\d{2}$/.test(target.date)) ||
-      (["project", "task", "defect", "review"].includes(target.kind) && validId(target.id) &&
+      (["project", "task", "defect", "review", "task_batch"].includes(target.kind) && validId(target.id) &&
         (target.kind !== "review" || validId(summary?.verification_id))));
     if (result?.isError || !valid) {
       cardError(result?.isError && result.content?.find(item => item.type === "text")?.text);
@@ -190,7 +190,9 @@ async function tool(name, args) {
   const result = await request("tools/call", {name, arguments: args});
   if (result.isError) throw new Error(result.content?.find(item => item.type === "text")?.text ??
     shellText("Tool failed.", "工具调用失败。"));
-  if (name === "ui_review_task") reviewUpdates()?.postMessage("reviewed");
+  if (name === "ui_review_task" || (name === "ui_plan" && args.action?.kind === "decide_batch")) {
+    reviewUpdates()?.postMessage("reviewed");
+  }
   return result.structuredContent;
 }
 
@@ -281,7 +283,7 @@ async function refresh() {
       app.replaceChildren(candidate.root);
       current = candidate;
       candidate = null;
-      if (!cardVisibility && ["agent_status", "queue"].includes(card?.kind)) watchDashboardCard();
+      if (!cardVisibility && ["agent_status", "queue", "task_batch"].includes(card?.kind)) watchDecisionCard();
       window.scrollTo(scrollX, scrollY);
       if (quickTaskRequested) {
         quickTaskRequested = false;
@@ -311,7 +313,7 @@ function cardError(message) {
   errorMessage.hidden = false;
 }
 
-function watchDashboardCard() {
+function watchDecisionCard() {
   reviewUpdates()?.addEventListener("message", poll);
   document.addEventListener("visibilitychange", poll);
   // Historical messages can stay mounted while scrolled out of view.

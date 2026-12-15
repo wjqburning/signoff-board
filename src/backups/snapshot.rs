@@ -67,13 +67,23 @@ fn validate(db: &Connection) -> Result<Counts> {
         db.prepare("SELECT target_environments, environment_branches FROM incoming.projects")?;
     let mut rows = projects.query([])?;
     while let Some(row) = rows.next()? {
-        let mut names: Vec<String> = crate::read_project_json(row, 0)?;
-        let mut branches = crate::read_project_json(row, 1)?;
+        let mut names: Vec<String> = crate::projects::read_project_json(row, 0)?;
+        let mut branches = crate::projects::read_project_json(row, 1)?;
         crate::git_links::validate_environments(&mut names, &mut branches)?;
     }
+    let mut commits = db.prepare(
+        "SELECT base_sha, commits_json FROM incoming.task_git_links WHERE commits_json IS NOT NULL",
+    )?;
+    let mut rows = commits.query([])?;
+    while let Some(row) = rows.next()? {
+        let snapshot: crate::git_links::commits::Snapshot =
+            serde_json::from_str(&row.get::<_, String>(1)?)?;
+        snapshot.validate(&row.get::<_, String>(0)?)?;
+    }
+    crate::planning::batches::validate_backup(db)?;
     let mut plans = db.prepare("SELECT plan_json FROM incoming.subtask_proposals")?;
     for plan in plans.query_map([], |r| r.get::<_, String>(0))? {
-        crate::planning::validate_plan(serde_json::from_str(&plan?)?)?;
+        crate::planning::PlanKind::Subtasks.validate(serde_json::from_str(&plan?)?)?;
     }
     let mut templates =
         db.prepare("SELECT name,description,criteria_json FROM incoming.task_templates")?;
@@ -221,6 +231,16 @@ pub(super) fn restore(
     // Hold the writer reservation from the pre-restore snapshot through commit.
     // Existing desktop and MCP connections continue using the same live file.
     let saved = safety()?;
+    // Project timestamps must advance past both the replaced and the incoming versions.
+    let project_version: Option<String> = tx.query_row(
+        &format!("SELECT {} FROM (
+            SELECT max(updated_at) AS updated_at FROM (
+                SELECT updated_at FROM main.projects UNION ALL SELECT updated_at FROM incoming.projects
+            )
+        )", crate::NEXT_PROJECT_UPDATE),
+        [],
+        |row| row.get(0),
+    )?;
     let last_revision: i64 = tx.query_row(
         "SELECT max(coalesce((SELECT max(edit_revision) FROM tasks),0),
                     coalesce((SELECT max(edit_revision) FROM defects),0))",
@@ -228,9 +248,14 @@ pub(super) fn restore(
         |r| r.get(0),
     )?;
     tx.execute_batch(
-        "DELETE FROM main.pending_agent_launches;
+        "DELETE FROM main.board_generation;
+         INSERT INTO main.board_generation(id) VALUES(1);
+         DELETE FROM main.mcp_audit;
+         INSERT INTO main.mcp_audit SELECT * FROM incoming.mcp_audit;
+         DELETE FROM main.pending_agent_launches;
          DELETE FROM main.task_templates;
          DELETE FROM main.recurrences;
+         DELETE FROM main.task_batch_proposals;
          DELETE FROM main.subtask_proposals;
          DELETE FROM main.task_comments;
          DELETE FROM main.edit_history;
@@ -254,6 +279,7 @@ pub(super) fn restore(
            WHERE session_url IS NULL AND session_launch_id IS NOT NULL;
          INSERT INTO main.task_templates SELECT * FROM incoming.task_templates;
          INSERT INTO main.recurrences SELECT * FROM incoming.recurrences;
+         INSERT INTO main.task_batch_proposals SELECT * FROM incoming.task_batch_proposals;
          INSERT INTO main.subtask_proposals SELECT * FROM incoming.subtask_proposals;
          INSERT INTO main.task_inbox SELECT * FROM incoming.task_inbox;
          INSERT INTO main.task_tags SELECT * FROM incoming.task_tags;
@@ -274,6 +300,9 @@ pub(super) fn restore(
            (SELECT i.seq FROM incoming.sqlite_sequence i WHERE i.name=s.name),0));"
     )?;
     // Reject outstanding edits from views which still contain pre-restore records.
+    if let Some(version) = project_version {
+        tx.execute("UPDATE main.projects SET updated_at=?1", [version])?;
+    }
     for table in ["tasks", "defects"] {
         tx.execute(
             &format!("UPDATE main.{table} SET edit_revision=max(edit_revision,?1)+1"),

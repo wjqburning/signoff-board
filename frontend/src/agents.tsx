@@ -1,4 +1,4 @@
-import { createContext, useContext, useState, type ReactNode } from "react";
+import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
 import { errorMessage, type AgentLaunch, type TransferDetails, type AgentClient, type Commands, type Handoff, type LaunchMode, type Tool } from "./contract";
 import { Choice } from "./controls";
 import { useI18n } from "./i18n";
@@ -97,6 +97,64 @@ function McpSetup({ client, tool }: { client: AgentClient; tool: Tool }) {
   </>;
 }
 
+function McpConnections({ tool }: { tool: Tool }) {
+  const { t, diagnostic, formatTime } = useI18n();
+  const [data, setData] = useState<Commands["ui_mcp_diagnostics"][1]>();
+  const [error, setError] = useState<string>();
+
+  useEffect(() => {
+    let closed = false;
+    let busy = false;
+    async function refresh() {
+      if (document.hidden || busy) return;
+      busy = true;
+      try {
+        const result = await tool("ui_mcp_diagnostics", {});
+        if (!closed) {
+          setData(result);
+          setError(undefined);
+        }
+      } catch (cause) {
+        if (!closed) {
+          setData(undefined);
+          setError(errorMessage(cause));
+        }
+      } finally { busy = false; }
+    }
+    void refresh();
+    const timer = window.setInterval(refresh, 5000);
+    document.addEventListener("visibilitychange", refresh);
+    return () => {
+      closed = true;
+      clearInterval(timer);
+      document.removeEventListener("visibilitychange", refresh);
+    };
+  }, [tool]);
+
+  return <section className="mcp-connections" aria-labelledby="mcp-title">
+    <div className="actions">
+      <h4 id="mcp-title">{t("MCP connections")}</h4>
+      {data && <span className="muted">{t("Desktop {version} · {count} connected", {
+        version: data.desktop_version, count: data.connections.length })}</span>}
+    </div>
+    {error ? <p className="error" role="alert">{diagnostic(error)}</p> :
+      !data ? <p className="muted">{t("Loading…")}</p> :
+      !data.connections.length ? <p className="muted">{t("No connections detected for this board. Check the MCP path and restart the client. Older helpers may not report connections.")}</p> :
+      data.connections.map(({ client, active_ms }) => <div key={client.pid} className="mcp-connection">
+        <div>
+          <strong><bdi>{client.name}</bdi> <bdi>{client.version}</bdi></strong>
+          <div className="muted">signoff-mcp {client.server_version} · PID {client.pid}</div>
+        </div>
+        <div>
+          <div>{t("Last activity {time}", { time: formatTime(active_ms) })}</div>
+          <div className="muted">{t("Connected {time}", { time: formatTime(client.connected_ms) })}</div>
+        </div>
+        {client.server_version !== data.desktop_version &&
+          <p className="error">{t("MCP and desktop versions differ. Update the helper and restart this client.")}</p>}
+      </div>)}
+  </section>;
+}
+
 export function AgentSettings({ tool }: { tool: Tool }) {
   const { t } = useI18n();
   const { client, mode, select, selectMode, options } = useAgent();
@@ -115,7 +173,10 @@ export function AgentSettings({ tool }: { tool: Tool }) {
       launch === "draft" ? "Paste the instructions into Codex to link the current session." :
       mode === "copy" ? "Paste into an MCP client. It can link an HTTP(S) session URL before claiming." :
       "Requires a local project folder on macOS. Paste the instructions into your agent. No command runs automatically.")}</p>
-    {document.documentElement.dataset.host === "desktop" ? <McpSetup key={client.value} client={client.value} tool={tool} /> :
+    {document.documentElement.dataset.host === "desktop" ? <>
+      <McpSetup key={client.value} client={client.value} tool={tool} />
+      <McpConnections tool={tool} />
+    </> :
       <p className="muted">{t("Use the desktop app to configure MCP clients.")}</p>}
   </section>;
 }

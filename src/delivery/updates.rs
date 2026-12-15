@@ -3,11 +3,11 @@ use super::{
 };
 use crate::{
     DeploymentStatus, EnvironmentRecord, EnvironmentState, Error, MergeStatus, Project, Result,
-    Store, Verification, identifier, management::nullable, required, task_by_id,
+    Store, identifier, management::nullable, required, task_by_id,
 };
 use rusqlite::TransactionBehavior;
 use serde::{Deserialize, Deserializer, Serialize};
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 const MAX_OBSERVATIONS: usize = 256;
 
@@ -346,13 +346,14 @@ impl Store {
     }
 }
 
+#[cfg(any(feature = "desktop", feature = "mcp", test))]
 pub(crate) fn validate_observations(
     entries: &mut [EnvironmentObservation],
-    verification: &Verification,
+    verification: &crate::Verification,
     records: &[EnvironmentRecord],
     agent: &str,
 ) -> Result<()> {
-    let mut keys = HashSet::new();
+    let mut keys = std::collections::HashSet::new();
     if entries.len() > MAX_OBSERVATIONS {
         return Err(Error::Conflict("Too many environment observations."));
     }

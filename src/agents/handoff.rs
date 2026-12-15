@@ -1,8 +1,8 @@
 use super::AgentLaunch;
 use crate::{
     CommentDraft, CommentReference, Error, RepositoryApp, Result, Status, Store,
-    board_ui::BoardLocale, comments, ensure_unblocked, optional, planning, release_assignment,
-    task_by_id,
+    board_ui::BoardLocale, claims::release_assignment, comments, ensure_unblocked, optional,
+    planning, task_by_id,
 };
 use rusqlite::{TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
@@ -129,7 +129,7 @@ fn dispatch(launch: &AgentLaunch, locale: BoardLocale, mode: LaunchMode) -> Resu
             .project
             .as_ref()
             .ok_or(Error::Conflict("Set a local repository first."))?;
-        planning::open_workspace(project, app)?;
+        planning::workspace::open_workspace(project, app)?;
     }
     Ok(Handoff::Prompt {
         prompt: prompt(launch, locale, client),

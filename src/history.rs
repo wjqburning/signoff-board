@@ -60,6 +60,16 @@ fn requirements(field: Field) -> bool {
     matches!(field, Field::Title | Field::Description | Field::Criteria)
 }
 
+impl Edit {
+    pub(crate) fn requirement_fields(&self) -> Vec<Field> {
+        self.changes
+            .iter()
+            .map(|c| c.field)
+            .filter(|f| requirements(*f))
+            .collect()
+    }
+}
+
 pub(crate) fn read_edit(row: &rusqlite::Row<'_>) -> rusqlite::Result<Edit> {
     let changes =
         serde_json::from_str(&row.get::<_, String>(3)?).map_err(|e| column_error(3, e))?;
@@ -86,8 +96,8 @@ pub(crate) fn latest_change(
         .optional()?;
     Ok(edit.map(|edit| RequirementsChange {
         id: edit.id,
+        fields: edit.requirement_fields(),
         created_at: edit.created_at,
-        fields: edit.changes.iter().map(|c| c.field).filter(|f| requirements(*f)).collect(),
         message: "Requirements changed during this claim. Re-read the current task and check every criterion. Pass this id as requirements_change_id when recording verification.".into(),
     }))
 }

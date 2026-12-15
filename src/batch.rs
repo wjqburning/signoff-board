@@ -34,8 +34,6 @@ pub struct BatchResult {
     pub changed: usize,
 }
 
-const STALE: &str = "The task changed. Refresh it before editing.";
-
 pub(super) fn archive_tasks(db: &Transaction<'_>, ids: &[i64]) -> Result<()> {
     let changed = db.execute(
         &format!(
@@ -101,7 +99,7 @@ impl Store {
             while let Some(row) = rows.next()? {
                 let id: i64 = row.get(0)?;
                 if expected.remove(&id) != Some(row.get(1)?) {
-                    return Err(Error::Conflict(STALE));
+                    return Err(Error::Conflict(crate::task_writes::STALE_EDIT));
                 }
                 let mut edits = Changes::default();
                 match batch.action {
@@ -129,7 +127,7 @@ impl Store {
             }
         }
         if !expected.is_empty() {
-            return Err(Error::Conflict(STALE));
+            return Err(Error::Conflict(crate::task_writes::STALE_EDIT));
         }
         let ids: Vec<_> = changes.iter().map(|(id, _)| *id).collect();
         if matches!(batch.action, BatchAction::Archive) {
@@ -149,7 +147,7 @@ impl Store {
                 params![value, serde_json::to_string(&ids)?],
             )?;
             if count != ids.len() {
-                return Err(Error::Conflict(STALE));
+                return Err(Error::Conflict(crate::task_writes::STALE_EDIT));
             }
             for (id, edits) in changes {
                 edits.save(&tx, EditTarget::Task(id), None, editor)?;

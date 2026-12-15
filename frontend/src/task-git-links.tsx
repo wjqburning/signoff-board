@@ -1,5 +1,6 @@
 import { WorktreePanel } from "./worktree-status";
 import { GitDeliveryPanel } from "./git-delivery-check";
+import { TaskCommits } from "./task-commits";
 import { useState } from "react";
 import { EnvironmentChips } from "./controls";
 import { errorMessage, isLocalRepository, worktreeApps, type GitAction, type GitSummary, type GitWorktree, type TaskDetail, type Tool, type WorktreeApp } from "./contract";
@@ -166,11 +167,12 @@ export function TaskGitLinks({ detail, tool, pending, setPending, after, onOpenT
       {link.repository !== repo && <span className="muted">{t("The repository, worktree or branch changed. Check the task link.")} {t("Linked repository")} <code>{link.repository}</code></span>}
       <code>{link.worktree}</code>
       <span>{t("Base SHA")} <code>{link.base_sha}</code></span>
+      <TaskCommits link={link} pending={pending || loading} save={local && link.repository === repo && !task.archived_at ? save : undefined} />
       <GitChangeSummary taskId={task.id} linkId={link.id} tool={tool} pending={pending} shortcuts={detail.worktree_shortcuts} />
       {project && link.repository === repo && project.target_environments.length > 0 &&
         <GitDeliveryPanel key={project.updated_at} taskId={task.id} linkId={link.id} tool={tool} pending={pending} />}
       {!task.archived_at && removing === link.id && <div className="actions">
-        <span className="muted">{t("Only the link will be removed. Git files and branches stay intact.")}</span>
+        <span className="muted">{t("Removing the branch link also removes its commit links. Git files, branches and verification evidence stay intact.")}</span>
         <button type="button" disabled={pending} onClick={reset}>{t("Cancel")}</button>
         <button type="button" className="danger" disabled={pending}
           onClick={() => void save({ kind: "unlink_git", link_id: link.id })}>{t("Confirm unlink")}</button>

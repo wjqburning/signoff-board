@@ -1,3 +1,4 @@
+import { BatchReview } from "./task-planning";
 import { AgentProgress } from "./agent-activity";
 import { PreparationPrompt } from "./agents";
 import { useState } from "react";
@@ -5,7 +6,7 @@ import { DefectBadges, type CardControls } from "./cards";
 import { contextLink, Deadline, LinkArea, Markdown, PlannedDate } from "./controls";
 import {
   emptyFilters, isClosed, taskStatusLabel, priorityLabels, type BoardHost, type CardTarget, type Defect,
-  type ProjectOverview, type QuickTaskCard, type ReviewDraft, type TaskDetail, type Tool,
+  type ProjectOverview, type QuickTaskCard, type ReviewDraft, type TaskDetail, type BatchProposal, type Tool,
 } from "./contract";
 import { useI18n } from "./i18n";
 import { RepairDecision } from "./defects";
@@ -14,9 +15,11 @@ import { CardFrame } from "./page";
 import { QuickTask } from "./quick-task";
 import { ProjectCardHeader, ProjectMetrics, ProjectProgress } from "./projects";
 import { TaskColumn, type BoardColumn } from "./task-column";
-import { availableActions, LatestVerification, taskActionLabels } from "./task-detail";
+import { availableActions, taskActionLabels } from "./task-actions";
+import { LatestVerification } from "./task-verification";
 
 export type CardData =
+  | { kind: "task_batch"; batch: BatchProposal }
   | { kind: "task"; detail: TaskDetail; verificationId?: number }
   | { kind: "defect"; defect: Defect; revision?: number }
   | { kind: "new_task"; card: QuickTaskCard; projects: ProjectOverview[]; tags: string[] }
@@ -26,6 +29,8 @@ export type CardData =
 export async function readCard(tool: Tool, card: Exclude<CardTarget, { kind: "queue" | "agent_status" }>): Promise<CardData> {
   const { filters } = emptyFilters();
   switch (card.kind) {
+    case "task_batch":
+      return { kind: "task_batch", batch: await tool("ui_get_task_batch", { proposal_id: card.id }) };
     case "task":
     case "review":
       return { kind: "task", detail: await tool("ui_get_task", { task_id: card.id }),
@@ -70,6 +75,9 @@ export function ConversationCard({ data, host, today, controls, refresh, report,
   const [cancelled, setCancelled] = useState(false);
 
   function body() {
+    if (data.kind === "task_batch") return <BatchReview batch={data.batch} pending={pending}
+      onDecision={action => void run(() => tool("ui_plan", { action }))}
+      onOpenTask={id => onOpen("task", id)} />;
     if (data.kind === "new_task") return cancelled
       ? <button type="button" onClick={() => setCancelled(false)}>{t("New task")}</button>
       : <DraftSlot id={"task:quick:" + data.card.requestId}>
@@ -161,7 +169,7 @@ export function ConversationCard({ data, host, today, controls, refresh, report,
     </>;
   }
 
-  const title = data.kind === "list" ? "Tasks" : data.kind === "project" ? "Project" :
+  const title = data.kind === "task_batch" ? "Task batch" : data.kind === "list" ? "Tasks" : data.kind === "project" ? "Project" :
     data.kind === "new_task" ? "New task" : data.kind === "defect" ? (data.revision === undefined ? "Defects" : "Fix verification") :
     data.verificationId === undefined ? "Task details" : "Latest verification";
   return <CardFrame title={t(title)} pending={pending} refresh={refresh}>

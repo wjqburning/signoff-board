@@ -1,283 +1,33 @@
-import { AgentProgress, agentStateLabels } from "./agent-activity";
-import { EvidenceDelta, FeedbackComparison } from "./round-comparison";
+import { CriterionText, separateCriteria } from "./verification-checks";
+import { AgentProgress } from "./agent-activity";
 import { copyInstructions, HandoffNotice, PreparationPrompt, useAgent, useHandoff } from "./agents";
-import { ComposerContext, QuoteButton, TaskCommentForm, TaskCommentItem, excerpt, type Composer } from "./task-comments";
+import { ComposerContext, TaskCommentForm, type Composer } from "./task-comments";
 import { TaskTags } from "./task-tags";
-import { DraftSlot, useDraftForm, useInitialDraft } from "./drafts";
-import { timeline, type TimelineDetail } from "./task-timeline";
-import { EditRecord } from "./edit-history";
+import { DraftSlot } from "./drafts";
+import { McpAuditHistory } from "./edit-history";
 import { AttachmentList } from "./attachments";
-import { useId, useLayoutEffect, useMemo, useRef, useState, type FormEvent, type ReactNode } from "react";
-import { PlanButton, type PlanControls } from "./cards";
+import { useId, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { PlanButton } from "./cards";
 import { contextLink, Choice, Deadline, LinkArea, Markdown, PlannedDate, Time } from "./controls";
-import { ArchiveTaskButtons, ArchiveTaskConfirmation, CancelTask, ReleaseClaim, TransferAgent, type ArchiveSelection } from "./detail-action";
-import { MarkdownField } from "./markdown-field";
+import {
+  ArchiveTaskButtons, ArchiveTaskConfirmation, CancelTask, ReleaseClaim, TransferAgent,
+  type ArchiveSelection,
+} from "./detail-action";
 import { AppPage } from "./page";
-import { DeliveryRecords, type DeliveryEditor } from "./delivery-records";
 import { TaskGitLinks } from "./task-git-links";
 import { TaskPlanning } from "./task-planning";
 import { TaskRelationships } from "./task-relationships";
-import { useI18n, type Message } from "./i18n";
-import { CheckIcon, ChevronDownIcon, CloseIcon, EditIcon, PlayIcon, ReturnIcon, UndoIcon } from "./icons";
+import { useI18n } from "./i18n";
+import { CloseIcon, EditIcon, PlayIcon, ReturnIcon, UndoIcon } from "./icons";
 import {
-  contextFields, errorMessage, isPersonalWork, isClosed, taskStatusLabel, priorityLabels, queueLabels, sourceLabels, type QueueKind,
-  type CheckOutcome, type ActivitySource, type TimelineFilter, type DetailView, type Event, type OpenLink, type Page,
-  type ReviewDraft, type TaskAction, type TaskDetail, type Tool,
+  contextFields, errorMessage, isPersonalWork, isClosed, taskStatusLabel, priorityLabels,
+  queueLabels, sourceLabels, type Event, type TaskAction, type TaskDetail, type Tool,
 } from "./contract";
-
-export type DetailPage = ActivitySource | "history";
-
-interface DetailProps {
-  plan: PlanControls;
-  today: string;
-  tool: Tool;
-  openLink: OpenLink;
-  report: (message: string) => void;
-  detail: TimelineDetail;
-  view: DetailView;
-  paging: DetailPage | null;
-  onViewChanged: (change: Partial<DetailView>) => void;
-  onLoadPage: (kind: DetailPage) => void;
-  reviewDraft?: ReviewDraft;
-  saveReviewDraft: (draft: ReviewDraft) => void;
-  queueKind?: QueueKind;
-  back: { label: string; onClick: () => void };
-  onEdit: () => void;
-  onAddSubtask: () => void;
-  editorHasDraft: boolean;
-  onOpenTask: (id: number) => void;
-  onOpenDefect: (id: number) => void;
-  actionPending: boolean;
-  onActionPendingChange: (pending: boolean) => void;
-  onTaskLeftList: (id: number) => Promise<void>;
-  onTaskChanged: (resolved?: QueueKind) => Promise<void>;
-}
-
-export const outcomeLabels = {
-  passed: "Passed", failed: "Failed", not_run: "Not run", blocked: "Blocked",
-} as const satisfies Record<CheckOutcome, Message>;
-
-function Outcome({ outcome, individual = false }: { outcome: CheckOutcome; individual?: boolean }) {
-  const { t } = useI18n();
-  const label = individual && outcome === "passed" ? "Pass" : individual && outcome === "failed" ? "Fail" : outcomeLabels[outcome];
-  return <span className={"check-result " + outcome}>
-    {outcome === "passed" && <CheckIcon className="icon icon-xs" />}
-    {outcome === "failed" && <CloseIcon className="icon icon-xs" />}
-    <span>{t(label)}</span>
-  </span>;
-}
-
-function Evidence({ references, sources, added }: { references: string[]; sources: string[]; added?: number[] }) {
-  const { t } = useI18n();
-  const expected = new Set<string>();
-  const links = new Map<string, string>();
-  const parser = new DOMParser();
-  function extract(html: string) {
-    if (!html.includes("<a ")) return [];
-    return parser.parseFromString(html, "text/html").querySelectorAll<HTMLAnchorElement>("a[href]");
-  }
-  for (const reference of references) for (const link of extract(reference)) expected.add(link.href);
-  for (const source of sources) {
-    for (const link of extract(source)) {
-      if (!expected.has(link.href) && !links.has(link.href))
-        links.set(link.href, link.textContent?.trim() || link.href);
-    }
-  }
-  if (!references.length && !links.size) return null;
-  return (
-    <section className="evidence-links">
-      <h3>{t("Evidence & references")}</h3>
-      {references.map((html, index) => <div key={index}>
-        {added?.includes(index + 1) && <span className="round-badge">{t("Added this round")}</span>}
-        <Markdown html={html} />
-      </div>)}
-      {links.size > 0 && <ul>{Array.from(links, ([url, label]) => <li key={url}><a href={url}>{label}</a></li>)}</ul>}
-    </section>
-  );
-}
-
-function CriterionText({ text, html }: { text: string; html?: string }) {
-  return html ? <Markdown html={html} inline /> : text;
-}
-
-function RequirementsSnapshot({ event }: { event: Event }) {
-  const { t } = useI18n();
-  const start = event.execution_snapshot;
-  const brief = start ?? event.verification_brief;
-  const description = start ? event.execution_description_html : event.verification_description_html;
-  const criteria = start?.criteria ?? event.verification_criteria ?? [];
-  const rendered = start ? event.execution_criteria_html : event.verification_criteria_html;
-  return <details className="verification-snapshot">
-    <summary>{t(start ? "Execution snapshot" : "Verification snapshot")}</summary>
-    {brief ? <>
-      <strong>{brief.title}</strong>
-      {description && <Markdown html={description} />}
-    </> : <p className="muted">{t("Only the criteria were recorded for this earlier verification.")}</p>}
-    {criteria.length > 0 && <ol>{criteria.map((text, index) => <li key={index}>
-      <CriterionText text={text} html={rendered?.[index]} />
-    </li>)}</ol>}
-  </details>;
-}
-
-function Verification({ event, criterion, deliveryEditor, taskId, tool, comparison }: {
-  comparison?: TaskDetail["comparison"];
-  taskId: number; tool: Tool;
-  event: Event; criterion?: string; deliveryEditor?: DeliveryEditor;
-}) {
-  const { t } = useI18n();
-  if (!event.verification) return null;
-  const criteria = event.verification_criteria ?? [];
-  const deliveryNotes = Object.values(event.delivery_notes_html ?? {}).flatMap(notes =>
-    [...notes.dependencies, ...notes.outstanding_issues]);
-  const checks = event.verification.checks.map(check => "criteria" in check ? check : {
-    criteria: [check.criterion], outcome: check.passed ? "passed" as const : "failed" as const, evidence: check.evidence,
-  }).filter(check => !criterion || check.criteria.some(number => criteria[number - 1] === criterion));
-  return (
-    <div className="verification">
-      <Markdown html={event.note} />
-      {comparison === undefined && event.verification.responses?.map(response =>
-        <details key={response.item} className="verification-snapshot">
-          <summary>{t("Return #{id} · feedback {item}", { id: response.return_id, item: response.item })}
-            {" · "}{t(response.addressed ? "Agent reports addressed" : "Still open")}
-            {response.criterion && " · " + t("Criterion {number}", { number: response.criterion })}</summary>
-          <Markdown html={response.note} />
-        </details>)}
-      {([["Changed files", event.verification.files, comparison?.added_files],
-        ["Git commits", event.verification.commits, comparison?.added_commits],
-        ["Test results", event.tests_html, comparison?.added_tests]] as const).map(([label, entries, added]) => entries?.length ?
-        <section key={label} className="change-summary"><h3>{t(label)}</h3>
-          <ul>{entries.map((line, index) => <li key={index}>
-            {added?.includes(index + 1) && <span className="round-badge">{t("Added this round")}</span>}
-            {label === "Test results" ? <Markdown html={line} /> : <code>{line}</code>}
-          </li>)}</ul>
-        </section> : null)}
-      {event.verification.deliveries?.length ? <DeliveryRecords key={event.id} taskId={taskId} tool={tool} event={event}
-        editor={deliveryEditor} deliveries={event.verification.deliveries} /> : null}
-      <RequirementsSnapshot event={event} />
-      <ol className="verification-checks">
-        {checks.map((check) => (
-          <li className="verification-check" data-outcome={check.outcome} key={check.criteria[0]} value={check.criteria[0]}>
-            <div className="check-heading">
-              <div className="check-criteria">
-                {check.criteria.map(number => <div className="check-title-row" key={number}>
-                  <span className="check-number">{number}</span>
-                  <div className="check-criterion">
-                    <EvidenceDelta comparison={comparison} number={number} />
-                    {event.verification?.defect_retest?.criterion === number &&
-                      <strong className="round-badge">{t("Retested defect #{id}", { id: event.verification.defect_retest.defect_id })}</strong>}
-                    <CriterionText text={criteria[number - 1] ?? t("Criterion {number}", { number })}
-                      html={event.verification_criteria_html?.[number - 1]} />
-                  </div>
-                </div>)}
-              </div>
-              <Outcome outcome={check.outcome} individual />
-            </div>
-            <Markdown html={check.evidence} className="check-evidence" />
-            {comparison?.previous_evidence.map(previous => {
-              const matched = previous.current_criteria.filter(n => check.criteria.includes(n));
-              return matched.length > 0 && <details key={matched[0]} className="verification-snapshot">
-                <summary>{t("Previous evidence · {criteria}", { criteria: matched.map(n => "#" + n).join(", ") })}
-                  {" · "}{t(outcomeLabels[previous.outcome])}</summary>
-                <Markdown html={previous.evidence} />
-              </details>;
-            })}
-          </li>
-        ))}
-      </ol>
-      <Evidence added={comparison?.added_references} references={event.verification.references} sources={[event.note, ...checks.map((check) => check.evidence),
-        ...(event.tests_html ?? []), ...deliveryNotes]} />
-    </div>
-  );
-}
-
-function EarlierVerifications({ history, view, paging, onViewChanged, onLoadPage, taskId, tool }: {
-  taskId: number; tool: Tool;
-  history?: Page<Event>;
-  view: DetailView;
-  paging: DetailPage | null;
-  onViewChanged: DetailProps["onViewChanged"];
-  onLoadPage: DetailProps["onLoadPage"];
-}) {
-  const { t } = useI18n();
-  const panelId = useId();
-  const { historyOpen: open, criterion } = view;
-  const events = history?.items ?? [];
-  const options = new Map<string, string>();
-  const parser = new DOMParser();
-  for (const event of events) {
-    event.verification_criteria?.forEach((value, index) => {
-      if (options.has(value)) return;
-      const html = event.verification_criteria_html?.[index];
-      const label = html && parser.parseFromString(html, "text/html").body.textContent;
-      options.set(value, label || value);
-    });
-  }
-  const shown = events.filter((event) => !criterion || event.verification_criteria?.includes(criterion));
-  return (
-    <section className="verification-history">
-      <button type="button" className="history-trigger" aria-expanded={open} aria-controls={panelId} onClick={() => {
-        onViewChanged({ historyOpen: !open });
-        if (!open && !history) onLoadPage("history");
-      }}><ChevronDownIcon className="chevron" /><span>{t("Earlier verifications")}</span></button>
-      <div id={panelId} hidden={!open}>
-        {events.length > 0 && (
-          <Choice label={t("Acceptance criterion")} value={criterion}
-            options={[{ value: "", label: t("All criteria") }, ...Array.from(options, ([value, label]) => ({ value, label }))]}
-            onChange={(criterion) => onViewChanged({ criterion })} />
-        )}
-        {history && !shown.length && <p className="muted">{t("No matching earlier verifications.")}</p>}
-        {shown.map((event) => (
-          <article className="event" key={event.id}>
-            <EventMeta event={event} />
-            <Verification event={event} taskId={taskId} tool={tool} criterion={criterion} />
-          </article>
-        ))}
-        {(!history || history.next_before_id !== null) && (
-          <button type="button" disabled={paging !== null} onClick={() => onLoadPage("history")}>
-            {t(paging === "history" ? "Loading…" : history ? "Older verifications" : "Load earlier verifications")}
-          </button>
-        )}
-      </div>
-    </section>
-  );
-}
-
-const activityLabels: Partial<Record<string, Message>> = {
-  created: "Created", claimed: "Claimed", progress: "Progress", approved: "Approved",
-  returned: "Returned", released: "Claim released",
-  planned: "Moved to planning", marked_ready: "Marked ready",
-  manual_started: "Started by you", manual_completed: "Completed by you",
-  canceled: "Canceled", reopened: "Task reopened",
-};
-
-function EventActor({ event }: { event: Event }) {
-  const { t } = useI18n();
-  if (["claimed", "progress", "agent_verification"].includes(event.kind))
-    return t("Agent") + " · " + event.actor;
-  return event.actor === "Human" ? t("Human") : event.actor;
-}
-
-export function availableActions(task: TaskDetail["task"]) {
-  const actions: TaskAction[] = [];
-  if (task.in_inbox) actions.push("plan");
-  if (task.status === "planned") actions.push("mark_ready", "start");
-  if (task.status === "ready") actions.push("plan", "start");
-  if (task.status === "in_progress" && isPersonalWork(task)) actions.push("complete");
-  return actions;
-}
-
-export const taskActionLabels = {
-  plan: "Move to planning", mark_ready: "Mark ready", start: "Start myself", complete: "Mark complete",
-} as const satisfies Record<TaskAction, Message>;
-
-function EventMeta({ event }: { event: Event }) {
-  const { t } = useI18n();
-  const label = activityLabels[event.kind];
-  return <p className="detail-meta"><EventActor event={event} /> · <Time timestamp={event.created_at} />
-    <QuoteButton source={() => ({ target: { event: event.id }, actor: event.actor, created_at: event.created_at,
-      excerpt: excerpt(event.note) || (label ? t(label) : event.kind) })} />
-  </p>;
-}
+import type { DetailProps } from "./task-detail-types";
+import { availableActions, taskActionLabels } from "./task-actions";
+import { LatestVerification, EarlierVerifications } from "./task-verification";
+import { EventMeta } from "./task-event-meta";
+import { Activity } from "./task-activity";
 
 function Feedback({ event, title, children }: { event: Event; title: string; children?: ReactNode }) {
   return (
@@ -287,131 +37,6 @@ function Feedback({ event, title, children }: { event: Event; title: string; chi
       <Markdown html={event.note} />
       {children}
     </section>
-  );
-}
-
-const timelineFilters = [
-  ["all", "All activity"], ["events", "Activity"], ["edits", "Edit history"], ["comments", "Comments"],
-] as const satisfies ReadonlyArray<readonly [TimelineFilter, Message]>;
-
-function Activity({ detail, tool, view, onViewChanged, paging, onLoadPage, onTaskChanged, report }:
-  Pick<DetailProps, "detail" | "tool" | "view" | "onViewChanged" | "paging" | "onLoadPage" | "onTaskChanged" | "report">) {
-  const { t, diagnostic } = useI18n();
-  const filter = view.timelineFilter;
-  const { edits, events, comments } = detail;
-  const result = useMemo(() => "error" in edits ? edits : timeline({ edits, events, comments }, filter),
-    [edits, events, comments, filter]);
-  if ("error" in result) return <section className="activity">
-    <h3>{t("Task timeline")}</h3>
-    <p className="error" role="alert">{t("Could not load edit history.")} {diagnostic(result.error)}</p>
-    <button type="button" onClick={() => void onTaskChanged().catch(cause => report(errorMessage(cause)))}>{t("Retry")}</button>
-  </section>;
-  const { items, more } = result;
-  const activeClaim = detail.active_claim_event_id;
-  const recentProgress = activeClaim === undefined ? undefined :
-    detail.events.items.find(event => event.kind === "progress" && event.id > activeClaim);
-  return (
-    <section className="activity">
-      <div className="timeline-heading">
-        <h3>{t("Task timeline")}</h3>
-        <div role="group" aria-label={t("Filter activity")}>
-          {timelineFilters.map(([value, label]) => <button key={value} type="button" className="compact-button"
-            aria-pressed={filter === value} onClick={() => onViewChanged({ timelineFilter: value })}>{t(label)}</button>)}
-        </div>
-      </div>
-      {!items.length && <p className="muted">{t("No matching activity.")}</p>}
-      <ol className="activity-timeline" role="list">
-        {items.map(({ source, item }) => {
-          const key = source + ":" + item.id;
-          if (source === "comments") return <li className="timeline-event" data-kind="comment" key={key}>
-            <TaskCommentItem comment={item} tool={tool} />
-          </li>;
-          if (source === "edits") return <li className="timeline-event" data-kind="edit" key={key}>
-            <strong>{t("Task edited")}</strong>
-            <EditRecord edit={item} collapsible />
-          </li>;
-          const event = item;
-          const label = activityLabels[event.kind];
-          return (
-            <li className="timeline-event" data-kind={event.kind}
-              data-outcome={event.verification_outcome} key={key}>
-              <strong>{event.verification_outcome ? `${t("Agent verification")} · ${t(outcomeLabels[event.verification_outcome])}` :
-                event.progress_state && event.progress_state !== "running" ? t(agentStateLabels[event.progress_state]) :
-                event.kind === "marked_ready" && event.note ? t("Approved execution plan") :
-                label ? t(label) : event.kind.replaceAll("_", " ")}</strong>
-              <EventMeta event={event} />
-              {event.execution_snapshot && <RequirementsSnapshot event={event} />}
-              {event.verification
-                ? <details><summary>{t("Checks and evidence")}</summary><Verification event={event} taskId={detail.task.id} tool={tool} /></details>
-                : event.kind === "created" ? <p>{t(detail.task.source ? "Task created from a source link." : "Task created.")}</p>
-                : event.note && (event === recentProgress || event.kind === "canceled" || event.kind === "marked_ready" ? <Markdown html={event.note} /> :
-                  <details><summary>{t("View note")}</summary><Markdown html={event.note} /></details>)}
-            </li>
-          );
-        })}
-      </ol>
-      {more && <button type="button" onClick={() => onLoadPage(more)} disabled={paging !== null}>
-        {t(paging === more ? "Loading…" : filter === "comments" ? "Older comments" :
-          filter === "edits" ? "Load earlier edits" : "Older activity")}
-      </button>}
-    </section>
-  );
-}
-
-function Review({ id, verification, tool, openLink, report, after, draft, saveDraft, canCloseDefect }: {
-  canCloseDefect: boolean;
-  id: number; verification: Event; tool: Tool; report: DetailProps["report"]; after: DetailProps["onTaskChanged"];
-  openLink: OpenLink;
-  draft?: ReviewDraft;
-  saveDraft: DetailProps["saveReviewDraft"];
-}) {
-  const { t } = useI18n();
-  const [pending, setPending] = useState(false);
-  const { snapshot } = useInitialDraft();
-  const auto = useDraftForm({ pending, onDiscard: () => saveDraft({ verificationId: verification.id, note: "" }) });
-  async function submit(event: FormEvent<HTMLFormElement>) {
-    event.preventDefault();
-    const origin = (event.nativeEvent as SubmitEvent).submitter;
-    if (pending || auto.blocked || !(origin instanceof HTMLButtonElement)) return;
-    const decision = origin.value;
-    if (decision !== "approve" && decision !== "approve_and_close" && decision !== "return") return;
-    const note = String(new FormData(event.currentTarget).get("note") ?? "");
-    if (decision === "return" && !note.trim()) {
-      report("Enter a return reason.");
-      event.currentTarget.querySelector("textarea")?.focus();
-      return;
-    }
-    setPending(true);
-    try {
-      await tool("ui_review_task", { task_id: id, verification_id: verification.id, decision, note });
-      auto.clear();
-      await after();
-    } catch (error) {
-      report(errorMessage(error));
-    } finally {
-      setPending(false);
-    }
-  }
-  return (
-    <form className="review-form" ref={auto.ref} onInput={auto.onInput} onSubmit={submit}>
-      {auto.notice}
-      <MarkdownField label={t("Review note (required for return, Markdown)")} name="note" tool={tool} openLink={openLink}
-        maxLength={8000} defaultValue={snapshot?.fields.note ?? (draft?.verificationId === verification.id ? draft.note : "")}
-        onChange={(event) => saveDraft({ verificationId: verification.id, note: event.currentTarget.value })} />
-      <div className="actions">
-        <button type="submit" value="approve" className="primary approve-button" disabled={pending || auto.blocked}>
-          <CheckIcon />
-          <span>{t("Approve")}</span>
-        </button>
-        {canCloseDefect && <button type="submit" value="approve_and_close" disabled={pending || auto.blocked}>
-          <CheckIcon /><span>{t("Approve and close defect")}</span>
-        </button>}
-        <button type="submit" value="return" className="danger return-button" disabled={pending || auto.blocked}>
-          <ReturnIcon />
-          <span>{t("Return")}</span>
-        </button>
-      </div>
-    </form>
   );
 }
 
@@ -472,38 +97,7 @@ function ContinueSession({ detail, chatUrl, tool, report }: {
   );
 }
 
-function separateCriteria({ task, latest_verification: latest }: TaskDetail) {
-  return !latest?.verification || JSON.stringify(latest.verification_criteria) !== JSON.stringify(task.criteria);
-}
-
-export function LatestVerification({ detail, tool, openLink, report, onTaskChanged, reviewDraft, saveReviewDraft, deliveryEditor }:
-  Pick<DetailProps, "tool" | "openLink" | "report" | "onTaskChanged" | "reviewDraft" | "saveReviewDraft"> & { detail: TaskDetail; deliveryEditor?: DeliveryEditor }) {
-  const { t } = useI18n();
-  const { task, latest_verification: latest } = detail;
-  if (!latest?.verification || !latest.verification_outcome) return null;
-  return <section className="detail-section latest-verification" data-outcome={latest.verification_outcome}>
-    <div className="section-heading">
-      <h3>{t("Latest verification")}</h3>
-      <Outcome outcome={latest.verification_outcome} />
-    </div>
-    <EventMeta event={latest} />
-    {(separateCriteria(detail) || (latest.verification_brief && (latest.verification_brief.title !== task.title ||
-      latest.verification_brief.description !== detail.raw_description))) &&
-      <p className="muted">{t("The task has changed. This result applies to the snapshot below.")}</p>}
-    <FeedbackComparison detail={detail} event={latest} />
-    <Verification event={latest} comparison={detail.comparison} taskId={task.id} tool={tool} deliveryEditor={deliveryEditor} />
-    {task.status === "in_review" &&
-      <DraftSlot key={latest.id} id={"review:" + task.id + ":" + latest.id}>
-        {task.defect_id && <p className="muted">{t(detail.can_close_defect
-          ? "Approve alone leaves the defect awaiting verification. Close it only after checking the retest evidence."
-          : "No current retest for this defect. Approval leaves it awaiting verification.")}</p>}
-        <Review canCloseDefect={detail.can_close_defect} id={task.id} verification={latest} tool={tool} openLink={openLink} report={report} after={onTaskChanged}
-          draft={reviewDraft} saveDraft={saveReviewDraft} />
-      </DraftSlot>}
-  </section>;
-}
-
-export function TaskDetailsPage({ plan, detail, today, tool, openLink, report, back, onEdit, onAddSubtask, editorHasDraft, onOpenTask, onOpenDefect,
+export function TaskDetailsPage({ plan, detail, transferEventId, today, tool, openLink, report, back, onEdit, onAddSubtask, editorHasDraft, onOpenTask, onOpenDefect,
   queueKind, actionPending, onActionPendingChange, onTaskLeftList, onTaskChanged,
   view, paging, onViewChanged, onLoadPage, reviewDraft, saveReviewDraft }: DetailProps) {
   const { t, diagnostic } = useI18n();
@@ -515,19 +109,20 @@ export function TaskDetailsPage({ plan, detail, today, tool, openLink, report, b
   const [opening, setOpening] = useState(false);
   const [moving, setMoving] = useState(false);
   const [moveError, setMoveError] = useState<{ revision: number; message: string }>();
-  const [detailAction, setDetailAction] = useState<ArchiveSelection | number | "cancel" | "transfer" | null>(null);
   const [composer, setComposer] = useState<Composer | null>(null);
   const archived = Boolean(task.archived_at);
   const closed = isClosed(task.status);
+  const eventId = detail.events.items[0]?.id ?? null;
+  const blocked = relations.prerequisites.some((prerequisite) => prerequisite.status !== "done");
+  const [detailAction, setDetailAction] = useState<ArchiveSelection | number | "cancel" | "transfer" | null>(() =>
+    transferEventId === eventId && transferEventId === detail.agent_activity?.event_id && !blocked && !editorHasDraft ? "transfer" : null);
   const archiveSelection = detailAction !== null && typeof detailAction === "object" &&
     (archived ? detailAction.action !== "archive" : detailAction.action === "archive") ? detailAction : null;
   const canceling = !closed && detailAction === "cancel";
-  const eventId = detail.events.items[0]?.id ?? null;
   const releasing = activeClaim !== undefined && detailAction === activeClaim;
-  const blocked = relations.prerequisites.some((prerequisite) => prerequisite.status !== "done");
-  const canDelegate = task.status === "ready" && !task.context.session_url && !task.requires_launch_id;
   const canTransfer = !archived && (activeClaim !== undefined || task.status === "ready" &&
-    (!!task.context.session_url || detail.agent_activity?.state === "waiting_start"));
+    (!!task.context.session_url || detail.agent_activity?.state === "waiting_start" || detail.agent_activity?.state === "interrupted"));
+  const canDelegate = task.status === "ready" && !canTransfer && !task.requires_launch_id;
   const transferring = canTransfer && detailAction === "transfer";
   const personal = isPersonalWork(task);
   const actions = availableActions(task);
@@ -637,8 +232,10 @@ export function TaskDetailsPage({ plan, detail, today, tool, openLink, report, b
         <ArchiveTaskConfirmation key={archiveSelection.action} selection={archiveSelection} task={task} tool={tool}
           pending={actionPending} onPendingChange={onActionPendingChange} onClose={() => setDetailAction(null)}
           after={() => onTaskLeftList(task.id)} report={report} />}
+      {transferEventId !== undefined && transferEventId !== detail.agent_activity?.event_id && !transferring &&
+        <p role="status">{t("The task changed. Review the latest progress before transferring.")}</p>}
       {transferring && eventId !== null && <DraftSlot key={task.id} id={"transfer:" + task.id} base={task.edit_revision + ":" + eventId}>
-        <TransferAgent task={task} claim={activeClaim} eventId={eventId} handoff={handoff} tool={tool} openLink={openLink}
+        <TransferAgent detail={detail} eventId={eventId} handoff={handoff} tool={tool} openLink={openLink}
           pending={actionPending || moving || opening || blocked} onPendingChange={onActionPendingChange}
           onClose={() => setDetailAction(null)} after={() => onTaskChanged()} report={report} />
       </DraftSlot>}
@@ -699,6 +296,7 @@ export function TaskDetailsPage({ plan, detail, today, tool, openLink, report, b
               }} />}
             <Activity detail={detail} tool={tool} view={view} onViewChanged={onViewChanged}
               paging={paging} onLoadPage={onLoadPage} onTaskChanged={onTaskChanged} report={report} />
+            <McpAuditHistory taskId={task.id} tool={tool} />
           </div>
           <aside className="detail-sidebar">
             {hasContext && <section className="detail-section context-card">

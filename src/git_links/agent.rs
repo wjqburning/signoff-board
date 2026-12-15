@@ -35,6 +35,11 @@ enum Action {
         /// Only when the actual creation SHA is independently known. Requires human approval.
         base_sha: Option<String>,
     },
+    /// Sync task commits from the linked branch while In Progress. Leave pending matches for human review.
+    SyncCommits {
+        link_id: i64,
+        expected_revision: i64,
+    },
     /// Committed change statistics and a separate dirty flag.
     Summary { link_id: i64 },
     /// Check any recorded round against the current checkout and reported CI job SHAs.
@@ -60,6 +65,7 @@ pub enum GitResult {
         base_sha: String,
     },
     Summary(GitSummary),
+    Commits(super::commits::Snapshot),
     Comparison(GitDeliveryCheck),
     Audit(super::RoundAudit),
 }
@@ -127,7 +133,7 @@ impl Access {
     fn prompt(&self) -> String {
         let branch = self.branch.as_deref().unwrap_or("—");
         format!(
-            "Allow local Git inspection for task #{} during this claim? / 允许本次领取期间核对任务 #{} 的本地 Git 信息？\nAgent {:?}\nProject / 项目 #{} · {:?}\nTask branch / 任务分支 {:?}\nShare checkout paths, branch names, commit IDs, linked tasks and agents, worktree status, change statistics and environment comparisons. An exact unique feature branch with a verified creation baseline can be linked on the board. No Git writes.\n允许读取工作树路径、分支、提交编号、关联任务和 Agent、工作树状态、变更统计和环境差异。唯一匹配任务分支且创建基线可核实时可自动登记关联。不修改 Git。",
+            "Allow local Git inspection for task #{} during this claim? / 允许本次领取期间核对任务 #{} 的本地 Git 信息？\nAgent {:?}\nProject / 项目 #{} · {:?}\nTask branch / 任务分支 {:?}\nShare checkout paths, branch names, commit IDs and subjects, linked tasks and agents, worktree status, change statistics and environment comparisons. An exact unique feature branch with a verified creation baseline can be linked on the board. Commit sync saves titles and IDs to this task. Ambiguous commits need human review. No Git writes.\n允许读取工作树路径、分支、提交编号、关联任务和 Agent、工作树状态、变更统计和环境差异。唯一匹配任务分支且创建基线可核实时可自动登记关联。同步提交会在任务中保存提交标题和编号，归属不明确时由人确认。不修改 Git。",
             self.task_id, self.task_id, self.agent, self.project_id, self.repo, branch
         )
     }
@@ -151,19 +157,6 @@ impl Candidate {
 enum Outcome {
     Done(GitResult),
     Choose(Candidate),
-}
-
-// An unqualified target like origin/dev can name either a local branch or a
-// remote-tracking ref. Ask even if only the local name without the remote matches.
-fn matches_target(target: &str, branch: &str) -> bool {
-    if let Some(local) = target.strip_prefix("refs/heads/") {
-        return local == branch;
-    }
-    let name = target.strip_prefix("refs/remotes/").unwrap_or(target);
-    name == branch
-        || name
-            .split_once('/')
-            .is_some_and(|(_, local)| local == branch)
 }
 
 impl TaskGit {
@@ -194,6 +187,29 @@ impl TaskGit {
                     Some(task.id),
                     *page,
                 )?)
+            }
+            Action::SyncCommits {
+                link_id,
+                expected_revision,
+            } => {
+                tx.commit()?;
+                let snapshot = super::commits::sync(
+                    &mut db,
+                    task.id,
+                    *link_id,
+                    *expected_revision,
+                    None,
+                    |db| {
+                        let task = access.check(db)?;
+                        if task.status != Status::InProgress {
+                            return Err(Error::Conflict(
+                                "Only sync commits while the task is In Progress.",
+                            ));
+                        }
+                        Ok(task)
+                    },
+                )?;
+                return Ok(Outcome::Done(GitResult::Commits(snapshot)));
             }
             Action::Summary { link_id } => {
                 let link = linked_branch(&tx, task.id, *link_id)?;
@@ -241,11 +257,7 @@ impl TaskGit {
                 verify_tree(repo, &tree.path, &tree.branch, &tree.head)?;
                 let candidate = Candidate { tree, base };
                 let project = task.project.as_ref().ok_or(STALE)?;
-                let target = project
-                    .default_branch
-                    .iter()
-                    .chain(project.environment_branches.values())
-                    .any(|b| matches_target(b, &name));
+                let target = super::is_target(project, &name);
                 if let Some(approved) = choice {
                     if approved != candidate {
                         return Err(super::STALE_LINK);

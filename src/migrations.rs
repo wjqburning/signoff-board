@@ -35,6 +35,10 @@ const MIGRATIONS: &[&str] = &[
     include_str!("migrations/029-agent-transfers.sql"),
     include_str!("migrations/030-task-inbox.sql"),
     include_str!("migrations/031-task-unblocks.sql"),
+    include_str!("migrations/032-mcp-audit.sql"),
+    include_str!("migrations/033-git-commits.sql"),
+    include_str!("migrations/034-task-batches.sql"),
+    include_str!("migrations/035-board-generation.sql"),
 ];
 pub(super) const SCHEMA_VERSION: i64 = MIGRATIONS.len() as i64;
 
@@ -247,6 +251,64 @@ mod tests {
         tx.commit()?;
         db.pragma_update(None, "foreign_keys", true)?;
         Ok(db)
+    }
+
+    #[test]
+    fn batch_upgrade_leaves_subtask_proposals_alone() -> Result<()> {
+        let mut db = legacy_database(33)?;
+        db.execute_batch(
+            "INSERT INTO tasks(title,description,criteria_json,status,created_at,updated_at)
+             VALUES ('Parent','','[]','planned','now','now');
+             INSERT INTO subtask_proposals(parent_id,agent,request_id,plan_json)
+             VALUES(1,'Agent','existing',json_array(json_object('draft',json_object(
+                'title','Child','description','','criteria',json_array()))));",
+        )?;
+        apply(&mut db)?;
+        apply(&mut db)?;
+        assert!(crate::planning::proposal(&db, 1)?.is_some());
+        assert!(
+            !db.prepare("SELECT 1 FROM task_batch_proposals")?
+                .exists([])?
+        );
+        assert!(!db.prepare("PRAGMA foreign_key_check")?.exists([])?);
+        Ok(())
+    }
+
+    #[test]
+    fn commit_upgrade_preserves_links_without_inferring_commits() -> Result<()> {
+        let mut db = legacy_database(32)?;
+        db.execute_batch(
+            "INSERT INTO tasks(title,description,criteria_json,status,created_at,updated_at)
+             VALUES ('Existing','','[]','planned','now','now');
+             INSERT INTO task_git_links(task_id,repository,worktree,branch,base_sha)
+             VALUES(1,'repo','tree','topic',lower(hex(randomblob(20))));",
+        )?;
+        apply(&mut db)?;
+        apply(&mut db)?;
+        let links = crate::git_links::list(&db, 1)?;
+        assert_eq!(links.len(), 1);
+        assert_eq!(links[0].branch, "topic");
+        assert!(links[0].commits.is_none());
+        assert!(!db.prepare("PRAGMA foreign_key_check")?.exists([])?);
+        Ok(())
+    }
+
+    #[test]
+    fn audit_upgrade_preserves_tasks_without_inventing_past_writes() -> Result<()> {
+        let mut db = legacy_database(31)?;
+        db.execute_batch(
+            "INSERT INTO tasks(title,description,criteria_json,status,created_at,updated_at)
+             VALUES ('Legacy','','[]','planned','now','now');",
+        )?;
+        apply(&mut db)?;
+        apply(&mut db)?;
+        assert_eq!(
+            db.query_row("SELECT title FROM tasks", [], |r| r.get::<_, String>(0))?,
+            "Legacy"
+        );
+        assert!(!db.prepare("SELECT 1 FROM mcp_audit")?.exists([])?);
+        assert!(!db.prepare("PRAGMA foreign_key_check")?.exists([])?);
+        Ok(())
     }
 
     #[test]

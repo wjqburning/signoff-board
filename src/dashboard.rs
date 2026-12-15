@@ -137,6 +137,7 @@ pub enum QueueKind {
     Failed,
     Blocked,
     Proposal,
+    TaskBatch,
 }
 
 impl QueueKind {
@@ -154,6 +155,7 @@ impl QueueKind {
             Self::Failed => "failed",
             Self::Blocked => "blocked",
             Self::Proposal => "proposal",
+            Self::TaskBatch => "task_batch",
         }
     }
 }
@@ -229,6 +231,9 @@ fn review_queue(db: &rusqlite::Connection, query: &QueueQuery) -> Result<ReviewQ
             UNION ALL
             SELECT 'proposal', t.id, t.title, t.project_id, p.id, NULL, ''
               FROM subtask_proposals p JOIN tasks t ON t.id=p.parent_id WHERE p.decision IS NULL
+            UNION ALL
+            SELECT 'task_batch', id, plan_json->>'$[0].draft.title', project_id, id, NULL, agent
+              FROM task_batch_proposals WHERE decision IS NULL
         ), filtered AS (
             SELECT *, kind='blocked' OR kind IN ('review','interrupted','proposal') AND
                 EXISTS(SELECT 1 FROM unfinished_task_dependencies WHERE task_id=pending.id) AS blocked

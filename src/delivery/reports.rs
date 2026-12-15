@@ -79,6 +79,7 @@ impl DeliveryReport {
     }
 }
 
+#[cfg(any(feature = "desktop", feature = "mcp", test))]
 pub(crate) fn validate_records(
     records: &[ReportRecord],
     verification: &Verification,

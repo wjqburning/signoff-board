@@ -1,8 +1,9 @@
 import { useAgent, type useHandoff } from "./agents";
-import { Choice } from "./controls";
+import { Choice, LinkArea } from "./controls";
+import { HandoffSummary } from "./handoff-summary";
 import { useDraftForm, useInitialDraft } from "./drafts";
 import { useEffect, useId, useRef, useState, type FormEvent, type ReactNode } from "react";
-import { errorMessage, type OpenLink, type Task, type Tool } from "./contract";
+import { errorMessage, type OpenLink, type Task, type TaskDetail, type Tool } from "./contract";
 import { ArchiveIcon, TrashIcon, UndoIcon } from "./icons";
 import { useI18n } from "./i18n";
 import { MarkdownField } from "./markdown-field";
@@ -47,8 +48,7 @@ function DetailActionForm({ id, title, pending, onPendingChange, onClose, report
   const confirmation = useRef<HTMLFormElement>(null);
   const form = auto?.ref ?? confirmation;
   useEffect(() => {
-    // Focus the reason field or the non-destructive action when the panel expands.
-    form.current?.querySelector<HTMLElement>("textarea, .form-actions button")?.focus();
+    form.current?.querySelector<HTMLElement>(".handoff-summary, textarea, .form-actions button")?.focus();
   }, []);
 
   async function submit(event: FormEvent<HTMLFormElement>) {
@@ -133,7 +133,7 @@ export function ArchiveTaskConfirmation({ selection, task, idSuffix = "", tool, 
 
   function perform() {
     switch (action) {
-      case "archive": return tool("ui_archive_task", { task_id: task.id });
+      case "archive": return tool("ui_archive_task", request);
       case "unarchive": return tool("ui_unarchive_task", request);
       case "delete": return tool("ui_delete_archived_task", request);
     }
@@ -148,12 +148,13 @@ export function ArchiveTaskConfirmation({ selection, task, idSuffix = "", tool, 
   </DetailActionForm>;
 }
 
-export function TransferAgent({ task, claim, eventId, handoff, tool, openLink, after, ...form }: ActionFormProps & {
-  task: Task; claim?: number; eventId: number; handoff: ReturnType<typeof useHandoff>;
+export function TransferAgent({ detail, eventId, handoff, tool, openLink, after, ...form }: ActionFormProps & {
+  detail: TaskDetail; eventId: number; handoff: ReturnType<typeof useHandoff>;
   tool: Tool; openLink: OpenLink; after: () => Promise<void>;
 }) {
   const { t } = useI18n();
   const { options } = useAgent();
+  const { task, active_claim_event_id: claim } = detail;
   const { snapshot } = useInitialDraft();
   const auto = useDraftForm({ pending: form.pending });
   const [expected] = useState({ id: task.id, edit_revision: task.edit_revision, eventId, claim });
@@ -163,6 +164,9 @@ export function TransferAgent({ task, claim, eventId, handoff, tool, openLink, a
     perform={data => handoff.start(expected, { claim_event_id: expected.claim, expected_event_id: expected.eventId,
       reason: String(data.get("reason") ?? "") })}>
     {changed && <p role="alert" className="error">{t("The task changed. Review the latest progress before transferring.")}</p>}
+    <LinkArea openLink={openLink} report={form.report}>
+      <HandoffSummary detail={detail} />
+    </LinkArea>
     {task.agent && <p>{t("This ends {agent}’s claim. Stop the old session first to avoid concurrent file edits.", { agent: task.agent })}</p>}
     <p className="muted">{t("Only the new instructions can claim the transfer. Previous links, progress and evidence stay on this task.")}</p>
     <Choice label={t("Receiving agent")} value={handoff.selected.value} options={options} onChange={handoff.select} />
