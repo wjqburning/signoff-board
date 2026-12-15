@@ -8,6 +8,7 @@
     "node": ">=22.12.0"
   },
   "scripts": {
+    "test": "node ../scripts/test-frontend.cjs",
     "build": "tsc --noEmit && vite build",
     "watch": "vite build --watch",
     "bundle": "node ../scripts/bundle-desktop.mjs"
@@ -24,6 +25,7 @@
     "@types/node": "26.6.12",
     "@types/react": "19.3.3",
     "@types/react-dom": "19.3.0",
+    "playwright": "1.65.1",
     "typescript": "7.0.2",
     "vite": "8.4.2"
   }

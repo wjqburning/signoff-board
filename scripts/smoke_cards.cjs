@@ -1,6 +1,6 @@
-// Optional local regression test. Requires Chrome and a resolvable Playwright installation.
+// Run through the shared frontend test entry with Chrome and the packaged MCP binary.
 // The browser host is simulated. Tool calls use the real MCP binary and a temporary board.
-const { chromium } = require("playwright");
+const { launchChrome } = require("./browser.cjs");
 const { spawn, execFileSync } = require("node:child_process");
 const { createInterface } = require("node:readline");
 const { mkdtempSync, rmSync, writeFileSync } = require("node:fs");
@@ -67,7 +67,7 @@ async function smoke() {
       draft: { title: "Broken navigation", description: "Steps to reproduce", project_id: project.id },
     });
     const errors = [], invoked = [];
-    browser = await chromium.launch({channel: "chrome", headless: true});
+    browser = await launchChrome();
     const page = await browser.newPage({viewport: {width: 360, height: 750}, locale: "en-US"});
     page.setDefaultTimeout(10000);
     page.on("pageerror", err => errors.push(String(err)));

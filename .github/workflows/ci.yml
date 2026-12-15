@@ -36,12 +36,21 @@ jobs:
         run: |
           cargo fmt --all -- --check
           cargo clippy --locked --all-targets -- -D warnings
+      - name: Check independent Rust features
+        if: runner.os == 'Linux'
+        run: |
+          cargo clippy --locked --no-default-features --lib -- -D warnings
+          cargo clippy --locked --no-default-features --features desktop --bin signoff-board -- -D warnings
+          cargo clippy --locked --no-default-features --features mcp --bin signoff-mcp -- -D warnings
       - name: Test workflow
         run: cargo test --locked
       - name: Test MCP over stdio
         run: |
           cargo build --locked --bin signoff-mcp
           python scripts/smoke_mcp.py target/debug/signoff-mcp
+      - name: Test UI and MCP cards in Chrome
+        if: runner.os == 'Linux'
+        run: npm --prefix frontend test -- ../target/debug/signoff-mcp
 
   package:
     if: github.event.deleted != true && (github.ref_type == 'tag' || github.event_name == 'workflow_dispatch')

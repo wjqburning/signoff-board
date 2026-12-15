@@ -1,4 +1,4 @@
-const { chromium } = require("playwright");
+const { launchChrome } = require("./browser.cjs");
 const assert = require("node:assert/strict");
 const { createRequire } = require("node:module");
 const { join } = require("node:path");
@@ -19,7 +19,7 @@ module.exports = async function testBoard(fixture, check) {
   let browser;
   try {
     await server.listen();
-    browser = await chromium.launch({ channel: "chrome", headless: true });
+    browser = await launchChrome();
     const page = await browser.newPage({ viewport: { width: 880, height: 840 } });
     page.setDefaultTimeout(5000);
     const errors = [];

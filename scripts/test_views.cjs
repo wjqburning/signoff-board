@@ -1,12 +1,12 @@
 // Source-only checks for the WebView store. Requires Node 22.13+ and Chrome with Playwright.
-const { chromium } = require("playwright");
+const { launchChrome } = require("./browser.cjs");
 const { readFileSync } = require("node:fs");
 const { stripTypeScriptTypes } = require("node:module");
 const { join } = require("node:path");
 
 async function test() {
   const source = readFileSync(join(__dirname, "../frontend/src/saved-views.ts"), "utf8");
-  const browser = await chromium.launch({ channel: "chrome", headless: true });
+  const browser = await launchChrome();
   try {
     const page = await browser.newPage();
     await page.route("http://localhost/**", route => route.fulfill({ contentType: "text/html", body: "" }));
