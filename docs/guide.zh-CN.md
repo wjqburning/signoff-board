@@ -4,7 +4,7 @@
 
 [安装应用](../README.zh-CN.md#快速开始) · [本地数据](data.zh-CN.md) · [Agent 协作流程](#agent-协作流程)
 
-> 本指南对应开发版源码。使用 v0.1.0 安装包时，请查看[该版本指南](https://github.com/wjqburning/signoff-board/blob/v0.1.0/docs/guide.zh-CN.md)。升级前先看[数据说明](data.zh-CN.md#升级已有看板)。
+> 本指南适用于 v0.2.0。使用 v0.1.0 安装包时，请查看[该版本指南](https://github.com/wjqburning/signoff-board/blob/v0.1.0/docs/guide.zh-CN.md)。升级前先看[数据说明](data.zh-CN.md#升级已有看板)。
 
 ## 当前分工
 
@@ -628,7 +628,7 @@ Agent 可用摘要中的 `decision_key` 识别同一事项的同一轮，避免�
 
 ### 通过 MCP 管理看板
 
-下表列出开发版面向 Agent 的工具。重启客户端后以实际加载的工具为准。可以说「把任务 #18 安排到明天，保留截止日期」。对于交接关联工具，仅在交接提示提供 `launch_id` 时使用，按提示传入真实会话链接或 Codex 会话 ID。
+下表列出 v0.2.0 面向 Agent 的工具。重启客户端后以实际加载的工具为准。可以说「把任务 #18 安排到明天，保留截止日期」。对于交接关联工具，仅在交接提示提供 `launch_id` 时使用，按提示传入真实会话链接或 Codex 会话 ID。
 
 | 想做什么 | 工具 |
 | --- | --- |

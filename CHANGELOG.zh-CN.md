@@ -2,9 +2,9 @@
 
 [English](CHANGELOG.md) · **简体中文** · [返回首页](README.zh-CN.md)
 
-## 尚未发布
+## [0.2.0](https://github.com/wjqburning/signoff-board/releases/tag/v0.2.0) · 2026-12-15
 
-以下功能已写入开发版源码。安装包仍按各自发布版本提供功能。待开发项见[开发计划](TODO.zh-CN.md)。
+在会话中验收 Agent 的提交，按环境跟踪交付，从收件箱安排任务。**已有看板请在首次启动前**[备份数据库，并同步升级桌面端和 MCP 服务](docs/data.zh-CN.md#升级已有看板)。
 
 ### Agent 协作与人工确认
 

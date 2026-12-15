@@ -2,9 +2,9 @@
 
 **English** · [简体中文](CHANGELOG.zh-CN.md) · [Home](README.md)
 
-## Unreleased
+## [0.2.0](https://github.com/wjqburning/signoff-board/releases/tag/v0.2.0) · 2026-12-15
 
-These changes are in the development source. For installer features, see the corresponding release below. The [roadmap](TODO.md) tracks proposed work.
+Review agent submissions in chat, track deliveries by environment and plan work from the inbox. **Before opening an existing board**, [back up your database and update the desktop app and MCP server together](docs/data.md#upgrade-an-existing-board).
 
 ### Working with agents
 

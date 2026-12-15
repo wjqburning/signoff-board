@@ -4,7 +4,7 @@
 
 [Set up the app](../README.md#quick-start) · [Local data](data.md) · [Agent workflow](#agent-workflow)
 
-> This guide covers the development source. For v0.1.0 installers, use the [guide for that release](https://github.com/wjqburning/signoff-board/blob/v0.1.0/docs/guide.md). Read the [upgrade steps](data.md#upgrade-an-existing-board) before switching versions.
+> This guide covers v0.2.0. For v0.1.0 installers, use the [guide for that release](https://github.com/wjqburning/signoff-board/blob/v0.1.0/docs/guide.md). Read the [upgrade steps](data.md#upgrade-an-existing-board) before switching versions.
 
 ## Current responsibilities
 
@@ -791,7 +791,7 @@ Agents can match `decision_key` across summaries to avoid repeating a prompt for
 
 ### Manage the board through MCP
 
-These tools are exposed to agents in the development source. Check the actual catalog after restarting the client. Try “Plan task #18 for tomorrow and keep its deadline.” Only link a session when prompted by a handoff with a `launch_id`. Use the real session URL or Codex thread ID as directed.
+These tools are available to agents in v0.2.0. Check the actual catalog after restarting the client. Try “Plan task #18 for tomorrow and keep its deadline.” Only link a session when prompted by a handoff with a `launch_id`. Use the real session URL or Codex thread ID as directed.
 
 | Goal | Tools |
 | --- | --- |

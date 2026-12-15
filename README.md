@@ -11,7 +11,7 @@ Signoff Board is a local task manager for individual developers. Define the goal
 
 [Quick start](#quick-start) · [Connect an agent](#connect-an-agent) · [User guide](docs/guide.md) · [Backups and upgrades](docs/data.md) · [Changelog](CHANGELOG.md) · [Roadmap](TODO.md)
 
-> **Choose your version.** The [v0.1.0 installers](https://github.com/wjqburning/signoff-board/releases/tag/v0.1.0) support claims, progress reports and human review. This README also covers [unreleased source changes](CHANGELOG.md#unreleased), including multi-client setup, conversation cards, the review queue and Git delivery tracking. See the [v0.1.0 guide](https://github.com/wjqburning/signoff-board/blob/v0.1.0/docs/guide.md) for that release.
+> **[v0.2.0](https://github.com/wjqburning/signoff-board/releases/tag/v0.2.0)** adds multi-client setup, conversation cards, the review queue and Git delivery tracking. See the [changelog](CHANGELOG.md) for details or the [v0.1.0 guide](https://github.com/wjqburning/signoff-board/blob/v0.1.0/docs/guide.md) for the previous release.
 
 ![Dashboard with sample projects, planned work and tasks awaiting review](docs/images/dashboard.png)
 
@@ -115,7 +115,7 @@ If an upload fails, check for an unpublished draft before retrying.
 
 **v0.1.0** users can [connect Codex manually](#connect-codex) or register the bundled executable by absolute path in another stdio MCP client.
 
-**Development builds** offer **Settings → Agent management** in the desktop app. Choose a default client and select **Preview MCP setup**. Check the helper path and destination before choosing **Configure MCP**. Restart the client and ask it to list your projects. If you already use the Codex plugin, update its helper in place and skip registration.
+**v0.2.0** includes **Settings → Agent management** in the desktop app. Choose a default client and select **Preview MCP setup**. Check the helper path and destination before choosing **Configure MCP**. Restart the client and ask it to list your projects. If you already use the Codex plugin, update its helper in place and skip registration.
 
 The [handoff guide](docs/guide.md#hand-off-a-task) covers Codex, Claude Code, Cursor, Gemini CLI, Antigravity and other stdio MCP clients. Use a matching desktop and helper version. [Back up existing boards before upgrading](docs/data.md#upgrade-an-existing-board).
 

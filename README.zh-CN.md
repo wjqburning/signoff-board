@@ -11,7 +11,7 @@
 
 [快速开始](#快速开始) · [连接 Agent](#连接-agent) · [使用指南](docs/guide.zh-CN.md) · [备份与升级](docs/data.zh-CN.md) · [更新日志](CHANGELOG.zh-CN.md) · [开发计划](TODO.zh-CN.md)
 
-> **版本说明**　[v0.1.0 安装包](https://github.com/wjqburning/signoff-board/releases/tag/v0.1.0)支持领取、上报进度和人工验收。本文也介绍[尚未发布的源码功能](CHANGELOG.zh-CN.md#尚未发布)，包括多客户端配置、会话卡片、待处理中心和 Git 交付跟踪。使用 v0.1.0 时可查阅[对应版本的指南](https://github.com/wjqburning/signoff-board/blob/v0.1.0/docs/guide.zh-CN.md)。
+> **[v0.2.0](https://github.com/wjqburning/signoff-board/releases/tag/v0.2.0)** 新增多客户端配置、会话卡片、待处理中心和 Git 交付跟踪。详情见[更新日志](CHANGELOG.zh-CN.md)。仍在使用旧版时，请查阅 [v0.1.0 指南](https://github.com/wjqburning/signoff-board/blob/v0.1.0/docs/guide.zh-CN.md)。
 
 ![工作台示例，展示演示项目、计划任务和待验收任务](docs/images/dashboard.zh-CN.png)
 
@@ -101,7 +101,7 @@ CI 会并行测试和打包，安装两个 DMG、Windows 安装包和 DEB，并�
 
 **v0.1.0**　按下方[连接 Codex](#连接-codex)的步骤手动注册随包提供的服务。其他 stdio MCP 客户端可直接使用同一可执行文件的绝对路径。
 
-**开发版**　在桌面端打开**设置 → Agent 管理**，选择默认客户端，点击**预览 MCP 配置**。核对内置服务路径和配置位置，再点击**配置 MCP**。重启客户端后，可以让它列出看板里的项目。已使用 Codex 插件时，更新原插件指向的服务即可，无需重复注册。
+**v0.2.0**　在桌面端打开**设置 → Agent 管理**，选择默认客户端，点击**预览 MCP 配置**。核对内置服务路径和配置位置，再点击**配置 MCP**。重启客户端后，可以让它列出看板里的项目。已使用 Codex 插件时，更新原插件指向的服务即可，无需重复注册。
 
 [任务交接指南](docs/guide.zh-CN.md#交给-agent)介绍了 Codex、Claude Code、Cursor、Gemini CLI、Antigravity 和其他 stdio MCP 客户端的用法。桌面端与 MCP 服务要同步升级，升级前请先[备份现有数据](docs/data.zh-CN.md)。
 
