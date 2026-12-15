@@ -4,9 +4,30 @@
 
 People decide scope, risk and acceptance. Within that scope, agents use MCP to update the original records, perform checks and summarize evidence. Manual workflows stay available. Detailed code review stays in an external IDE.
 
-All features in the current P0–P3 plan are implemented in source. Items keep their original IDs. See the changelog for releases and the test notes below for coverage.
+## Next cycle
 
-## P0 · From confirmation to submission
+### P0 · Keep agents up to date
+
+- [x] 29 **Agent change notifications** — Check for comments, requirement edits, review feedback and assignment changes via `check_task_changes` or `since` on `update_progress`. Indicate when to reply, recheck or stop.
+- [x] 30 **Incremental agent context** — Pass the previous `resume_cursor` as `since` to `get_resume_context` for changed fields and paginated new comments. Prompt for a full read when the cursor is invalid.
+- [x] 31 **MCP audit trail** — Inspect agent writes and failures in task details or with `list_mcp_audit`. Track time, source, target, changed fields and outcome by task. Exclude content and claim and handoff credentials.
+
+### P1 · Handoffs and coordination
+
+- [x] 32 **Agent takeover after a session failure** — Review progress, blockers, outstanding checks and Git references from Agent status or task details. Only a confirmed transfer invalidates the previous claim.
+- [x] 33 **Automatic Git commit linking** — Sync a linked branch in task details or through `task_git`. Link verified commits automatically and let people confirm or exclude uncertain matches.
+- [x] 34 **Batch task planning** — Review stages and dependencies in a card or the review queue. One approval creates all Ready tasks and prerequisites atomically. Cycles and duplicate requests cannot create extra tasks.
+
+### P2 · Data health and performance
+
+- [x] 35 **Data health checks** — `check_board_health` checks SQLite, claims, reviews, dependencies, defects, attachments and Git links. A separate confirmed scan checks local Git metadata for one project. Read-only reports include record IDs, reasons and remedies.
+- [x] 36 **MCP performance** — Trim instructions, descriptions and resume fields. Reuse task events and skip unchanged streams. See the measurements below.
+
+## Previous cycle
+
+All features in the previous P0–P3 plan are implemented in source. Items keep their original IDs. See the changelog for releases and the test notes below for coverage.
+
+### P0 · From confirmation to submission
 
 **First acceptance scenario.** An agent reports a defect with reproduction evidence. A person checks the proposed scope and criteria and either delegates the repair or keeps it in Planning. Delegation uses one repair task without asking the person to retype technical fields. The reviewer sees the outcome, risks and evidence for the current submission and approves or returns it. The defect still awaits verification if the target environment has yet to be checked.
 
@@ -19,13 +40,13 @@ See [current responsibilities](docs/guide.md#current-responsibilities) for what 
 - [x] 10 **Project setup and acceptance standards** — Let agents read authorized project documents and summarize tests, builds, conventions and completion rules in Markdown. Preview initial setup and changes affecting existing work for confirmation. Validate repositories, branches and environment mappings. Preserve omitted values and advanced manual edits. Project text cannot grant permissions.
 - [x] 09 **One report with reusable evidence** — Start with a Markdown outcome, evidence and gaps. Let several criteria cite one artifact. Distinguish failed, unrun and blocked checks. Return gaps to the agent and send only fully evidenced passes to human review. Check commits, CI and changes since submission per round. Flag unverifiable claims, preserve the report and references, and open a new round for later verification.
 
-## P1 · Delivery checks and human decisions
+### P1 · Delivery checks and human decisions
 
 - [x] 15 **Review queue and conversation cards** — Inspect pending decisions and agent activity, preview a new task and verify a fix in chat. The queue prioritizes risks and blockers, keeps one entry per decision per round and shares confirmation flows with the board.
 - [x] 11 **Live agent status** — Track handoffs, claims and MCP progress. Surface questions, blockers and failed attempts on the dashboard and in chat. An hour of silence while running changes the display to unknown and preserves the claim.
 - [x] 12 **Agent handoff** — Support authorized launch, resume and takeover where the host permits. Preserve sessions, progress, context and evidence. Resolve the previous claim before handing over to prevent concurrent writers.
 
-## P2 · Personal planning and reflection
+### P2 · Personal planning and reflection
 
 - [x] 18 **Task inbox** — Capture ideas through Quick task, chat cards or MCP. Search titles and filter by tag. Assign a project or date or move an item to Planning manually, keeping the original task ID and history.
 - [x] 20 **Personal development statistics** (includes 16) — Summarize completions, late work, review returns and defect fixes by day and week. Derive execution spans, time waiting for human input and review, and return counts from events. Keep waits separate. Execution spans do not measure hours worked. No estimates or remaining effort required.
@@ -33,7 +54,7 @@ See [current responsibilities](docs/guide.md#current-responsibilities) for what 
 - [x] 22 **Calendar scheduling** — Show planned dates and deadlines together. Drag either date to reschedule it independently.
 - [x] 23 **Task dependency graph** — Map parent and child tasks, chains of blockers and critical prerequisites.
 
-## P3 · Automation and development tools
+### P3 · Automation and development tools
 
 - [x] 24 **Worktree links and status** — Show directories, branches, linked tasks and agents in project and task details. Flag shared active checkouts, missing paths, branch changes, uncommitted changes and worktrees retained after completion. Agents create and clean up worktrees externally with authorization and use MCP to record and check links.
 - [x] 25 **Task transitions and agent follow-up** — Move linked defects to verification on completion and back to triage on cancellation. Get macOS alerts for overdue, unblocked, returned and released work. Use `list_follow_ups` for project-scoped context before claiming. People retain acceptance decisions.
@@ -48,7 +69,7 @@ Authorized agents check remote status, perform operations and report results and
   - [ ] 08.7 **Optional read-only Codeup and GitHub sync** — Retrieve reviews, merge status and merge SHAs for linked Codeup MRs and GitHub PRs. Preserve manual records and explain conflicts.
 - [ ] 14 **GitHub status sync** — Reuse PR and merge data from 08.7 and add issue status and CI results to linked tasks.
 
-## Implemented this cycle
+## Features implemented in the previous cycle
 
 - [x] 13 **Compare submissions** — Task details and review cards show replies to returned items, evidence changes, outdated material and open questions. A reviewer can approve and close a defect when a passing check explicitly covers its current revision.
 - [x] 01 **Unified review queue** — Bring together tasks awaiting approval, defects awaiting triage or fix verification, interrupted agent work and pending subtask proposals across projects. After a successful decision, open the next matching item.
@@ -112,3 +133,26 @@ Use the dated results below to distinguish completed checks from outstanding one
 - Backed up the installed app and board, upgraded the local macOS board from schema 18 to 31 and checked all original fields in 12 business tables. Integrity and foreign key checks passed. Codex and Antigravity both launched the installed MCP executable against the desktop database. Codex also read back project and task data.
 - Verified the Chinese calendar legend on macOS and at viewport widths of 390 and 1250 pixels in Chrome. Date dragging, cancellation and editing passed.
 - Manual refresh, detail navigation and returning to the card still need confirmation on this build in Codex and Antigravity. The earlier results cover the previous build.
+
+### 2026-12-15 · Repository refactor and isolated macOS checks
+
+- The local Apple Silicon app passed ad hoc signature and DMG checks. Desktop launch and refresh, bundled MCP stdio tests, 131 Rust tests including the performance case, 16 frontend suites and simulated Chrome card checks passed. The live Codex host was not retested.
+- The previous app’s MCP created a temporary schema 31 board. The new MCP upgraded it to 35 and reopened it. Project and task data and event counts matched. Integrity and foreign key checks passed. The regular board was untouched.
+- Stale views could not overwrite or delete an updated project or rearchive a restored task. Restoring a backup invalidated agent cursors and project versions. An interrupted restore preserved the original cursor identity.
+- MCP exposes 112 tools, including 59 restricted to the app. The performance comparison below predates the new revision checks.
+
+### 2026-12-15 · MCP read performance
+
+Run `cargo test --locked --lib mcp_performance -- --ignored --nocapture` to repeat the check. The temporary macOS database held 20 Ready tasks plus one claimed task with 12 progress updates, then a verification. Figures show before → after. Bytes include both text and structured MCP results. Timings are medians of 51 reads with serialization in the test profile, excluding process transport. SQL counts come from a separate trace of SELECT and WITH statements. Small timing differences may be local noise.
+
+| Operation | Bytes | SQL reads | Median µs |
+| --- | ---: | ---: | ---: |
+| `list_tasks` · Ready | 8,832 → 8,832 | 1 → 1 | 1,528 → 1,468 |
+| `get_task` · in progress | 6,878 → 6,878 | 13 → 11 | 1,766 → 1,667 |
+| `get_resume_context` · full | 2,846 → 2,644 | 12 → 9 | 1,602 → 1,477 |
+| `get_resume_context` · unchanged | 342 → 342 | 12 → 9 | 1,604 → 1,339 |
+| `check_task_changes` · unchanged | 524 → 524 | 5 → 1 | 949 → 837 |
+| `get_task` · in review | 8,510 → 8,510 | 14 → 11 | 1,818 → 1,802 |
+| `check_task_changes` · after submission | 520 → 520 | 5 → 2 | 921 → 913 |
+
+A separate stdio check covered all 112 tools. Instructions fell from 6,751 to 3,770 bytes, descriptions from 18,706 to 14,704 bytes, and the full `tools/list` response from 127,609 to 123,607 bytes.

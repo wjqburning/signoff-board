@@ -93,7 +93,7 @@ Bundles use the host architecture and appear under `target/<rust-target>/<releas
 ### Publish a release
 
 Branch pushes and pull requests run the UI build, Rust checks, tests and MCP
-smoke test on macOS, Windows and Ubuntu. To build and verify the installers
+smoke test on macOS, Windows and Ubuntu. Ubuntu also runs the UI and MCP card tests in Chrome. To build and verify the installers
 without publishing, select **Actions → CI → Run workflow** on a branch.
 These test artifacts are retained for one day.
 
@@ -203,16 +203,15 @@ cargo build --locked --bin signoff-mcp
 python3 scripts/smoke_mcp.py target/debug/signoff-mcp
 ```
 
-Run these additional checks with Node.js 24. They run separately from the current CI workflow.
+Use Node.js 24 and Google Chrome for the frontend checks. The command below runs all
+`scripts/test_*.cjs` suites, then exercises the supplied MCP executable in a simulated card host
+with a temporary database. The executable path is relative to `frontend/`.
 
 ```sh
-node scripts/test_quick_task.cjs
-node scripts/test_timeline.cjs
-node scripts/test_board_snapshot.cjs
-node scripts/test_git_evidence.cjs
+npm --prefix frontend test -- ../target/debug/signoff-mcp
 ```
 
-With Chrome and a resolvable Playwright installation, also run `node scripts/test_views.cjs`, `node scripts/test_calendar.cjs`, `node scripts/test_task_graph.cjs`, `node scripts/test_worktrees.cjs`, `node scripts/test_work_report.cjs`, `node scripts/test_task_transfer.cjs`, and `node scripts/smoke_cards.cjs target/debug/signoff-mcp`. The card test uses a temporary database and a simulated host. [Test real clients separately](TODO.md#verification-requirements).
+Omit the executable to run just the frontend suites. [Verify real clients separately](TODO.md#verification-requirements).
 
 ## License
 

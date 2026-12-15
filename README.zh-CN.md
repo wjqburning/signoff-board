@@ -84,7 +84,7 @@ macOS 的 `bundle` 命令生成应用目录。需要本地 DMG 时，再运行 `
 
 ### 发布版本
 
-推送分支或提交拉取请求时，CI 在 macOS、Windows 和 Ubuntu 上构建界面，运行 Rust 检查、测试和 MCP 冒烟测试。需要试打包时，在 **Actions → CI → Run workflow** 选择分支。试打包会验证安装包，产物保留一天，不会发布。
+推送分支或提交拉取请求时，CI 在 macOS、Windows 和 Ubuntu 上构建界面，运行 Rust 检查、测试和 MCP 冒烟测试。Ubuntu 还会用 Chrome 运行前端和 MCP 卡片测试。需要试打包时，在 **Actions → CI → Run workflow** 选择分支。试打包会验证安装包，产物保留一天，不会发布。
 
 只有推送 `vX.Y.Z` 格式的标签才会触发发布。标签必须与 `Cargo.toml` 中的应用版本一致。升级版本时，请先将版本变更和更新后的 `Cargo.lock` 一起提交，再给通过测试的提交打标签。
 
@@ -174,16 +174,13 @@ cargo build --locked --bin signoff-mcp
 python3 scripts/smoke_mcp.py target/debug/signoff-mcp
 ```
 
-使用 Node.js 24 还可单独运行以下检查。它们不在当前 CI 流程中。
+准备好 Node.js 24 和 Google Chrome 后，运行以下命令。它会执行所有 `scripts/test_*.cjs` 测试，再用模拟宿主和临时数据库验证会话卡片。MCP 可执行文件的路径相对于 `frontend/`。
 
 ```sh
-node scripts/test_quick_task.cjs
-node scripts/test_timeline.cjs
-node scripts/test_board_snapshot.cjs
-node scripts/test_git_evidence.cjs
+npm --prefix frontend test -- ../target/debug/signoff-mcp
 ```
 
-本机如有 Chrome，且 Node 能加载 Playwright，还可运行 `node scripts/test_views.cjs`、`node scripts/test_calendar.cjs`、`node scripts/test_task_graph.cjs`、`node scripts/test_worktrees.cjs`、`node scripts/test_work_report.cjs`、`node scripts/test_task_transfer.cjs` 和 `node scripts/smoke_cards.cjs target/debug/signoff-mcp`。后者使用临时库和模拟宿主，真实客户端的交互仍需[单独验收](TODO.zh-CN.md#验证要求)。
+不传可执行文件时只运行前端测试。真实客户端的交互仍需[单独验收](TODO.zh-CN.md#验证要求)。
 
 ## 许可证
 

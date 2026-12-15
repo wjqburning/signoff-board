@@ -17,7 +17,7 @@ absolute path for both processes to use a separate data file.
 
 ## Upgrade an existing board
 
-**v0.1.0 uses schema 17. v0.2.0 uses schema 31.** Either the desktop app or MCP server can migrate a board on open. To try a development build, set `SIGNOFF_BOARD_DB` for both processes to the same separate absolute path. Use a new path for an empty board. For a migration rehearsal, use a working copy of a backup and keep the original untouched.
+**v0.1.0 uses schema 17. v0.2.0 uses schema 31. The development version uses schema 35.** Either the desktop app or MCP server can migrate a board on open. To try a development build, set `SIGNOFF_BOARD_DB` for both processes to the same separate absolute path. Use a new path for an empty board. For a migration rehearsal, use a working copy of a backup and keep the original untouched.
 
 1. Pause agent writes. Submit or copy important drafts and close other views. Each client upgrades its own local drafts on first open. Older clients may be unable to read the new drafts.
 2. Export current data from **Settings → Backup and restore** in the old app. Verify the backup, quit the app and stop every MCP server using that file. Alternatively use SQLite's backup facility after stopping both processes. Keep the previous binaries and pre-upgrade snapshot.
@@ -90,6 +90,7 @@ restore** copy. The restoring client clears its drafts for this board.
 | --- | --- |
 | SQLite snapshot | Submitted projects, tasks, defects, reviews, Markdown comments, attachments, templates, recurrence rules, Git link paths and delivery records. |
 | Local to the client | Drafts, custom views, theme, language, layout and default agent preferences. Notification settings and cursors live separately in `<database>.notifications.json`. |
+| Local MCP diagnostics | `<database>.mcp-sessions` holds the client name and version, server version, process ID and timestamps. No tool arguments or results are recorded here. A clean exit removes the entry. The next diagnostics check removes entries left by crashed helpers. |
 | Outside the board | Git repositories, worktree contents, external chat transcripts, MR or PR pages, remote test reports and client MCP configuration. Only links, paths or excerpts saved on the board appear in the snapshot. |
 
 Connect only trusted clients. Project and task reads can expose repository paths, notes, comments and delivery details to an agent. Remove credentials and sensitive information before submitting logs or screenshots.
@@ -141,12 +142,16 @@ client's drafts for that board.
 | 29 | Add `pending_agent_launches.is_transfer` and `task_comments.previous_session_url`. Verify unchanged pending and comment counts. Existing flags are 0 and previous links are null. Restore preserves handoff notes and previous session links but clears pending launches. Issue new instructions before claiming. |
 | 30 | Add `task_inbox`. Verify that it starts empty and existing task counts, statuses and projects are unchanged. Check inbox task IDs after same-version restore. |
 | 31 | Add `task_unblocks` and a reverse dependency index. Verify the table starts empty and existing dependencies remain intact. Completing or removing the final prerequisite creates one signal. Reblocking or starting clears it. A same-version restore reinstates the saved signals. |
+| 32 | Add `mcp_audit` and its task index. Verify an empty audit table and unchanged tasks and verification records. No historical attribution is inferred. On an isolated copy, check that an agent write appears under its task and that an identical retry does not duplicate the change. A schema 32 restore replaces audit records with the saved history. |
+| 33 | Add `task_git_links.commits_json` and a repository/branch index. Check that the link count and baselines are unchanged and all snapshots start as NULL. No Git history is read during migration. On an isolated copy, sync a branch, confirm a commit and verify that a schema 33 backup restores the saved HEAD and decisions. |
+| 34 | Add `task_batch_proposals`, an index for pending proposals and a trigger that rejects pending batches when their project is deleted. Check that the table starts empty and existing tasks and subtask proposals are unchanged. On a test copy, restore pending and approved batches from a matching-schema backup. Check that an approved proposal retains its task IDs and cannot be approved again. |
+| 35 | Add the single-row `board_generation` table. Check that it contains one row. A successful restore rotates its token and invalidates previous agent cursors and project edits. A failed restore must leave the token unchanged. |
 
 For integrations crossing schema 18, read and write `context.session_url` and `changes.session_url`. Read `session_linked` on task summaries. The Codex-specific callback still uses `link_codex_session`.
 
 ### Verify an upgrade
 
-Run these read-only checks on the upgraded copy using a SQLite client. A v0.2.0 board should report `31`, then `ok`. The last two queries should return no rows. The final query requires schema 21 or later.
+Run these read-only checks on the upgraded copy using a SQLite client. A development board should report `35`, then `ok`. For v0.2.0 the version is `31`. The last two queries should return no rows. The final query requires schema 21 or later.
 
 ```sql
 PRAGMA user_version;

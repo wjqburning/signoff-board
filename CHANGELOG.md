@@ -2,6 +2,22 @@
 
 **English** · [简体中文](CHANGELOG.zh-CN.md) · [Home](README.md)
 
+## Unreleased
+
+- Stale views can no longer overwrite or delete an updated project or rearchive a restored task. After a backup restore, agents must fetch the full task context again.
+
+- Reduced MCP instructions and tool descriptions. Task details reuse events, change polling skips unchanged streams, and full resume responses omit absent optional sections. Deltas still clear removed values explicitly.
+- Ask an agent to run `check_board_health` for a read-only report of errors, warnings, affected records and suggested actions. Checking a project’s local Git metadata requires separate confirmation.
+- Review an agent’s task batch in chat or the review queue. See the order of work and approve all tasks and dependencies together. Back up the board before upgrading to database schema 35.
+- Sync local commits in task details or with the `sync_commits` action of `task_git`. Review uncertain matches and see linked commits during handoff.
+- Review a handoff from Agent status on the dashboard or in chat. Check the last progress update, blockers, verification results and Git references before confirming a transfer.
+- Inspect agent writes and failures in task details or with `list_mcp_audit`.
+- Pass the previous `resume_cursor` as `since` to `get_resume_context` to read changed fields and new comments without repeating unchanged requirements and review details.
+- Agents can check new comments, requirement changes, review outcomes and assignment changes with `check_task_changes` or by passing `since` to `update_progress`.
+- Resume a known task with the read-only `get_resume_context` tool after a restart or handoff. Check the original claim and review progress, blockers and feedback.
+- Check active MCP connections, client and server versions and recent activity in desktop Settings. The MCP handshake now identifies Signoff MCP and its version.
+- Visible review queue and agent status cards check for changes after a review in clients that allow cross-card messages. Returning to either card also triggers a check.
+
 ## [0.2.0](https://github.com/wjqburning/signoff-board/releases/tag/v0.2.0) · 2026-12-15
 
 Review agent submissions in chat, track deliveries by environment and plan work from the inbox. **Before opening an existing board**, [back up your database and update the desktop app and MCP server together](docs/data.md#upgrade-an-existing-board).
