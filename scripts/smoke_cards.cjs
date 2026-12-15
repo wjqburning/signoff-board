@@ -78,8 +78,10 @@ async function smoke() {
       window.addEventListener("message", async ({data, source}) => {
         const send = obj => source.postMessage({jsonrpc:"2.0", ...obj}, "*");
         if (data.method === "ui/initialize") send({id: data.id, result: {hostContext: {theme: "light"}}});
-        if (data.method === "ui/notifications/initialized") send({method: "ui/notifications/tool-result", params: window.output});
-        if (data.method === "ui/notifications/size-changed") document.querySelector("iframe").height = Math.min(800, data.params.height);
+        const frame = source.frameElement;
+        if (!frame) return;
+        if (data.method === "ui/notifications/initialized") send({method: "ui/notifications/tool-result", params: frame.output ?? window.output});
+        if (data.method === "ui/notifications/size-changed") frame.height = Math.min(800, data.params.height);
         if (data.method === "ui/open-link") {
           window.openedLink = data.params.url;
           send({id: data.id, result: {}});
@@ -411,6 +413,37 @@ async function smoke() {
     assert.deepEqual(errors, []);
     console.log("Inline card smoke passed");
 
+    // Keep the original dashboards mounted while a separate review card submits.
+    const pending = await create("Review across messages", "ready");
+    const reviewClaim = {task_id: pending.id, claim_id: randomUUID()};
+    await call("claim_task", {...reviewClaim, agent: "Smoke"});
+    await call("record_verification", {...reviewClaim, request_id: randomUUID(), verification: {
+      summary: "Ready for review", checks: [{criterion: 1, passed: true, evidence: "Checked"}]}});
+    await page.setViewportSize({width: 1200, height: 900});
+    const messages = await Promise.all([{kind: "queue"}, {kind: "agent_status"}, {kind: "review", id: pending.id}]
+      .map(card => request("tools/call", {name: "show_card", arguments: {card}})));
+    await page.evaluate(([queue, status, review]) => {
+      document.body.replaceChildren(...[queue, status, review, queue].map((output, index) => {
+        const el = Object.assign(document.createElement("iframe"), {src: "/widget", output, id: "message-" + index});
+        el.style.cssText = "position:absolute;width:390px;left:" + (index % 3) * 400 + "px;top:" + (index === 3 ? 1500 : 0) + "px";
+        return el;
+      }));
+    }, messages);
+    const queued = page.frameLocator("#message-0").locator("#queue-review-" + pending.id);
+    const reviewing = page.frameLocator("#message-1").locator('[data-section="review"] [data-task-id="' + pending.id + '"]');
+    const offscreen = page.frameLocator("#message-3").locator("#queue-review-" + pending.id);
+    await Promise.all([queued, reviewing, offscreen].map(item => item.waitFor()));
+    await page.frameLocator("#message-2").getByRole("button", {name: "Approve", exact: true}).click();
+    // Both changes must arrive before the four-second polling interval.
+    await Promise.all([queued, reviewing].map(item => item.waitFor({state: "detached", timeout: 2000})));
+    await page.frameLocator("#message-1").getByText("No tasks awaiting review.").waitFor();
+    assert.equal(await offscreen.count(), 1);
+    await page.locator("#message-3").scrollIntoViewIfNeeded();
+    await offscreen.waitFor({state: "detached", timeout: 2000});
+    assert.equal((await call("get_task", {task_id: pending.id})).task.status, "done");
+    await page.setViewportSize({width: 360, height: 750});
+    console.log("Cross-card review refresh passed");
+
     const transferTask = await create("Transfer in chat", "ready", {session_url: "https://example.com/original"});
     const original = {task_id: transferTask.id, claim_id: randomUUID()};
     await call("claim_task", {...original, agent: "Original"});
@@ -461,9 +494,9 @@ async function smoke() {
     const beforeHiding = polls();
     await page.waitForTimeout(4300);
     assert.equal(polls(), beforeHiding, "Offscreen status cards should stop polling");
-    await page.locator("iframe").evaluate(el => { el.style.marginTop = ""; });
     await call("update_progress", {...claim, request_id: randomUUID(), state: "blocked", note: "**Need staging access**"});
-    await frame.locator('[data-agent-state="blocked"]').waitFor();
+    await page.locator("iframe").evaluate(el => { el.style.marginTop = ""; });
+    await frame.locator('[data-agent-state="blocked"]').waitFor({timeout: 2000});
     await show({kind: "queue"});
     await frame.locator("#queue-blocked-" + both.id).click();
     await frame.locator(".agent-progress strong").filter({hasText: "Need staging access"}).waitFor();

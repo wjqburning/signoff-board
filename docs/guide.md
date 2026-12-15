@@ -779,7 +779,11 @@ Try “Show task #18 as a Signoff card” or “Show today's plan”. The agent 
 | List claimable tasks, excluding blocked work | `{"card":{"kind":"ready"}}` |
 | See project progress, unfinished work, pending defects and overdue tasks | `{"card":{"kind":"project","id":1}}` |
 
-`show_card` is read-only. After creating a task, reporting a defect or submitting evidence, the agent can display a card using the record ID. Cards fetch current data when opened or refreshed. Visible agent status and review queue cards check for board changes every four seconds. Refresh other cards manually. Each review card refers to one submission. Open task details to inspect any newer submission. A person approves or returns the work. Defect conversion can also use the MCP confirmation form below.
+`show_card` is read-only. After creating a task, reporting a defect or submitting evidence, the agent can display a card using the record ID. Cards fetch current data when opened or refreshed.
+
+When you approve or return a task in chat, visible **Review queue** and **Agent status** cards for the same board check for changes immediately if the client allows cards to communicate. They also check when you scroll back to them or return to the conversation. While visible, both cards check every four seconds even if the client isolates messages. Refresh other cards manually.
+
+Each review card refers to one submission. Open task details to inspect any newer submission. A person approves or returns the work. Defect conversion can also use the MCP confirmation form below.
 
 Preview and correct the draft before creating a task in Planning. An identical retry on the same card returns the existing task. A conflicting retry fails. Request a fresh card for another task. A fix verification card is tied to the defect revision. If it changes, open the details and check current evidence before acting.
 
