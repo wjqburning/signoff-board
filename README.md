@@ -9,7 +9,7 @@
 
 Signoff Board is a local task manager for individual developers. Define the goal and acceptance criteria. A coding agent can claim the task through MCP, post progress and submit Markdown evidence. Review the results and approve or return the work, or start and finish tasks yourself. The desktop app and connected MCP clients share a local SQLite board.
 
-[Quick start](#quick-start) · [Connect an agent](#connect-an-agent) · [User guide](docs/guide.md) · [Backups and upgrades](docs/data.md) · [Changelog](CHANGELOG.md) · [Roadmap](TODO.md)
+[Quick start](#quick-start) · [Connect an agent](#connect-an-agent) · [User guide](docs/guide.md) · [Backups and upgrades](docs/data.md) · [Changelog](CHANGELOG.md) · [Roadmap](TODO.md) · [Validate](#validate)
 
 > **[v0.2.0](https://github.com/wjqburning/signoff-board/releases/tag/v0.2.0)** adds multi-client setup, conversation cards, the review queue and Git delivery tracking. See the [changelog](CHANGELOG.md) for details or the [v0.1.0 guide](https://github.com/wjqburning/signoff-board/blob/v0.1.0/docs/guide.md) for the previous release.
 

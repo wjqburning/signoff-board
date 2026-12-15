@@ -9,7 +9,7 @@
 
 验收看板是个人开发者用的本地任务管理工具。你定目标和验收条件，编程 Agent 通过 MCP 领取任务、更新进度、提交 Markdown 证据。你可以逐项核对结果，通过或退回，也可以自己开始和完成任务。桌面应用和接入同一看板的 MCP 客户端共用本机 SQLite 数据库。
 
-[快速开始](#快速开始) · [连接 Agent](#连接-agent) · [使用指南](docs/guide.zh-CN.md) · [备份与升级](docs/data.zh-CN.md) · [更新日志](CHANGELOG.zh-CN.md) · [开发计划](TODO.zh-CN.md)
+[快速开始](#快速开始) · [连接 Agent](#连接-agent) · [使用指南](docs/guide.zh-CN.md) · [备份与升级](docs/data.zh-CN.md) · [更新日志](CHANGELOG.zh-CN.md) · [开发计划](TODO.zh-CN.md) · [验证](#验证)
 
 > **[v0.2.0](https://github.com/wjqburning/signoff-board/releases/tag/v0.2.0)** 新增多客户端配置、会话卡片、待处理中心和 Git 交付跟踪。详情见[更新日志](CHANGELOG.zh-CN.md)。仍在使用旧版时，请查阅 [v0.1.0 指南](https://github.com/wjqburning/signoff-board/blob/v0.1.0/docs/guide.zh-CN.md)。
 
