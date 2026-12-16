@@ -4,7 +4,7 @@
 
 [安装应用](../README.zh-CN.md#快速开始) · [本地数据](data.zh-CN.md) · [Agent 协作流程](#agent-协作流程)
 
-> 本指南适用于 v0.2.0。使用 v0.1.0 安装包时，请查看[该版本指南](https://github.com/wjqburning/signoff-board/blob/v0.1.0/docs/guide.zh-CN.md)。升级前先看[数据说明](data.zh-CN.md#升级已有看板)。
+> 本指南介绍开发版，包含尚未发布的功能。使用安装包时，请查看对应版本的指南（[v0.2.0](https://github.com/wjqburning/signoff-board/blob/v0.2.0/docs/guide.zh-CN.md) 或 [v0.1.0](https://github.com/wjqburning/signoff-board/blob/v0.1.0/docs/guide.zh-CN.md)）。升级前先看[数据说明](data.zh-CN.md#升级已有看板)。
 
 ## 当前分工
 
