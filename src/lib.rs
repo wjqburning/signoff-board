@@ -65,6 +65,7 @@ mod project_setup;
 mod requirements;
 pub use preparation::PrepareTask;
 pub use requirements::AgentTaskEdit;
+pub mod prompts;
 mod search;
 mod source;
 mod tags;
@@ -72,16 +73,19 @@ pub mod task_graph;
 #[cfg(any(feature = "desktop", feature = "mcp"))]
 pub mod transfer;
 mod verification;
+pub mod watchlist;
 pub use verification::{
     CheckOutcome, CriterionResult, DefectRetest, FeedbackResponse, Verification,
 };
 
 pub use attachments::{Attachment, AttachmentChanges, AttachmentContent, SavedAttachment, Upload};
 pub use batch::{BatchAction, BatchResult, BatchTasks, TaskVersion};
-pub use comments::{CommentDraft, CommentReceipt, CommentReference, TaskComment};
+pub use comments::{
+    CommentDraft, CommentReceipt, CommentReference, HandoffStamp, HandoffSummary, TaskComment,
+};
 pub use dashboard::{
     AgentActivity, AgentState, AgentStatus, DashboardGroup, DashboardPages, DashboardSnapshot,
-    PendingCounts, QueueItem, QueueKey, QueueKind, QueueQuery, ReviewQueue,
+    PendingCounts, QueueItem, QueueKey, QueueKind, QueueQuery, RecentTaskEvent, ReviewQueue,
 };
 pub use defects::matching::{DuplicateCandidate, MatchReason};
 pub use defects::{
@@ -635,6 +639,8 @@ pub struct CalendarSnapshot {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TaskDetail {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub handoff_summary: Option<HandoffSummary>,
     pub agent_activity: Option<AgentActivity>,
     pub git_links: Vec<GitLink>,
     pub comments: Page<TaskComment>,
@@ -831,6 +837,15 @@ fn context_field(value: Option<String>, label: &str, max: usize) -> Result<Optio
         .filter(|text| !text.is_empty())
         .map(|text| required(text, label, max))
         .transpose()
+}
+
+fn read_enum<T: serde::de::DeserializeOwned>(
+    row: &rusqlite::Row<'_>,
+    index: usize,
+) -> rusqlite::Result<T> {
+    let text: String = row.get(index)?;
+    let value = serde::de::value::StrDeserializer::<serde::de::value::Error>::new(&text);
+    T::deserialize(value).map_err(|error| column_error(index, error))
 }
 
 fn column_error(

@@ -104,6 +104,8 @@ fn import_is_staged_and_restore_preserves_evidence_and_saves_a_reversible_copy()
         .unwrap();
     let path = dir.path().join(export);
     let bytes = fs::read(&path).unwrap();
+    // Exercise a partial chunk followed by bounded uploads, even as the schema grows.
+    let mut offset = 200;
     db.execute_batch(
         "DELETE FROM task_batch_proposals; DELETE FROM task_git_links; DELETE FROM mcp_audit; DELETE FROM task_templates; DELETE FROM recurrences; DELETE FROM task_comments; DELETE FROM attachments; DELETE FROM task_tags; UPDATE tasks SET title='newer';",
     )
@@ -124,11 +126,29 @@ fn import_is_staged_and_restore_preserves_evidence_and_saves_a_reversible_copy()
     else {
         panic!()
     };
+    let mut token = token;
+    let chunk = 256 * 1024;
+    while bytes.len() - offset > chunk {
+        let BackupReply::Chunk { token: next } = service
+            .run(BackupAction::Import {
+                token: Some(token),
+                offset: offset as u64,
+                data: STANDARD.encode(&bytes[offset..offset + chunk]),
+                last: false,
+                checksum: None,
+            })
+            .unwrap()
+        else {
+            panic!()
+        };
+        token = next;
+        offset += chunk;
+    }
     let BackupReply::Saved { id } = service
         .run(BackupAction::Import {
             token: Some(token),
-            offset: 200,
-            data: STANDARD.encode(&bytes[200..]),
+            offset: offset as u64,
+            data: STANDARD.encode(&bytes[offset..]),
             last: true,
             checksum: Some(checksum(&path).unwrap()),
         })
@@ -499,6 +519,106 @@ fn restore_keeps_transfer_notes_and_expires_the_recipient_token() -> crate::Resu
 }
 
 #[test]
+fn restore_replaces_watchlist_and_invalidates_old_editors() -> crate::Result<()> {
+    use crate::watchlist::{Relation, Stage, WatchAction, WatchFields, WatchQuery};
+    let (_dir, service) = setup();
+    let store = &service.store;
+    let add = |number| {
+        store.update_watchlist(WatchAction::Add {
+            url: format!("https://github.com/example/repo/issues/{number}"),
+            fields: WatchFields {
+                title: "Watch".into(),
+                reason: "Personal".into(),
+                stage: Stage::Watching,
+                relation: Relation::Following,
+                priority: crate::Priority::Normal,
+            },
+        })
+    };
+    let list = || {
+        store.list_watch_items(WatchQuery {
+            page: 1,
+            archived: false,
+            favorites_only: false,
+            focus: None,
+            repository: None,
+            stage: None,
+            relation: None,
+            is_pr: None,
+            query: None,
+        })
+    };
+    add(1)?;
+    let old = list()?.items.remove(0);
+    let snapshot = |id| {
+        let db = store.connect()?;
+        db.execute(
+            "INSERT INTO watch_decisions(watch_id,question,acknowledged_at)
+             VALUES(?1,'Share sample?','2025-01-01T11:00:00Z')",
+            [id],
+        )?;
+        db.execute(
+            "INSERT INTO watch_snapshots(watch_id,title,state,summary,observed_at,agent,checked_at,checked_by,checks,decision_id)
+             VALUES(?1,'Upstream','open','**Evidence**',?2,'Scout',?2,'Scout',json_object('maintainer_reply','none'),last_insert_rowid())",
+            rusqlite::params![id, "2025-01-01T10:00:00Z"],
+        )?;
+        Ok::<_, crate::Error>(())
+    };
+    snapshot(old.id)?;
+    store.connect()?.execute(
+        "INSERT INTO watch_links(watch_id,task_id) SELECT ?1,id FROM tasks",
+        [old.id],
+    )?;
+    let id = manual(&service);
+    store.connect()?.execute("DELETE FROM watch_links", [])?;
+    add(2)?;
+    snapshot(list()?.items[0].id)?;
+    let token = preview(&service, &id);
+    service.run(BackupAction::Restore { token })?;
+    let restored = list()?;
+    assert_eq!(restored.total, 1);
+    assert_eq!(restored.items[0].url, old.url);
+    assert_eq!(restored.items[0].fields.reason, "Personal");
+    assert_eq!(restored.items[0].link_count, 1);
+    let snapshots = store.watch_history(crate::watchlist::HistoryQuery {
+        watch_id: old.id,
+        before_id: None,
+        since_id: None,
+    })?;
+    assert_eq!(snapshots.items.len(), 1);
+    assert_eq!(snapshots.items[0].summary, "**Evidence**");
+    let entry = serde_json::to_value(&snapshots.items[0])?;
+    assert_eq!(entry["checks"]["maintainer_reply"], "none");
+    assert_eq!(entry["decision"]["question"], "Share sample?");
+    assert_eq!(entry["decision"]["acknowledged_at"], "2025-01-01T11:00:00Z");
+    assert_eq!(
+        store
+            .connect()?
+            .query_row("SELECT count(*) FROM pending_watch_decisions", [], |row| {
+                row.get::<_, i64>(0)
+            })?,
+        0
+    );
+    assert_eq!(
+        store
+            .connect()?
+            .query_row("SELECT count(*) FROM watch_snapshots", [], |r| r
+                .get::<_, i64>(0))?,
+        1
+    );
+    assert!(
+        store
+            .update_watchlist(WatchAction::Archive {
+                id: old.id,
+                revision: old.revision,
+                archived: true,
+            })
+            .is_err()
+    );
+    Ok(())
+}
+
+#[test]
 fn restore_keeps_only_inbox_entries_from_the_snapshot() -> crate::Result<()> {
     let (_dir, service) = setup();
     let store = &service.store;
@@ -554,5 +674,39 @@ fn restore_replaces_unblock_signals_with_the_snapshot() -> crate::Result<()> {
                 Ok((r.get::<_, i64>(0)?, r.get::<_, i64>(1)?))
             })?;
     assert_eq!(marker, (first.id, blocker.id));
+    Ok(())
+}
+
+#[test]
+fn restore_keeps_prompt_versions_and_invalidates_old_previews() -> Result<()> {
+    let (_dir, service) = setup();
+    let db = service.store.connect()?;
+    let original: String = db.query_row("SELECT body FROM prompts WHERE id=1", [], |r| r.get(0))?;
+    db.execute(
+        "UPDATE prompts SET body='new {{task.id}}',version=version+1 WHERE id=1",
+        [],
+    )?;
+    let revision: String =
+        db.query_row("SELECT revision FROM prompts WHERE id=1", [], |r| r.get(0))?;
+    let backup = manual(&service);
+    db.execute(
+        "UPDATE prompts SET body='later',version=version+1 WHERE id=1",
+        [],
+    )?;
+    let token = preview(&service, &backup);
+    service.run(BackupAction::Restore { token })?;
+    let (body, restored, version): (String, String, u32) = db.query_row(
+        "SELECT body,revision,version FROM prompts WHERE id=1",
+        [],
+        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+    )?;
+    assert_eq!((body.as_str(), version), ("new {{task.id}}", 3));
+    assert_ne!(restored, revision);
+    let old: String = db.query_row(
+        "SELECT body FROM prompt_history WHERE prompt_id=1 AND version=2",
+        [],
+        |r| r.get(0),
+    )?;
+    assert_eq!(old, original);
     Ok(())
 }

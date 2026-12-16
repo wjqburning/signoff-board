@@ -2,6 +2,7 @@
 mod agent_setup;
 use signoff_board::agents::{self, codex};
 use signoff_board::backups::{BackupAction, BackupReply, Backups};
+use signoff_board::prompts;
 use signoff_board::{
     AttachmentChanges, AttachmentContent, BoardScope, BoardSnapshot, CalendarSnapshot,
     DashboardPages, DashboardSnapshot, DeadlineSnapshot, DefectAction, DefectDraft, DefectQuery,
@@ -61,7 +62,20 @@ fn ui_board_source() -> Result<board_ui::Source, String> {
 }
 
 #[tauri::command(async)]
-fn ui_preview_markdown(source: String) -> Result<board_ui::Source, String> {
+fn ui_record_label(
+    store: State<'_, Store>,
+    target: String,
+) -> Result<board_ui::RecordLabel, String> {
+    board_ui::record_label(&store, &target).map_err(|error| error.to_string())
+}
+
+#[tauri::command(async)]
+fn ui_diagram_source(offset: usize) -> Result<board_ui::DiagramChunk, String> {
+    board_ui::diagram_source(offset).map_err(|error| error.to_string())
+}
+
+#[tauri::command(async)]
+fn ui_preview_markdown(source: String) -> Result<markdown::DraftPreview, String> {
     board_ui::preview_markdown(&source).map_err(|error| error.to_string())
 }
 
@@ -172,6 +186,130 @@ fn ui_calendar_snapshot(
 ) -> Result<CalendarSnapshot, String> {
     store
         .calendar_snapshot(&date, &filters.unwrap_or_default(), pages.unwrap_or(1))
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command(async, rename_all = "snake_case")]
+fn list_prompts(
+    store: State<'_, Store>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<prompts::PromptPage, String> {
+    store
+        .list_prompts(parse_request(&request)?)
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command(async, rename_all = "snake_case")]
+fn get_prompt(
+    store: State<'_, Store>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<prompts::Prompt, String> {
+    store
+        .get_prompt(parse_request(&request)?)
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command(async, rename_all = "snake_case")]
+fn list_prompt_versions(
+    store: State<'_, Store>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<prompts::PromptPage, String> {
+    store
+        .prompt_history(parse_request(&request)?)
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command(async, rename_all = "snake_case")]
+fn render_prompt(
+    store: State<'_, Store>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<prompts::Rendered, String> {
+    store
+        .render_prompt(parse_request(&request)?)
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command(async, rename_all = "snake_case")]
+fn ui_manage_prompt(
+    store: State<'_, Store>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<prompts::Summary, String> {
+    store
+        .manage_prompt(
+            parse_request::<prompts::Change>(&request)?.action,
+            signoff_board::Editor::Human,
+        )
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command(async, rename_all = "snake_case")]
+fn ui_open_prompt_draft(
+    store: State<'_, Store>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<codex::CodexDraftOpened, String> {
+    store
+        .open_prompt_draft(parse_request(&request)?)
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command(async, rename_all = "snake_case")]
+fn ui_list_watch_items(
+    store: State<'_, Store>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<signoff_board::watchlist::WatchPage, String> {
+    store
+        .list_watch_items(parse_request(&request)?)
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command(async, rename_all = "snake_case")]
+fn list_watch_links(
+    store: State<'_, Store>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<signoff_board::watchlist::WatchLinks, String> {
+    store
+        .list_watch_links(parse_request(&request)?)
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command(async, rename_all = "snake_case")]
+fn ui_update_watch_links(
+    store: State<'_, Store>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<signoff_board::watchlist::LinkResult, String> {
+    store
+        .update_watch_links(parse_request(&request)?, signoff_board::Editor::Human)
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command(async, rename_all = "snake_case")]
+fn ui_watch_summary(
+    store: State<'_, Store>,
+    watch_id: i64,
+) -> Result<signoff_board::watchlist::WatchSummary<signoff_board::watchlist::HistoryEntry>, String>
+{
+    store
+        .watch_summary(watch_id)
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command(async, rename_all = "snake_case")]
+fn ui_watch_history(
+    store: State<'_, Store>,
+    request: tauri::ipc::Request<'_>,
+) -> Result<Page<signoff_board::watchlist::HistoryEntry>, String> {
+    signoff_board::watchlist::ui_watch_history(&store, parse_request(&request)?)
+        .map_err(|error| error.to_string())
+}
+
+#[tauri::command(async)]
+fn ui_update_watchlist(
+    store: State<'_, Store>,
+    action: signoff_board::watchlist::WatchAction,
+) -> Result<serde_json::Value, String> {
+    store
+        .update_watchlist(action)
+        .map(|()| serde_json::json!({"ok":true}))
         .map_err(|error| error.to_string())
 }
 
@@ -845,6 +983,8 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             ui_set_window_theme,
             ui_notifications,
             ui_board_source,
+            ui_record_label,
+            ui_diagram_source,
             ui_preview_markdown,
             ui_board_revision,
             ui_board_snapshot,
@@ -854,6 +994,18 @@ pub fn run() -> Result<(), Box<dyn std::error::Error>> {
             ui_today_snapshot,
             ui_week_snapshot,
             ui_calendar_snapshot,
+            list_prompts,
+            get_prompt,
+            list_prompt_versions,
+            render_prompt,
+            ui_manage_prompt,
+            ui_open_prompt_draft,
+            ui_list_watch_items,
+            ui_watch_summary,
+            ui_watch_history,
+            list_watch_links,
+            ui_update_watch_links,
+            ui_update_watchlist,
             ui_list_defects,
             ui_get_defect,
             ui_read_attachment,

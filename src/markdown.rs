@@ -1,7 +1,32 @@
 use pulldown_cmark::{Event, LinkType, Options, Parser, Tag, TagEnd, html};
 use url::Url;
 
+#[cfg(any(feature = "desktop", feature = "mcp"))]
+mod checklist;
+#[cfg(any(feature = "desktop", feature = "mcp"))]
+mod draft;
+#[cfg(any(feature = "desktop", feature = "mcp"))]
+pub(crate) use checklist::{ProgressChecklist, progress_html};
+#[cfg(any(feature = "desktop", feature = "mcp"))]
+pub use draft::{DraftPreview, draft_preview};
+
+pub(crate) fn numbered_criteria(criteria: &[String]) -> String {
+    criteria
+        .iter()
+        .enumerate()
+        .map(|(i, text)| format!("{}. {}", i + 1, text.replace('\n', "\n    ")))
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
 pub fn events(source: &str) -> Vec<Event<'_>> {
+    document_events(source, |_| {})
+}
+
+fn document_events<'a>(
+    source: &'a str,
+    observe: impl FnMut(&(Event<'a>, std::ops::Range<usize>)),
+) -> Vec<Event<'a>> {
     // Artifact references often consist of just a URL, without Markdown delimiters.
     let trimmed = source.trim();
     if !trimmed.contains(char::is_whitespace)
@@ -21,16 +46,45 @@ pub fn events(source: &str) -> Vec<Event<'_>> {
         ];
     }
 
-    parsed_events(source).collect()
+    sanitized(
+        Parser::new_ext(
+            source,
+            options() | Options::ENABLE_GFM | Options::ENABLE_FOOTNOTES,
+        )
+        .into_offset_iter()
+        .inspect(observe)
+        .map(|(event, _)| event),
+    )
+    .collect()
 }
 
 fn parsed_events(source: &str) -> impl Iterator<Item = Event<'_>> {
+    // Excerpts and inline text have no alert headings. Keep the literal label there.
+    sanitized(Parser::new_ext(source, options()))
+}
+
+fn options() -> Options {
+    Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS | Options::ENABLE_TABLES
+}
+
+fn sanitized<'a>(events: impl Iterator<Item = Event<'a>>) -> impl Iterator<Item = Event<'a>> {
+    // Never emit user-supplied ids into the shared document.
+    let mut notes = std::collections::HashMap::new();
+    let mut note_id = move |name: pulldown_cmark::CowStr<'a>| {
+        let next = notes.len() + 1;
+        format!(
+            "sb-note-{}",
+            notes.entry(name.to_lowercase()).or_insert(next)
+        )
+        .into()
+    };
     let mut linked = false;
-    let options =
-        Options::ENABLE_STRIKETHROUGH | Options::ENABLE_TASKLISTS | Options::ENABLE_TABLES;
-    Parser::new_ext(source, options).filter_map(move |event| match event {
-        // Descriptions can come from an Agent. Render raw HTML and image alt text
-        // as text so the widget cannot execute HTML or fetch embedded images.
+    events.filter_map(move |event| match event {
+        Event::FootnoteReference(name) => Some(Event::FootnoteReference(note_id(name))),
+        Event::Start(Tag::FootnoteDefinition(name)) => {
+            Some(Event::Start(Tag::FootnoteDefinition(note_id(name))))
+        }
+        // Never execute embedded HTML or fetch remote images from submitted records.
         Event::Html(value) | Event::InlineHtml(value) => Some(Event::Text(value)),
         Event::Start(Tag::HtmlBlock | Tag::Image { .. })
         | Event::End(TagEnd::HtmlBlock | TagEnd::Image) => None,
@@ -40,7 +94,8 @@ fn parsed_events(source: &str) -> impl Iterator<Item = Event<'_>> {
             title,
             id,
         }) => {
-            let destination = web_link(&dest_url);
+            let destination = web_link(&dest_url)
+                .or_else(|| record_link(&dest_url).map(|_| dest_url.to_string()));
             linked = destination.is_some();
             destination.map(|url| {
                 Event::Start(Tag::Link {
@@ -118,6 +173,24 @@ pub fn to_inline_html(source: &str) -> String {
         }
     }
     result
+}
+
+pub(crate) enum Record {
+    Task,
+    Defect,
+    Attachment,
+}
+
+pub(crate) fn record_link(destination: &str) -> Option<(Record, i64)> {
+    let (kind, raw) = destination.strip_prefix("signoff://")?.split_once('/')?;
+    let id: i64 = raw.parse().ok()?;
+    let kind = match kind {
+        "task" => Record::Task,
+        "defect" => Record::Defect,
+        "attachment" => Record::Attachment,
+        _ => return None,
+    };
+    (id > 0 && id.to_string() == raw).then_some((kind, id))
 }
 
 pub fn web_link(destination: &str) -> Option<String> {

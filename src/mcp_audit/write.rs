@@ -154,6 +154,12 @@ static TRIGGERS: LazyLock<String> = LazyLock::new(|| {
             "title description severity resolution duplicate_of project_id task_id",
         ),
         (
+            "prompts",
+            "prompt",
+            "NULL",
+            "name category project_id tags_json body favorite archived",
+        ),
+        (
             "projects",
             "project",
             "NULL",
@@ -216,6 +222,38 @@ static TRIGGERS: LazyLock<String> = LazyLock::new(|| {
         "NEW.kind",
         "NEW.kind IN ('progress','agent_verification','returned')",
     );
+    trigger(
+        "watch_snapshots",
+        "INSERT",
+        "watch_item",
+        "NEW.watch_id",
+        "NULL",
+        "NEW.agent",
+        "'snapshot'",
+        "1",
+    );
+    trigger(
+        "watch_snapshots",
+        "UPDATE",
+        "watch_item",
+        "NEW.watch_id",
+        "NULL",
+        "NEW.checked_by",
+        "'checked_at'",
+        "NEW.checked_at IS NOT OLD.checked_at",
+    );
+    for (action, row) in [("INSERT", "NEW"), ("DELETE", "OLD")] {
+        trigger(
+            "watch_links",
+            action,
+            "watch_link",
+            &format!("{row}.id"),
+            &format!("{row}.task_id"),
+            "NULL",
+            &format!("CASE WHEN {row}.task_id IS NULL THEN 'defect_id' ELSE 'task_id' END"),
+            "1",
+        );
+    }
     let task_agent = "(SELECT agent FROM tasks WHERE id=NEW.task_id)";
     for (table, resource, id, task, agent) in [
         (

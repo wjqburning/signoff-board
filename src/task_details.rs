@@ -63,10 +63,12 @@ impl Store {
                 )
             })
             .transpose()?;
+        let comments = comments::page(&tx, id, None)?;
         Ok(TaskDetail {
+            handoff_summary: comments::latest_handoff(&tx, &task, Some(&comments))?,
             agent_activity: dashboard::activities(&tx, &[id])?.remove(&id),
             git_links: git_links::list(&tx, id)?,
-            comments: comments::page(&tx, id, None)?,
+            comments,
             recurrence: planning::recurrence::for_task(&tx, id)?,
             proposal: planning::proposal(&tx, id)?,
             attachments: attachments::list(&tx, Some(id), task.defect_id)?,
@@ -84,6 +86,86 @@ impl Store {
             latest_release: latest.released,
             earlier_verifications,
         })
+    }
+
+    /// Read the current verification context without serializing the entire activity feed.
+    #[cfg(feature = "mcp")]
+    pub fn verification_context(&self, id: i64) -> Result<impl serde::Serialize> {
+        #[derive(serde::Serialize)]
+        struct Context {
+            task: Task,
+            relations: crate::TaskRelations,
+            git_links: Vec<crate::GitLink>,
+            active_claim_event_id: Option<i64>,
+            requirements_change: Option<crate::RequirementsChange>,
+            latest_return: Option<ReturnRef>,
+            return_items: Vec<String>,
+            latest_verification: Option<Round>,
+        }
+        #[derive(serde::Serialize)]
+        struct ReturnRef {
+            id: i64,
+        }
+        #[derive(serde::Serialize)]
+        struct Round {
+            id: i64,
+            actor: String,
+            created_at: String,
+            verification: Verification,
+            verification_criteria: Option<Vec<String>>,
+            verification_brief: Option<crate::VerificationBrief>,
+            delivery_environments: Vec<crate::EnvironmentRecord>,
+            delivery_reminders: Vec<crate::ReportReminder>,
+        }
+        let mut db = self.connect()?;
+        let tx = db.transaction()?;
+        let task = task_by_id(&tx, id)?;
+        let claim = active_claim_event_id(&tx, id)?;
+        let latest = LatestEvents::read(&tx, &task, None)?;
+        let latest_verification = latest
+            .verification
+            .map(|event| -> Result<Round> {
+                let delivery_reminders = delivery::reports::reminders(&tx, &task, &event)?;
+                Ok(Round {
+                    id: event.id,
+                    actor: event.actor,
+                    created_at: event.created_at,
+                    verification: event
+                        .verification
+                        .ok_or(Error::Conflict("Missing verification."))?,
+                    verification_criteria: event.verification_criteria,
+                    verification_brief: event.verification_brief,
+                    delivery_environments: event.delivery_environments,
+                    delivery_reminders,
+                })
+            })
+            .transpose()?;
+        Ok(Context {
+            task,
+            relations: task_relations(&tx, id)?,
+            git_links: git_links::list(&tx, id)?,
+            active_claim_event_id: claim,
+            requirements_change: history::latest_change(&tx, claim)?,
+            latest_return: latest
+                .returned
+                .as_ref()
+                .map(|event| ReturnRef { id: event.id }),
+            return_items: verification::return_items(&tx, id, latest.returned.as_ref())?,
+            latest_verification,
+        })
+    }
+
+    #[cfg(feature = "mcp")]
+    pub fn earlier_events(&self, id: i64, before: i64) -> Result<Page<TaskEvent>> {
+        let mut db = self.connect()?;
+        let tx = db.transaction()?;
+        if !tx
+            .prepare("SELECT 1 FROM tasks WHERE id=?1")?
+            .exists([id])?
+        {
+            return Err(Error::NotFound(id));
+        }
+        event_page(&tx, id, Some(before), None, EVENT_PAGE_SIZE)
     }
 
     pub fn verification_history(&self, id: i64, before_event_id: i64) -> Result<Page<TaskEvent>> {

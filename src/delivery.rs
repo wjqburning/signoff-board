@@ -78,7 +78,9 @@ pub struct GitDelivery {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ci: Vec<CiRun>,
     pub push_status: PushStatus,
+    #[serde(default)]
     pub dependencies: Vec<String>,
+    #[serde(default)]
     pub outstanding_issues: Vec<String>,
     /// Optional HTTP(S) Codeup MR or GitHub PR. May be attached later.
     #[serde(skip_serializing_if = "Option::is_none")]

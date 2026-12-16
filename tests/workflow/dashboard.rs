@@ -100,11 +100,16 @@ fn dashboard_counts_every_match_and_pages_each_group_independently() {
     );
     assert_eq!(snapshot.defects.items[0].title, "Defect 4");
     let pages = DashboardPages {
+        recent: true,
         planned: 2,
         defects: 2,
         ..Default::default()
     };
     let next = store.dashboard_snapshot(today, &pages).unwrap();
+    assert!(snapshot.recent.is_empty());
+    assert_eq!(next.recent.len(), 5);
+    assert_eq!(next.recent[0].task_id, tasks[4].id);
+    assert_eq!(next.recent[4].title, "Task 0");
     assert_eq!(next.planned.items.len(), 1);
     assert_eq!(next.planned.items[0].id, tasks[0].id);
     assert_eq!(next.overdue.page, 1);
@@ -244,13 +249,46 @@ fn dashboard_tracks_agent_work_through_review_and_approval() {
     let claim = id();
     store.claim(task.id, "Codex", &claim).unwrap();
     let running = snapshot();
+    assert_eq!(running.running, 1);
+    assert_eq!(running.exceptions, 0);
     assert_eq!(running.agent.total, 1);
     assert_eq!(running.agent.items[0].agent.as_deref(), Some("Codex"));
     assert_eq!(running.review.total, 0);
+    assert!(running.recent.is_empty());
+    store
+        .report_progress(
+            task.id,
+            &claim,
+            &id(),
+            "Which configuration?",
+            signoff_board::ProgressState::WaitingInput,
+        )
+        .unwrap();
+    let question = snapshot();
+    assert_eq!(question.waiting_input, 1);
+    assert_eq!(question.running, 0);
+    assert_eq!(question.exceptions, 0);
     let submitted = store
         .verify(task.id, &claim, &id(), verify(true, true))
         .unwrap();
-    let waiting = snapshot();
+    let overview = || {
+        store
+            .dashboard_snapshot(
+                "2028-02-29",
+                &DashboardPages {
+                    recent: true,
+                    queue: Some(Default::default()),
+                    ..Default::default()
+                },
+            )
+            .unwrap()
+    };
+    let waiting = overview();
+    assert_eq!(waiting.queue.unwrap().group.items[0].id, task.id);
+    assert_eq!(
+        waiting.recent[0].id,
+        submitted.latest_verification_id.unwrap()
+    );
     let pending = || {
         store
             .board_snapshot(
@@ -263,6 +301,7 @@ fn dashboard_tracks_agent_work_through_review_and_approval() {
             .pending
     };
     assert_eq!(pending().review, 1);
+    assert_eq!(waiting.waiting_input, 0);
     assert_eq!(waiting.agent.total, 0);
     assert_eq!(waiting.review.total, 1);
     assert_eq!(waiting.review.items[0].id, task.id);
@@ -275,7 +314,21 @@ fn dashboard_tracks_agent_work_through_review_and_approval() {
             "",
         )
         .unwrap();
-    assert_eq!(snapshot().review.total, 0);
+    assert!(matches!(
+        store.review(
+            task.id,
+            submitted.latest_verification_id.unwrap(),
+            Decision::Approve,
+            "",
+        ),
+        Err(Error::Conflict(_))
+    ));
+    let done = overview();
+    assert_eq!(done.review.total, 0);
+    assert_eq!(done.queue.unwrap().group.total, 0);
+    assert_eq!(done.recent.len(), 5);
+    assert_eq!(done.recent[0].kind, "approved");
+    assert_eq!(done.recent[1].id, submitted.latest_verification_id.unwrap());
     assert_eq!(pending().review, 0);
 }
 
@@ -347,6 +400,7 @@ fn dashboard_only_lists_current_interruptions_and_uses_agent_events_for_progress
         .release_claim(task.id, claim_event, "Lost session")
         .unwrap();
     let released = snapshot();
+    assert_eq!(released.exceptions, 1);
     assert_eq!(released.agent.total, 0);
     assert_eq!(released.interrupted.items[0].id, task.id);
     assert_eq!(released.activity[&task.id].agent, "Codex");

@@ -52,6 +52,7 @@ pub struct DashboardPages {
     pub interrupted: u32,
     pub defects: u32,
     pub queue: Option<QueueQuery>,
+    pub recent: bool,
 }
 
 #[derive(Serialize)]
@@ -89,7 +90,22 @@ pub struct AgentActivity {
 }
 
 #[derive(Serialize)]
+pub struct RecentTaskEvent {
+    pub id: i64,
+    pub task_id: i64,
+    pub title: String,
+    pub kind: String,
+    pub actor: String,
+    pub created_at: String,
+}
+
+#[derive(Serialize)]
 pub struct DashboardSnapshot {
+    pub recent: Vec<RecentTaskEvent>,
+    pub running: i64,
+    pub exceptions: i64,
+    pub waiting_input: i64,
+    pub watch_decisions: i64,
     pub inbox_count: i64,
     pub queue: Option<ReviewQueue>,
     pub tags: Vec<String>,
@@ -138,6 +154,7 @@ pub enum QueueKind {
     Blocked,
     Proposal,
     TaskBatch,
+    Watch,
 }
 
 impl QueueKind {
@@ -156,6 +173,7 @@ impl QueueKind {
             Self::Blocked => "blocked",
             Self::Proposal => "proposal",
             Self::TaskBatch => "task_batch",
+            Self::Watch => "watch",
         }
     }
 }
@@ -234,6 +252,12 @@ fn review_queue(db: &rusqlite::Connection, query: &QueueQuery) -> Result<ReviewQ
             UNION ALL
             SELECT 'task_batch', id, plan_json->>'$[0].draft.title', project_id, id, NULL, agent
               FROM task_batch_proposals WHERE decision IS NULL
+            UNION ALL
+            SELECT 'watch', w.watch_id, w.title, CASE WHEN ?2>0 THEN ?2 END, w.decision_id, '', w.question
+              FROM pending_watch_decisions w
+             WHERE ?2 IS NULL OR (?2=0 AND NOT EXISTS (
+                       SELECT 1 FROM watch_projects p WHERE p.watch_id=w.watch_id))
+                OR EXISTS (SELECT 1 FROM watch_projects p WHERE p.watch_id=w.watch_id AND p.project_id=?2)
         ), filtered AS (
             SELECT *, kind='blocked' OR kind IN ('review','interrupted','proposal') AND
                 EXISTS(SELECT 1 FROM unfinished_task_dependencies WHERE task_id=pending.id) AS blocked
@@ -317,6 +341,9 @@ fn task_group(
 
 #[derive(Serialize)]
 pub struct AgentStatus {
+    pub running: i64,
+    pub exceptions: i64,
+    pub waiting_input: i64,
     pub review: DashboardGroup<TaskSummary>,
     pub interrupted: DashboardGroup<TaskSummary>,
     pub agent: DashboardGroup<TaskSummary>,
@@ -324,11 +351,24 @@ pub struct AgentStatus {
 }
 
 fn agent_status(tx: &rusqlite::Connection, pages: &DashboardPages) -> Result<AgentStatus> {
-    let (review_count, agent_count, interrupted_count) = tx.query_row(
+    let (review_count, agent_count, interrupted_count, running, exceptions, waiting_input) = tx
+        .query_row(
         "SELECT COUNT(*) FILTER (WHERE section='review'), COUNT(*) FILTER (WHERE section='agent'),
-                COUNT(*) FILTER (WHERE section='interrupted') FROM current_agent_activity",
+                COUNT(*) FILTER (WHERE section='interrupted'),
+                COUNT(*) FILTER (WHERE state='running'),
+                COUNT(*) FILTER (WHERE state IN ('failed','blocked','interrupted','unknown')),
+                COUNT(*) FILTER (WHERE state='waiting_input') FROM current_agent_activity",
         [],
-        |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+        |r| {
+            Ok((
+                r.get(0)?,
+                r.get(1)?,
+                r.get(2)?,
+                r.get(3)?,
+                r.get(4)?,
+                r.get(5)?,
+            ))
+        },
     )?;
     let section = |total, page, name: &str, order: &str| {
         task_group(
@@ -364,6 +404,9 @@ fn agent_status(tx: &rusqlite::Connection, pages: &DashboardPages) -> Result<Age
         .collect();
     let activity = activities(tx, &ids)?;
     Ok(AgentStatus {
+        running,
+        exceptions,
+        waiting_input,
         review,
         agent,
         interrupted,
@@ -440,17 +483,46 @@ impl Store {
         validate_calendar_date(&tx, date)?;
         let planned = DuePeriod::PlannedToday.filter();
         let overdue = DuePeriod::Overdue.filter();
-        let (plan_count, overdue_count, defect_count, inbox_count) = tx.query_row(
+        let (plan_count, overdue_count, defect_count, inbox_count, watch_decisions) = tx.query_row(
             &format!("SELECT COUNT(*) FILTER (WHERE {planned}), COUNT(*) FILTER (WHERE {overdue}),
-                    (SELECT COUNT(*) {NEW_DEFECTS}), (SELECT COUNT(*) FROM task_inbox) FROM tasks AS t WHERE t.archived_at IS NULL AND t.status <> 'done'"),
-            named_params! { ":selection": date }, |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?)))?;
+                    (SELECT COUNT(*) {NEW_DEFECTS}), (SELECT COUNT(*) FROM task_inbox),
+                    (SELECT COUNT(*) FROM pending_watch_decisions) FROM tasks AS t WHERE t.archived_at IS NULL AND t.status <> 'done'"),
+            named_params! { ":selection": date }, |r| Ok((r.get(0)?,r.get(1)?,r.get(2)?,r.get(3)?,r.get(4)?)))?;
         let AgentStatus {
+            running,
+            exceptions,
+            waiting_input,
             review,
             agent,
             interrupted,
             activity,
         } = agent_status(&tx, pages)?;
+        // Read the overview and its activity in the same transaction, including completed work.
+        let mut recent = Vec::new();
+        if pages.recent {
+            let mut statement = tx.prepare(
+                "SELECT e.id, e.task_id, t.title, e.kind, e.actor, e.created_at
+                 FROM task_events e JOIN tasks t ON t.id=e.task_id ORDER BY e.id DESC LIMIT 5",
+            )?;
+            recent = statement
+                .query_map([], |row| {
+                    Ok(RecentTaskEvent {
+                        id: row.get(0)?,
+                        task_id: row.get(1)?,
+                        title: row.get(2)?,
+                        kind: row.get(3)?,
+                        actor: row.get(4)?,
+                        created_at: row.get(5)?,
+                    })
+                })?
+                .collect::<rusqlite::Result<Vec<_>>>()?;
+        }
         Ok(DashboardSnapshot {
+            running,
+            exceptions,
+            waiting_input,
+            recent,
+            watch_decisions,
             inbox_count,
             queue: pages
                 .queue

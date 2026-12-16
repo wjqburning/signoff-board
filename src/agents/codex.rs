@@ -3,7 +3,7 @@ use crate::{Error, Result, agents::AgentLaunch, board_ui::BoardLocale};
 #[cfg(feature = "mcp")]
 use crate::{Store, Task};
 #[cfg(any(feature = "desktop", feature = "mcp"))]
-use std::{fmt::Write, path::Path};
+use std::path::Path;
 
 pub fn codex_chat_link(value: &str) -> Option<String> {
     let id = value
@@ -39,6 +39,11 @@ pub(crate) fn codex_chat_url(url: &str, prompt: Option<&str>) -> Result<url::Url
 #[cfg(any(feature = "desktop", feature = "mcp"))]
 pub fn open_codex_chat(url: &str, prompt: Option<&str>) -> Result<CodexDraftOpened> {
     let url = codex_chat_url(url, prompt)?;
+    open_draft_url(&url)
+}
+
+#[cfg(any(feature = "desktop", feature = "mcp"))]
+pub(crate) fn open_draft_url(url: &url::Url) -> Result<CodexDraftOpened> {
     open::that(url.as_str())
         .map_err(|error| Error::Invalid(format!("Could not open the Codex chat: {error}")))
         .map(|()| CodexDraftOpened { opened: true })
@@ -58,12 +63,12 @@ pub(super) fn draft(launch: &AgentLaunch, locale: BoardLocale) -> (String, Strin
             format!(
                 concat!(
                     "Work on Signoff Board task #{} — {}\n\n",
-                    "Read this chat’s UUID from CODEX_THREAD_ID in your command environment. ",
+                    "Read get_task first. Stop unless Ready, unblocked and edit_revision is {}. Read this chat’s UUID from CODEX_THREAD_ID. ",
                     "Call the Signoff Board MCP tool link_codex_session with task_id {}, launch_id {}, and thread_id set to that UUID. ",
                     "Stop if linking fails. Use the task returned by the tool as the current brief. ",
-                    "Then call claim_task with the same launch_id and a fresh claim_id (UUID v4) and record progress and verification there. Before verifying, refresh get_task and check for requirements_change. Include observed files, commits and tests in verification.\n"
+                    "Call claim_task with the same launch_id and a fresh claim_id (UUID v4). Before verification check get_task for requirements_change.\n"
                 ),
-                task.id, task.title, task.id, launch_id
+                task.id, task.title, task.edit_revision, task.id, launch_id
             ),
             "Task description",
             "Acceptance criteria",
@@ -73,12 +78,12 @@ pub(super) fn draft(launch: &AgentLaunch, locale: BoardLocale) -> (String, Strin
             format!(
                 concat!(
                     "处理 Signoff Board 任务 #{}：{}\n\n",
-                    "从命令环境中的 CODEX_THREAD_ID 读取当前会话的 UUID。",
+                    "先调用 get_task，确认待领取、无阻塞且 edit_revision 为 {}，否则停止。用 CODEX_THREAD_ID 读取当前会话的 UUID。",
                     "调用 Signoff Board MCP 工具 link_codex_session，传入 task_id {}、launch_id {}，并将 thread_id 设为这个 UUID。",
                     "如果关联失败，请停止。以工具返回的任务内容为准。",
-                    "然后调用 claim_task，传入同一个 launch_id 和新生成的 UUID v4 作为 claim_id，记录进度并提交验收。验收前重新调用 get_task，核对 requirements_change。提交验收时用 files、commits 和 tests 记录实际改动和测试结果。\n"
+                    "调用 claim_task，沿用 launch_id，并用新的 UUID v4 作为 claim_id。验收前用 get_task 核对 requirements_change。\n"
                 ),
-                task.id, task.title, task.id, launch_id
+                task.id, task.title, task.edit_revision, task.id, launch_id
             ),
             "任务描述",
             "验收条件",
@@ -86,13 +91,11 @@ pub(super) fn draft(launch: &AgentLaunch, locale: BoardLocale) -> (String, Strin
         ),
     };
     let instructions = format!("{instructions}{}\n", super::reporting_instructions(locale));
-    let mut prompt = format!(
-        "{instructions}\n## {description}\n{}\n\n## {criteria}\n",
-        task.description
+    let prompt = format!(
+        "{instructions}\n## {description}\n{}\n\n## {criteria}\n{}\n",
+        task.description,
+        crate::markdown::numbered_criteria(&task.criteria)
     );
-    for (index, criterion) in task.criteria.iter().enumerate() {
-        writeln!(prompt, "{}. {criterion}", index + 1).expect("writing to String is infallible");
-    }
 
     (prompt, format!("{instructions}\n{full_brief}"))
 }
@@ -100,12 +103,21 @@ pub(super) fn draft(launch: &AgentLaunch, locale: BoardLocale) -> (String, Strin
 #[cfg(any(feature = "desktop", feature = "mcp"))]
 pub(crate) fn codex_launch_url(launch: &AgentLaunch, locale: BoardLocale) -> Result<url::Url> {
     let (prompt, short) = draft(launch, locale);
-    let workspace = match launch
+    let repository = launch
         .task
         .project
         .as_ref()
-        .and_then(|project| project.repository.as_deref())
-    {
+        .and_then(|project| project.repository.as_deref());
+    new_draft_url(repository, &prompt, Some(&short))
+}
+
+#[cfg(any(feature = "desktop", feature = "mcp"))]
+pub(crate) fn new_draft_url(
+    repository: Option<&str>,
+    prompt: &str,
+    short: Option<&str>,
+) -> Result<url::Url> {
+    let workspace = match repository {
         Some(repository) if Path::new(repository).is_absolute() => {
             if !Path::new(repository).is_dir() {
                 return Err(Error::Invalid(
@@ -125,10 +137,12 @@ pub(crate) fn codex_launch_url(launch: &AgentLaunch, locale: BoardLocale) -> Res
         url.query_pairs_mut().append_pair("prompt", prompt);
         url
     };
-    let url = with_prompt(&prompt);
+    let url = with_prompt(prompt);
     // System URL launchers limit argument size. The link tool returns the full task.
     if url.as_str().len() > 24 * 1024 {
-        return Ok(with_prompt(&short));
+        return short.map(with_prompt).ok_or(Error::Conflict(
+            "Prompt too long for a Codex draft. Copy it instead.",
+        ));
     }
     Ok(url)
 }

@@ -70,6 +70,8 @@ struct Round {
 
 #[derive(Serialize)]
 struct Details {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    handoff_summary: Option<crate::HandoffSummary>,
     blockers: Vec<TaskReference>,
     git_links: Vec<GitLink>,
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -169,6 +171,11 @@ impl ResumeHistory {
         });
         let step = next_step(&task, agent_activity.as_ref(), &blockers, validated_claim);
         let details = Details {
+            handoff_summary: if position.comment_id == 0 {
+                None
+            } else {
+                crate::comments::latest_handoff(&tx, &task, None)?
+            },
             blockers,
             git_links: git_links::list(&tx, id)?,
             agent_activity,

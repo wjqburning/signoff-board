@@ -133,8 +133,99 @@ fn common_reads() -> Result<()> {
         "summary":"Export passed", "checks":[{"criterion":1,"passed":true,"evidence":"Matched the expected header"}]
     }))?)?;
     measure("get_task review", || store.detail(id, None))?;
+    measure("get_task compact review", || store.verification_context(id))?;
     measure("changes after verification", || {
         store.check_task_changes(id, cursor.clone())
     })?;
+    Ok(())
+}
+
+#[test]
+fn compact_reports_preserve_notices_and_multiline_review() -> Result<()> {
+    use crate::{ProgressState, TaskDraft, TaskEditOptions, TaskSchedule};
+    use serde_json::{json, to_value};
+    let dir = tempfile::tempdir()?;
+    let store = Store::open(dir.path().join("review.db"))?;
+    let uuid = || Uuid::new_v4().to_string();
+    let criteria = vec!["[test] new\nline".into(), "**verify**".into()];
+    let task = store.create("Test", &"a".repeat(8000), criteria.clone())?;
+    let id = task.id;
+    let claim = uuid();
+    let (cursor, _) = ChangeCursor::read(&store, &store.connect()?, id, None)?;
+    store.claim(id, "Agent", &claim)?;
+    let mut sizes = [0; 2];
+    for n in 0..10 {
+        let key = uuid();
+        let report = || {
+            store.report_progress_since(
+                id,
+                &claim,
+                &key,
+                "Testing",
+                ProgressState::Running,
+                (n == 0).then(|| cursor.clone()),
+            )
+        };
+        let full = to_value(report()?)?;
+        let compact = to_value(report()?.compact())?;
+        assert_eq!(compact["changes"], full["changes"]);
+        assert_eq!(compact["edit_revision"], full["edit_revision"]);
+        assert!(compact.get("description").is_none());
+        if n == 0 {
+            assert_eq!(compact["changes"]["notices"][0]["event"], "claimed");
+        }
+        for (bytes, value) in sizes.iter_mut().zip([full, compact]) {
+            *bytes += serde_json::to_vec(&rmcp::model::CallToolResult::structured(value))?.len();
+        }
+    }
+    println!(
+        "10 progress receipts: full {} bytes, compact {} bytes",
+        sizes[0], sizes[1]
+    );
+    assert!(sizes[1] < sizes[0]);
+    let review = store.verify(id,&claim,&uuid(),serde_json::from_value(json!({
+        "summary":"unique round summary", "checks":[{"criteria":[1,2],"outcome":"passed","evidence":"one observation"}]
+    }))?)?;
+    let updated = store.edit_task(
+        id,
+        review.edit_revision,
+        Some(TaskDraft {
+            title: task.title,
+            description: task.description,
+            criteria: criteria.clone(),
+        }),
+        None,
+        task.context,
+        TaskEditOptions {
+            schedule: Some(TaskSchedule {
+                planned_date: Some(Some("2030-05-15".into())),
+                due_date: None,
+            }),
+            ..Default::default()
+        },
+    )?;
+    assert_eq!(updated.status, Status::InReview);
+    assert_eq!(updated.agent, review.agent);
+    assert_eq!(
+        updated.latest_verification_id,
+        review.latest_verification_id
+    );
+    let compact = to_value(store.verification_context(id)?)?;
+    assert_eq!(
+        compact["latest_verification"]["verification_criteria"],
+        json!(criteria)
+    );
+    assert_eq!(
+        compact.to_string().matches("unique round summary").count(),
+        1
+    );
+    assert_eq!(compact.to_string().matches("one observation").count(), 1);
+    let before = review.latest_verification_id.unwrap();
+    let page = store.earlier_events(id, before)?;
+    assert_eq!(
+        to_value(page)?,
+        to_value(store.detail(id, Some(before))?.events)?
+    );
+    assert!(store.earlier_events(id + 1, before).is_err());
     Ok(())
 }

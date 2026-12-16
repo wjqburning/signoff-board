@@ -56,6 +56,26 @@ pub struct ProgressReceipt {
     pub changes: Option<TaskChanges>,
 }
 
+#[cfg(feature = "mcp")]
+impl ProgressReceipt {
+    pub fn compact(self) -> impl Serialize {
+        #[derive(Serialize)]
+        struct Receipt {
+            id: i64,
+            status: Status,
+            edit_revision: i64,
+            #[serde(skip_serializing_if = "Option::is_none")]
+            changes: Option<TaskChanges>,
+        }
+        Receipt {
+            id: self.task.id,
+            status: self.task.status,
+            edit_revision: self.task.edit_revision,
+            changes: self.changes,
+        }
+    }
+}
+
 impl ChangeCursor {
     // Validate each cursor against this task in the same snapshot as the three
     // high-water marks. A valid ID from a different task must never skip work.

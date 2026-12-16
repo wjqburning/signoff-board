@@ -21,7 +21,7 @@ pub(super) fn normalize(tags: Vec<String>) -> Result<Vec<String>> {
             .or_insert_with(|| name.to_owned());
     }
     if names.len() > 20 {
-        return Err(Error::Invalid("A task can have up to 20 tags.".into()));
+        return Err(Error::Invalid("Use up to 20 tags.".into()));
     }
     Ok(names.into_values().collect())
 }

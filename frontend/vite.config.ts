@@ -1,7 +1,10 @@
+import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { defineConfig } from "vite";
 
+const renderer = readFileSync(new URL("./node_modules/mermaid/dist/mermaid.min.js", import.meta.url));
 export default defineConfig({
-  define: { "process.env.NODE_ENV": '"production"' },
+  define: { "process.env.NODE_ENV": '"production"', __MERMAID_HASH__: JSON.stringify(createHash("sha256").update(renderer).digest("hex")) },
   build: {
     minify: true,
     target: ["chrome105", "safari15.4"],
@@ -37,6 +40,8 @@ export default defineConfig({
           "<style>", style.source.replace(/<\/style/gi, "<\\/style"), "</style>",
           "<body><script>", script.code.replace(/<\/script/gi, "<\\/script"), "</script></body></html>",
         ].join("\n");
+        this.emitFile({ type: "asset", fileName: "mermaid.min.js",
+          source: renderer });
         delete bundle[script.fileName];
         delete bundle[style.fileName];
         this.emitFile({ type: "asset", fileName: "board.html", source: html });

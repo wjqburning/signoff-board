@@ -63,9 +63,7 @@ impl DefectStatus {
     }
 
     pub(super) fn read(row: &rusqlite::Row<'_>, index: usize) -> rusqlite::Result<Self> {
-        let status: String = row.get(index)?;
-        let value = serde::de::value::StrDeserializer::<serde::de::value::Error>::new(&status);
-        Self::deserialize(value).map_err(|error| super::column_error(index, error))
+        super::read_enum(row, index)
     }
 }
 

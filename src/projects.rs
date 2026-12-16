@@ -28,6 +28,29 @@ impl Store {
         })
     }
 
+    #[cfg(feature = "mcp")]
+    pub fn project_choices(&self) -> Result<Vec<impl serde::Serialize>> {
+        #[derive(serde::Serialize)]
+        struct Choice {
+            id: i64,
+            name: String,
+            archived: bool,
+        }
+        let db = self.connect()?;
+        let mut statement = db.prepare(&format!(
+            "SELECT p.id, p.name, p.archived FROM projects AS p ORDER BY {PROJECT_ORDER}"
+        ))?;
+        Ok(statement
+            .query_map([], |row| {
+                Ok(Choice {
+                    id: row.get(0)?,
+                    name: row.get(1)?,
+                    archived: row.get(2)?,
+                })
+            })?
+            .collect::<rusqlite::Result<_>>()?)
+    }
+
     pub fn list_projects(&self) -> Result<Vec<Project>> {
         let db = self.connect()?;
         let mut statement = db.prepare(&format!(
@@ -134,6 +157,14 @@ impl Store {
         let mut connection = self.connect()?;
         let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
         project_by_id(&tx, id)?.check_version(expected_updated_at)?;
+        if tx
+            .prepare("SELECT 1 FROM prompts WHERE project_id=?1")?
+            .exists([id])?
+        {
+            return Err(Error::Conflict(
+                "Move this project's prompts, including archived prompts, before deleting the project.",
+            ));
+        }
         expire_project_drafts(&tx, id)?;
         let deleted = tx.execute("DELETE FROM projects WHERE id = ?1", [id])?;
         if deleted == 0 {

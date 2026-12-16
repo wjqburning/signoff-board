@@ -22,13 +22,15 @@ pub enum CriterionResult {
         outcome: CheckOutcome,
         /// Actual observation, or why the check could not run.
         #[serde(default)]
+        #[cfg_attr(feature = "mcp", schemars(!default, length(min = 1)))]
         evidence: String,
     },
-    /// Individual pass/fail result.
+    /// Individual pass/fail result. Prefer criteria with one number for new reports.
     Individual {
         criterion: usize,
         passed: bool,
         #[serde(default)]
+        #[cfg_attr(feature = "mcp", schemars(!default, length(min = 1)))]
         evidence: String,
     },
 }
@@ -87,6 +89,7 @@ pub struct Verification {
     /// Concise Markdown conclusion, including limitations or untested work.
     pub summary: String,
     #[serde(default)]
+    #[cfg_attr(feature = "mcp", schemars(!default, length(min = 1)))]
     pub checks: Vec<CriterionResult>,
     /// Optional commit, PR, branch, report, or artifact references.
     #[serde(default)]

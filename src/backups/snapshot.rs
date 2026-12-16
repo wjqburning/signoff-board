@@ -9,6 +9,8 @@ pub struct Counts {
     tasks: i64,
     defects: i64,
     attachments: i64,
+    watch_items: i64,
+    prompts: i64,
 }
 
 // Only accept standalone SQLite snapshots. A read-only immutable attachment cannot
@@ -43,6 +45,17 @@ fn validate(db: &Connection) -> Result<Counts> {
         || db
             .prepare("PRAGMA incoming.foreign_key_check")?
             .exists([])?
+    {
+        return Err(Error::Conflict("The backup failed its integrity check."));
+    }
+    crate::watchlist::validate_watch_snapshots(db)?;
+    crate::prompts::validate_snapshot(db)?;
+    if db
+        .prepare(
+            "SELECT 1 FROM incoming.watch_snapshots s
+             JOIN incoming.watch_decisions d ON s.decision_id=d.id WHERE s.watch_id<>d.watch_id",
+        )?
+        .exists([])?
     {
         return Err(Error::Conflict("The backup failed its integrity check."));
     }
@@ -166,9 +179,10 @@ fn validate(db: &Connection) -> Result<Counts> {
     }
     Ok(db.query_row(
         "SELECT (SELECT count(*) FROM incoming.projects), (SELECT count(*) FROM incoming.tasks),
-                (SELECT count(*) FROM incoming.defects), (SELECT count(*) FROM incoming.attachments)",
+                (SELECT count(*) FROM incoming.defects), (SELECT count(*) FROM incoming.attachments),
+                (SELECT count(*) FROM incoming.watch_items), (SELECT count(*) FROM incoming.prompts)",
         [], |r| Ok(Counts {
-            projects: r.get(0)?, tasks: r.get(1)?, defects: r.get(2)?, attachments: r.get(3)?,
+            projects: r.get(0)?, tasks: r.get(1)?, defects: r.get(2)?, attachments: r.get(3)?, watch_items: r.get(4)?, prompts: r.get(5)?,
         }),
     )?)
 }
@@ -250,6 +264,14 @@ pub(super) fn restore(
     tx.execute_batch(
         "DELETE FROM main.board_generation;
          INSERT INTO main.board_generation(id) VALUES(1);
+         DELETE FROM main.watch_links;
+         DELETE FROM main.watch_snapshots;
+         DELETE FROM main.watch_decisions;
+         DELETE FROM main.watch_items;
+         INSERT INTO main.watch_items SELECT * FROM incoming.watch_items;
+         INSERT INTO main.watch_decisions SELECT * FROM incoming.watch_decisions;
+         INSERT INTO main.watch_snapshots SELECT * FROM incoming.watch_snapshots;
+         UPDATE main.watch_items SET revision = lower(hex(randomblob(16)));
          DELETE FROM main.mcp_audit;
          INSERT INTO main.mcp_audit SELECT * FROM incoming.mcp_audit;
          DELETE FROM main.pending_agent_launches;
@@ -270,8 +292,13 @@ pub(super) fn restore(
          DELETE FROM main.defects;
          DELETE FROM main.task_events;
          DELETE FROM main.tasks;
+         DELETE FROM main.prompt_history;
+         DELETE FROM main.prompts;
          DELETE FROM main.projects;
          INSERT INTO main.projects SELECT * FROM incoming.projects;
+         INSERT INTO main.prompts SELECT * FROM incoming.prompts;
+         INSERT INTO main.prompt_history SELECT * FROM incoming.prompt_history;
+         UPDATE main.prompts SET revision=lower(hex(randomblob(16)));
          INSERT INTO main.tasks SELECT * FROM incoming.tasks;
          INSERT INTO main.task_git_links SELECT * FROM incoming.task_git_links;
          -- Pending launches belong to the original board state, not the restored one.
@@ -285,6 +312,7 @@ pub(super) fn restore(
          INSERT INTO main.task_tags SELECT * FROM incoming.task_tags;
          INSERT INTO main.task_events SELECT * FROM incoming.task_events;
          INSERT INTO main.defects SELECT * FROM incoming.defects;
+         INSERT INTO main.watch_links SELECT * FROM incoming.watch_links;
          INSERT INTO main.defect_terms SELECT * FROM incoming.defect_terms;
          INSERT INTO main.task_parents SELECT * FROM incoming.task_parents;
          INSERT INTO main.task_dependencies SELECT * FROM incoming.task_dependencies;

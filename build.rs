@@ -1,12 +1,13 @@
 fn main() {
     #[cfg(any(feature = "desktop", feature = "mcp"))]
     {
-        let board = "frontend/dist/board.html";
-        println!("cargo:rerun-if-changed={board}");
-        assert!(
-            std::path::Path::new(board).is_file(),
-            "Build the board UI with npm --prefix frontend ci and npm --prefix frontend run build."
-        );
+        for board in ["frontend/dist/board.html", "frontend/dist/mermaid.min.js"] {
+            println!("cargo:rerun-if-changed={board}");
+            assert!(
+                std::path::Path::new(board).is_file(),
+                "Build the board UI with npm --prefix frontend ci and npm --prefix frontend run build."
+            );
+        }
     }
     #[cfg(feature = "desktop")]
     {

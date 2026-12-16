@@ -29,6 +29,76 @@ pub struct CommentDraft {
     pub files: Vec<Upload>,
 }
 
+#[derive(Deserialize)]
+#[cfg_attr(feature = "mcp", derive(schemars::JsonSchema))]
+#[serde(deny_unknown_fields)]
+pub struct HandoffStamp {
+    pub claim_id: String,
+    pub expected_revision: i64,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct HandoffSummary {
+    pub(crate) comment_id: i64,
+    agent: String,
+    created_at: String,
+    revision: i64,
+    needs_review: bool,
+    pub body: String,
+}
+
+pub(crate) fn latest_handoff(
+    db: &Connection,
+    task: &crate::Task,
+    recent: Option<&Page<TaskComment>>,
+) -> Result<Option<HandoffSummary>> {
+    let summary = |comment_id, agent, created_at, revision, body| HandoffSummary {
+        comment_id,
+        agent,
+        created_at,
+        revision,
+        needs_review: revision != task.edit_revision,
+        body,
+    };
+    // The detail view already read comments newest first in this transaction.
+    if let Some(page) = recent {
+        for comment in &page.items {
+            if let Some(revision) = comment.handoff_revision {
+                let agent = comment
+                    .agent
+                    .clone()
+                    .ok_or(Error::Conflict("Missing handoff author."))?;
+                return Ok(Some(summary(
+                    comment.id,
+                    agent,
+                    comment.created_at.clone(),
+                    revision,
+                    comment.body.clone(),
+                )));
+            }
+        }
+        if page.next_before_id.is_none() {
+            return Ok(None);
+        }
+    }
+    Ok(db
+        .query_row(
+            "SELECT id, agent, created_at, handoff_revision, body FROM task_comments
+         WHERE task_id=?1 AND handoff_revision IS NOT NULL ORDER BY id DESC LIMIT 1",
+            [task.id],
+            |row| {
+                Ok(summary(
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                ))
+            },
+        )
+        .optional()?)
+}
+
 #[derive(Serialize)]
 pub struct CommentReceipt {
     pub id: i64,
@@ -44,6 +114,8 @@ pub struct Quote {
 
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct TaskComment {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub handoff_revision: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub previous_session_url: Option<String>,
     pub id: i64,
@@ -62,7 +134,34 @@ impl Store {
     ) -> Result<CommentReceipt> {
         let mut db = self.connect()?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let receipt = insert(&tx, draft, agent, None)?;
+        let receipt = insert(&tx, draft, agent, None, None)?;
+        tx.commit()?;
+        Ok(receipt)
+    }
+
+    pub fn add_handoff(
+        &self,
+        draft: CommentDraft,
+        agent: &str,
+        stamp: HandoffStamp,
+    ) -> Result<CommentReceipt> {
+        let claim = identifier(&stamp.claim_id)?;
+        let mut db = self.connect()?;
+        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
+        let task = crate::task_by_id(&tx, draft.task_id)?;
+        if crate::require_claim(&tx, &task, &claim)? != agent.trim()
+            || task.status != crate::Status::InProgress
+        {
+            return Err(Error::Conflict(
+                "Only the current claimant can write a handoff.",
+            ));
+        }
+        if task.edit_revision != stamp.expected_revision {
+            return Err(Error::Conflict(
+                "Task changed. Read it again before writing the handoff.",
+            ));
+        }
+        let receipt = insert(&tx, draft, Some(agent), None, Some(task.edit_revision))?;
         tx.commit()?;
         Ok(receipt)
     }
@@ -80,12 +179,36 @@ pub(crate) fn insert(
     draft: CommentDraft,
     agent: Option<&str>,
     previous_session_url: Option<&str>,
+    handoff_revision: Option<i64>,
 ) -> Result<CommentReceipt> {
     let agent = agent
         .map(|name| required(name.trim(), "Agent name", 120))
         .transpose()?;
     let request_id = identifier(&draft.request_id)?;
     let body = required(&draft.body, "Comment", 8000)?;
+    if handoff_revision.is_some() {
+        // Only probe the unique request_id index for possible credentials in this bounded note.
+        let text = format!("{} {}", body, agent.as_deref().unwrap_or_default()).replace('-', "");
+        let candidates: Vec<_> = text
+            .as_bytes()
+            .windows(32)
+            .filter(|bytes| bytes[12] == b'4')
+            .filter_map(|bytes| uuid::Uuid::try_parse_ascii(bytes).ok())
+            .map(|id| id.to_string())
+            .collect();
+        if !candidates.is_empty()
+            && tx.query_row(
+                "SELECT EXISTS(SELECT 1 FROM task_events WHERE kind='claimed'
+             AND request_id IN (SELECT value FROM json_each(?1)))",
+                [serde_json::to_string(&candidates)?],
+                |row| row.get::<_, bool>(0),
+            )?
+        {
+            return Err(Error::Conflict(
+                "Remove claim credentials from the handoff.",
+            ));
+        }
+    }
     let task = draft.task_id;
     let mut hash = Sha256::new();
     hash.update(serde_json::to_vec(&(task, &agent, &body, draft.reference))?);
@@ -97,8 +220,8 @@ pub(crate) fn insert(
     let hash = hash.finalize();
     if let Some((id, matches)) = tx
         .query_row(
-            "SELECT id, request_hash = ?2 AND previous_session_url IS ?3 FROM task_comments WHERE request_id = ?1",
-            params![request_id, &hash[..], previous_session_url],
+            "SELECT id, request_hash = ?2 AND previous_session_url IS ?3 AND handoff_revision IS ?4 FROM task_comments WHERE request_id = ?1",
+            params![request_id, &hash[..], previous_session_url, handoff_revision],
             |row| Ok((row.get(0)?, row.get::<_, bool>(1)?)),
         )
         .optional()?
@@ -121,12 +244,12 @@ pub(crate) fn insert(
         None => (None, None, None),
     };
     let written = tx.execute(
-        &format!("INSERT INTO task_comments(task_id,agent,body,created_at,request_id,request_hash,event_id,edit_id,reply_id,previous_session_url)
-            SELECT ?1,?2,?3,{NOW},?4,?5,?6,?7,?8,?9
+        &format!("INSERT INTO task_comments(task_id,agent,body,created_at,request_id,request_hash,event_id,edit_id,reply_id,previous_session_url,handoff_revision)
+            SELECT ?1,?2,?3,{NOW},?4,?5,?6,?7,?8,?9,?10
             WHERE (?6 IS NULL OR EXISTS(SELECT 1 FROM task_events WHERE task_id=?1 AND id=?6))
               AND (?7 IS NULL OR EXISTS(SELECT 1 FROM edit_history WHERE task_id=?1 AND id=?7))
               AND (?8 IS NULL OR EXISTS(SELECT 1 FROM task_comments WHERE task_id=?1 AND id=?8))"),
-        params![task, agent, body, request_id, &hash[..], event, edit, reply, previous_session_url],
+        params![task, agent, body, request_id, &hash[..], event, edit, reply, previous_session_url, handoff_revision],
     )?;
     if written == 0 {
         return Err(Error::Conflict("Reference not found on this task."));
@@ -160,7 +283,7 @@ pub(crate) fn page(db: &Connection, task: i64, before: Option<i64>) -> Result<Pa
                 substr(coalesce(nullif(e.note,''),e.kind,
                     json_extract(h.changes_json,'$[0].field') || ': ' ||
                     substr(json_extract(h.changes_json,'$[0].before'),1,90) || ' → ' ||
-                    substr(json_extract(h.changes_json,'$[0].after'),1,90),r.body),1,240),c.previous_session_url
+                    substr(json_extract(h.changes_json,'$[0].after'),1,90),r.body),1,240),c.previous_session_url,c.handoff_revision
          FROM task_comments c
          LEFT JOIN task_events e ON e.id=c.event_id AND e.task_id=c.task_id
          LEFT JOIN edit_history h ON h.id=c.edit_id AND h.task_id=c.task_id
@@ -186,6 +309,7 @@ pub(crate) fn page(db: &Connection, task: i64, before: Option<i64>) -> Result<Pa
             };
             Ok(TaskComment {
                 previous_session_url: row.get(10)?,
+                handoff_revision: row.get(11)?,
                 id: row.get(0)?,
                 agent: row.get(1)?,
                 created_at: row.get(2)?,

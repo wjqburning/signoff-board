@@ -39,6 +39,13 @@ const MIGRATIONS: &[&str] = &[
     include_str!("migrations/033-git-commits.sql"),
     include_str!("migrations/034-task-batches.sql"),
     include_str!("migrations/035-board-generation.sql"),
+    include_str!("migrations/036-watchlist.sql"),
+    include_str!("migrations/037-watch-snapshots.sql"),
+    include_str!("migrations/038-watch-links.sql"),
+    include_str!("migrations/039-remote-checks.sql"),
+    include_str!("migrations/040-watch-decisions.sql"),
+    include_str!("migrations/041-prompts.sql"),
+    include_str!("migrations/042-agent-handoffs.sql"),
 ];
 pub(super) const SCHEMA_VERSION: i64 = MIGRATIONS.len() as i64;
 
@@ -251,6 +258,106 @@ mod tests {
         tx.commit()?;
         db.pragma_update(None, "foreign_keys", true)?;
         Ok(db)
+    }
+
+    #[test]
+    fn handoff_upgrade_versions_only_untouched_starters() -> Result<()> {
+        let mut db = legacy_database(41)?;
+        db.execute_batch("UPDATE prompts SET body='My prompt', version=2,author='Human' WHERE id=1;
+            UPDATE prompts SET archived=1 WHERE id=2;
+            UPDATE prompts SET favorite=1 WHERE id=3;
+            INSERT INTO prompts(name,category,tags_json,body,author) VALUES('Local','开发','[]','Local body','Human');")?;
+        let old: String = db.query_row("SELECT body FROM prompts WHERE id=3", [], |r| r.get(0))?;
+        apply(&mut db)?;
+        apply(&mut db)?;
+        let count: i64 = db.query_row(
+            "SELECT count(*) FROM prompts WHERE author='Signoff Board' AND version=2",
+            [],
+            |r| r.get(0),
+        )?;
+        assert_eq!(count, 17);
+        for sql in [
+            "SELECT 1 FROM prompts WHERE id=1 AND version=2 AND body='My prompt'",
+            "SELECT 1 FROM prompts WHERE id=2 AND archived=1 AND version=1",
+            "SELECT 1 FROM prompts WHERE id=3 AND favorite=1 AND body LIKE '%handoff%'",
+            "SELECT 1 FROM prompts WHERE name='Local' AND version=1 AND body='Local body'",
+        ] {
+            assert!(db.prepare(sql)?.exists([])?);
+        }
+        assert!(
+            db.prepare("SELECT 1 FROM prompt_history WHERE prompt_id=3 AND version=1 AND body=?1")?
+                .exists([old])?
+        );
+        Ok(())
+    }
+
+    #[test]
+    fn watchlist_upgrade_keeps_existing_sources_out_of_the_watchlist() -> Result<()> {
+        let mut db = legacy_database(35)?;
+        let url = "https://github.com/example/repo/issues/123";
+        db.execute(
+            "INSERT INTO tasks(title,description,criteria_json,status,source_url,created_at,updated_at)
+             VALUES ('Existing','','[]','planned',?1,'now','now')",
+            [url],
+        )?;
+        apply(&mut db)?;
+        apply(&mut db)?;
+        assert_eq!(
+            db.query_row("SELECT source_url FROM tasks", [], |row| {
+                row.get::<_, String>(0)
+            })?,
+            url
+        );
+        assert!(!db.prepare("SELECT 1 FROM watch_items")?.exists([])?);
+        Ok(())
+    }
+
+    #[test]
+    fn remote_checks_keep_github_ids_links_and_history() -> Result<()> {
+        let mut db = legacy_database(38)?;
+        db.execute_batch(
+            "INSERT INTO watch_items(id,repository,number,is_pr,title,stage,relation,priority,reason)
+             VALUES (11,'org/backend',10,1,'My PR','working','author',2,'Test');
+             INSERT INTO watch_snapshots(watch_id,title,state,summary,observed_at,agent,checked_at,checked_by)
+             VALUES (11,'Old PR','open','Evidence','2025-01-01T00:00:00Z','Scout','2025-01-01T00:00:00Z','Scout');
+             INSERT INTO defects(title,description,created_at) VALUES('Test','','now');
+             INSERT INTO watch_links(watch_id,defect_id) VALUES(11,last_insert_rowid());"
+        )?;
+        apply(&mut db)?;
+        apply(&mut db)?;
+        assert!(
+            db.prepare(
+                "SELECT 1 FROM watch_items w JOIN watch_snapshots s ON s.watch_id=w.id
+             JOIN watch_links l ON l.watch_id=w.id WHERE w.id=11 AND w.provider='github'
+             AND w.stage='working' AND s.summary='Evidence' AND s.checks='{}' AND s.decision_id IS NULL"
+            )?
+            .exists([])?
+        );
+        assert!(!db.prepare("SELECT 1 FROM watch_decisions")?.exists([])?);
+        db.execute(
+            "INSERT INTO watch_items(provider,repository,number,is_pr,title,stage,relation,priority,reason)
+             VALUES ('codeup','org/backend',10,1,'MR','working','author',2,'Test')", [],
+        )?;
+        assert!(db.last_insert_rowid() > 11);
+        Ok(())
+    }
+
+    #[test]
+    fn watch_snapshot_upgrade_preserves_personal_records_without_inventing_checks() -> Result<()> {
+        let mut db = legacy_database(36)?;
+        db.execute(
+            "INSERT INTO watch_items(repository,number,is_pr,title,stage,relation,priority,reason,favorite,archived,revision)
+             VALUES ('org/repo',7,1,'Mine','waiting','author',2,'Review',1,1,'original')",
+            [],
+        )?;
+        apply(&mut db)?;
+        apply(&mut db)?;
+        assert!(db.prepare(
+            "SELECT 1 FROM watch_items WHERE title='Mine' AND stage='waiting' AND relation='author'
+             AND priority=2 AND reason='Review' AND favorite=1 AND archived=1 AND revision='original'"
+        )?.exists([])?);
+        assert!(!db.prepare("SELECT 1 FROM watch_snapshots")?.exists([])?);
+        Ok(())
     }
 
     #[test]

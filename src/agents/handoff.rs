@@ -216,6 +216,7 @@ pub fn transfer_agent_task(store: &Store, transfer: Transfer) -> Result<Transfer
         },
         None,
         task.context.session_url.as_deref(),
+        None,
     )?;
     let launch_id = uuid::Uuid::new_v4().to_string();
     tx.execute(

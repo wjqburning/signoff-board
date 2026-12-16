@@ -272,6 +272,8 @@ struct DeliveryNotes {
 
 #[derive(Serialize)]
 pub struct BoardTaskDetail {
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub handoff_summary: Option<crate::HandoffSummary>,
     pub agent_activity: Option<crate::AgentActivity>,
     pub worktree_shortcuts: bool,
     pub git_links: Vec<crate::GitLink>,
@@ -307,6 +309,8 @@ pub struct BoardTaskDetail {
 #[derive(Serialize)]
 pub struct BoardEvent {
     #[serde(skip_serializing_if = "Option::is_none")]
+    checklist: Option<markdown::ProgressChecklist>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     verification_outcome: Option<crate::CheckOutcome>,
     #[serde(flatten)]
     event: TaskEvent,
@@ -334,11 +338,49 @@ pub struct PrerequisiteChoices {
     pub items: Vec<TaskReference>,
 }
 
-pub fn preview_markdown(source: &str) -> Result<Source> {
-    let source = crate::optional(source, "Markdown preview", 16_000)?;
-    Ok(Source {
-        html: markdown::to_html(&source),
+#[derive(Serialize)]
+pub struct RecordLabel {
+    label: Option<String>,
+}
+
+pub fn record_label(store: &Store, target: &str) -> Result<RecordLabel> {
+    let (kind, id) = markdown::record_link(target)
+        .ok_or_else(|| Error::Invalid("Invalid record reference.".into()))?;
+    let sql = match kind {
+        markdown::Record::Task => "SELECT title FROM tasks WHERE id=?1",
+        markdown::Record::Defect => "SELECT title FROM defects WHERE id=?1",
+        markdown::Record::Attachment => "SELECT name FROM attachments WHERE id=?1",
+    };
+    Ok(RecordLabel {
+        label: store
+            .connect()?
+            .query_row(sql, [id], |row| row.get(0))
+            .optional()?,
     })
+}
+
+#[derive(Serialize)]
+pub struct DiagramChunk {
+    script: &'static str,
+    next_offset: Option<usize>,
+}
+
+// Keep the renderer out of normal board loads and below host response limits.
+pub fn diagram_source(offset: usize) -> Result<DiagramChunk> {
+    static SCRIPT: &str = include_str!("../frontend/dist/mermaid.min.js");
+    if offset >= SCRIPT.len() || !SCRIPT.is_char_boundary(offset) {
+        return Err(Error::Invalid("Invalid diagram offset.".into()));
+    }
+    let end = SCRIPT.floor_char_boundary(offset + 192 * 1024);
+    Ok(DiagramChunk {
+        script: &SCRIPT[offset..end],
+        next_offset: (end < SCRIPT.len()).then_some(end),
+    })
+}
+
+pub fn preview_markdown(source: &str) -> Result<markdown::DraftPreview> {
+    let source = crate::optional(source, "Markdown preview", 16_000)?;
+    Ok(markdown::draft_preview(&source))
 }
 
 #[derive(Serialize)]
@@ -586,6 +628,7 @@ pub fn task_detail(
     verification_pages: Option<u16>,
 ) -> Result<BoardTaskDetail> {
     let TaskDetail {
+        mut handoff_summary,
         agent_activity,
         git_links,
         comments,
@@ -629,13 +672,40 @@ pub fn task_detail(
         .flat_map(|p| &p.children)
         .map(|child| ProposalText::from(&child.draft))
         .collect();
+    // Only the first page knows which progress update is current. A later
+    // verification may have pushed that update out of the visible timeline.
+    let mut claim = active_claim_event_id.filter(|_| before_event_id.is_none());
+    let mut activity = |event: TaskEvent| {
+        if event.kind == "progress" && claim.take().is_some_and(|id| event.id > id) {
+            let (note, checklist) = markdown::progress_html(&event.note);
+            render_with_note(event, note, checklist)
+        } else {
+            render_event(event)
+        }
+    };
+    let events = Page {
+        items: events.items.into_iter().map(&mut activity).collect(),
+        next_before_id: events.next_before_id,
+    };
+    let comments = render_comments(comments);
+    if let Some(summary) = &mut handoff_summary {
+        summary.body = comments
+            .items
+            .iter()
+            .find(|comment| comment.id == summary.comment_id)
+            .map_or_else(
+                || markdown::to_html(&summary.body),
+                |comment| comment.body.clone(),
+            );
+    }
     Ok(BoardTaskDetail {
+        handoff_summary,
         agent_activity,
         project_notes_html,
         proposal_html,
         worktree_shortcuts: cfg!(target_os = "macos"),
         git_links,
-        comments: render_comments(comments),
+        comments,
         recurrence,
         proposal,
         attachments,
@@ -643,8 +713,8 @@ pub fn task_detail(
         relations,
         raw_description,
         criteria_html,
-        events: render_event_page(events),
-        earlier_progress: earlier_progress.map(render_event),
+        events,
+        earlier_progress: earlier_progress.map(activity),
         latest_verification: latest_verification.map(render_event),
         return_items: render_entries(&return_items),
         comparison,
@@ -687,7 +757,13 @@ fn render_event_page(page: Page<TaskEvent>) -> Page<BoardEvent> {
 fn render_criteria(criteria: &[String]) -> Vec<String> {
     criteria
         .iter()
-        .map(|text| markdown::to_inline_html(text))
+        .map(|text| {
+            if text.contains(['\n', '\r']) {
+                markdown::to_html(text)
+            } else {
+                markdown::to_inline_html(text)
+            }
+        })
         .collect()
 }
 
@@ -698,12 +774,21 @@ fn render_entries(entries: &[String]) -> Vec<String> {
         .collect()
 }
 
-fn render_event(mut event: TaskEvent) -> BoardEvent {
+fn render_event(event: TaskEvent) -> BoardEvent {
+    let note = markdown::to_html(&event.note);
+    render_with_note(event, note, None)
+}
+
+fn render_with_note(
+    mut event: TaskEvent,
+    note: String,
+    checklist: Option<markdown::ProgressChecklist>,
+) -> BoardEvent {
     let verification_description_html = event
         .verification_brief
         .as_ref()
         .map(|brief| markdown::to_html(&brief.description));
-    event.note = markdown::to_html(&event.note);
+    event.note = note;
     for observation in &mut event.environment_observations {
         if let Some(evidence) = &mut observation.update.evidence {
             *evidence = markdown::to_html(evidence);
@@ -736,6 +821,7 @@ fn render_event(mut event: TaskEvent) -> BoardEvent {
     }
     let verification_criteria_html = event.verification_criteria.as_deref().map(render_criteria);
     BoardEvent {
+        checklist,
         verification_outcome: event
             .verification
             .as_ref()
@@ -835,6 +921,22 @@ mod tests {
     }
 
     #[test]
+    fn multiline_criteria_keep_one_number_and_safe_markdown() {
+        let items = vec![
+            "**first**\n\n- test\n- <script>bad()</script>".into(),
+            "next".into(),
+        ];
+        let html = super::render_criteria(&items);
+        assert_eq!(html.len(), 2);
+        assert!(html[0].contains("<ul>"));
+        assert!(!html[0].contains("<script>"));
+        assert_eq!(
+            crate::markdown::numbered_criteria(&items),
+            "1. **first**\n    \n    - test\n    - <script>bad()</script>\n2. next"
+        );
+    }
+
+    #[test]
     fn codex_draft_prefills_the_task_and_links_the_chat_once() {
         let directory = tempfile::tempdir().unwrap();
         let database = directory.path().join("board.sqlite3");
@@ -876,6 +978,10 @@ mod tests {
         assert_eq!(query["path"], directory.path().to_str().unwrap());
         assert!(query["prompt"].contains(&draft.description));
         assert!(query["prompt"].contains("1. 检查 ✅\n2. Check every result"));
+        let prompt = &query["prompt"];
+        assert!(prompt.contains(&format!("edit_revision is {}", task.edit_revision)));
+        assert!(prompt.find("get_task").unwrap() < prompt.find("link_codex_session").unwrap());
+        assert!(!prompt.contains("patch_delivery_environments"));
         assert!(query["prompt"].contains(&launch.launch_id));
         let chinese = codex_launch_url(&launch, BoardLocale::Chinese).unwrap();
         let chinese: HashMap<_, _> = chinese.query_pairs().collect();
