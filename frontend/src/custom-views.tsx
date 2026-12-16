@@ -1,8 +1,9 @@
-import { useContext, useEffect, useRef, useState } from "react";
+import { useContext, useEffect, useRef, useState, type Ref } from "react";
+import { createPortal } from "react-dom";
 import { errorMessage } from "./contract";
 import { LocalBoardScope } from "./drafts";
 import { useI18n } from "./i18n";
-import { BookmarkIcon, PinIcon } from "./icons";
+import { BookmarkIcon, CloseIcon, PinIcon } from "./icons";
 import { openViews, sameTarget, transactViews, type SavedView, type ViewChange, type ViewTarget } from "./saved-views";
 
 const labels = {
@@ -10,7 +11,8 @@ const labels = {
   defects: "Defects", queue: "Review queue", "project-detail": "Project details",
 } as const;
 
-export function CustomViews({ target, disabled, onApply }: {
+export function CustomViews({ target, disabled, onApply, toggleRef }: {
+  toggleRef: Ref<HTMLButtonElement>;
   target: ViewTarget | null;
   disabled: boolean;
   onApply: (target: ViewTarget) => void;
@@ -18,14 +20,13 @@ export function CustomViews({ target, disabled, onApply }: {
   const { t, diagnostic } = useI18n();
   const scope = useContext(LocalBoardScope);
   const [views, setViews] = useState<SavedView[]>([]);
-  const [open, setOpen] = useState(false);
+  const manager = useRef<HTMLDialogElement>(null);
   const [pending, setPending] = useState(false);
   const [error, setError] = useState("");
   const [name, setName] = useState("");
   const [editing, setEditing] = useState<number>();
   const [deleting, setDeleting] = useState<number>();
   const [database, setDatabase] = useState<IDBDatabase>();
-  const toggle = useRef<HTMLButtonElement>(null);
   const input = useRef<HTMLInputElement>(null);
 
   useEffect(() => {
@@ -59,8 +60,7 @@ export function CustomViews({ target, disabled, onApply }: {
 
   function close() {
     reset();
-    setOpen(false);
-    toggle.current?.focus();
+    manager.current?.close();
   }
 
   async function change(change: ViewChange) {
@@ -85,26 +85,27 @@ export function CustomViews({ target, disabled, onApply }: {
 
   const active = (view: SavedView) => !!target && sameTarget(target, view.target);
   const busy = disabled || pending;
-  return <div className="custom-views" onKeyDown={event => {
-    if (open && event.key === "Escape" && !event.nativeEvent.isComposing) {
-      event.preventDefault();
-      close();
-    }
-  }}>
+  return <div className="custom-views">
     <nav aria-label={t("Custom views")} className="view-shortcuts">
-      <button ref={toggle} type="button" className="board-view-button" disabled={busy}
-        aria-controls="view-manager" aria-expanded={open} onClick={() => open ? close() : setOpen(true)}>
-        <BookmarkIcon />{t("Custom views")}
+      <button ref={toggleRef} type="button" className="board-view-button" disabled={busy}
+        aria-controls="view-manager" aria-haspopup="dialog" aria-label={t("Custom views")} title={t("Custom views")}
+        onClick={() => { manager.current?.showModal(); input.current?.focus(); }}>
+        <BookmarkIcon /><span>{t("Custom views")}</span>
       </button>
       <div className="pinned-views">
         {views.filter(view => view.pinned).map(view =>
           <button key={view.id} type="button" className="board-view-button" disabled={busy}
-            title={view.name} aria-pressed={active(view)} onClick={() => apply(view)}>
+            title={view.name} aria-label={view.name} aria-pressed={active(view)} onClick={() => apply(view)}>
             <PinIcon /><span>{view.name}</span>
           </button>)}
       </div>
     </nav>
-    {open && <section id="view-manager" aria-label={t("Manage views")}>
+    {createPortal(<dialog ref={manager} id="view-manager" aria-label={t("Manage views")} onCancel={reset}
+      onKeyDown={event => event.stopPropagation()}>
+      <div className="view-manager-heading">
+        <h2>{t("Manage views")}</h2>
+        <button type="button" className="icon-button" aria-label={t("Close")} onClick={close}><CloseIcon /></button>
+      </div>
       {(target || editing !== undefined) ? <form className="view-save" onSubmit={event => {
         event.preventDefault();
         if (!name.trim() || busy) return;
@@ -112,7 +113,7 @@ export function CustomViews({ target, disabled, onApply }: {
         else if (target) void change({ action: "create", name, target });
       }}>
         <label className="field">{t("View name")}
-          <input autoFocus ref={input} required maxLength={64} value={name} disabled={busy}
+          <input ref={input} required maxLength={64} value={name} disabled={busy}
             onChange={event => setName(event.target.value)} />
         </label>
         {editing === undefined && target && <span className="muted">{t(labels[target.scope])}</span>}
@@ -153,6 +154,6 @@ export function CustomViews({ target, disabled, onApply }: {
             onClick={() => setDeleting(view.id)}>{t("Delete")}</button>
         </>}
       </div>)}
-    </section>}
+    </dialog>, document.body)}
   </div>;
 }

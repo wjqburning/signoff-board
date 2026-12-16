@@ -2,6 +2,17 @@ import { useEffect, useRef, type ReactNode, type Ref } from "react";
 import { ChevronDownIcon, RefreshIcon } from "./icons";
 import { useI18n } from "./i18n";
 
+export function EmptyState({ children }: { children: ReactNode }) {
+  return <p className="lane-empty" role="status">{children}</p>;
+}
+
+export function PageError({ message, retry }: { message: string; retry?: () => void }) {
+  const { t, diagnostic } = useI18n();
+  return <p role="alert" className="error board-error">{diagnostic(message)}
+    {retry && <button type="button" onClick={retry}>{t("Retry")}</button>}
+  </p>;
+}
+
 export function CardFrame({ title, refresh, pending, children }: {
   title: string; refresh: () => Promise<void>; pending: boolean; children: ReactNode;
 }) {
@@ -40,7 +51,7 @@ export function AppPage({ id, title, label, titleRef, titleAside, meta, actions,
       const button = backButton.current;
       // Pages can stay mounted with their drafts while a different page is visible.
       if (!button?.isConnected || button.disabled || button.closest("[hidden], [inert]") ||
-        document.querySelector(".choice-menu")) return;
+        document.querySelector(".choice-menu, dialog[open]")) return;
 
       event.preventDefault();
       button.click();

@@ -1,4 +1,6 @@
 import { createContext, useContext, useEffect, useState, type ReactNode } from "react";
+import { prompts } from "./zh-CN/prompts";
+import { watchlist } from "./zh-CN/watchlist";
 import { common } from "./zh-CN/common";
 import { settings } from "./zh-CN/settings";
 import { defects } from "./zh-CN/defects";
@@ -15,6 +17,8 @@ const languageKey = "signoff-board.language";
 
 const chinese = {
   ...common,
+  ...watchlist,
+  ...prompts,
   ...settings,
   ...defects,
   ...dashboard,

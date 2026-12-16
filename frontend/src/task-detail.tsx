@@ -13,9 +13,10 @@ import {
   ArchiveTaskButtons, ArchiveTaskConfirmation, CancelTask, ReleaseClaim, TransferAgent,
   type ArchiveSelection,
 } from "./detail-action";
-import { AppPage } from "./page";
+import { RecordPage } from "./record-page";
 import { TaskGitLinks } from "./task-git-links";
 import { TaskPlanning } from "./task-planning";
+import { LinkedWatches } from "./watch-links";
 import { TaskRelationships } from "./task-relationships";
 import { useI18n } from "./i18n";
 import { CloseIcon, EditIcon, PlayIcon, ReturnIcon, UndoIcon } from "./icons";
@@ -97,7 +98,7 @@ function ContinueSession({ detail, chatUrl, tool, report }: {
   );
 }
 
-export function TaskDetailsPage({ plan, detail, transferEventId, today, tool, openLink, report, back, onEdit, onAddSubtask, editorHasDraft, onOpenTask, onOpenDefect,
+export function TaskDetailsPage({ plan, detail, transferEventId, today, tool, openLink, report, back, onEdit, onAddSubtask, editorHasDraft, onOpenTask, onOpenDefect, onOpenWatch,
   queueKind, actionPending, onActionPendingChange, onTaskLeftList, onTaskChanged,
   view, paging, onViewChanged, onLoadPage, reviewDraft, saveReviewDraft }: DetailProps) {
   const { t, diagnostic } = useI18n();
@@ -163,7 +164,7 @@ export function TaskDetailsPage({ plan, detail, transferEventId, today, tool, op
   }
 
   return (
-    <AppPage id="task-detail-page" title={task.title} titleRef={heading} back={{ ...back, disabled: actionPending }}
+    <RecordPage record={{ task_id: task.id, project_id: task.project?.id }} id="task-detail-page" title={task.title} titleRef={heading} back={{ ...back, disabled: actionPending }}
       meta={<div className="detail-status">
         <span className="task-id">#{task.id}</span>
         {(queueKind === "proposal" || (queueKind === "review" && task.status === "in_review")) &&
@@ -257,7 +258,12 @@ export function TaskDetailsPage({ plan, detail, transferEventId, today, tool, op
             </p>}
             {activeReturn && <Feedback event={latestReturn} title={t("Latest return feedback")} />}
             {activeRelease && <Feedback event={latestRelease} title={t("Latest release reason")} />}
-            <AgentProgress detail={detail} />
+            {!(transferring && eventId !== null) && <AgentProgress detail={detail} />}
+            <LatestVerification detail={detail} tool={tool} openLink={openLink} report={report} onTaskChanged={() => onTaskChanged("review")}
+              deliveryEditor={!archived && task.agent && latest && (activeClaim === undefined || activeClaim < latest.id)
+                ? { detail, tool, pending: actionPending || moving || editorHasDraft, setPending: onActionPendingChange,
+                    refresh: () => onTaskChanged() } : undefined}
+              reviewDraft={reviewDraft} saveReviewDraft={saveReviewDraft} />
             {chatUrl && !blocked && !task.requires_launch_id && eventId !== null && (task.status === "ready" || activeClaim !== undefined) &&
               <section className="detail-section">
                 <h3>{t("Resume session")}</h3>
@@ -279,13 +285,9 @@ export function TaskDetailsPage({ plan, detail, transferEventId, today, tool, op
               setPending={onActionPendingChange} after={onTaskChanged} />
             <TaskPlanning key={JSON.stringify(detail.recurrence)} detail={detail} today={today} tool={tool}
               pending={actionPending || moving} setPending={onActionPendingChange} after={onTaskChanged} report={report} />
+            <LinkedWatches owner={{ task: task.id }} tool={tool} openWatch={onOpenWatch} />
             <TaskRelationships task={task} relations={relations} tool={tool} onOpenTask={onOpenTask}
               onAddSubtask={onAddSubtask} editorHasDraft={editorHasDraft} onTaskChanged={onTaskChanged} report={report} />
-            <LatestVerification detail={detail} tool={tool} openLink={openLink} report={report} onTaskChanged={() => onTaskChanged("review")}
-              deliveryEditor={!archived && task.agent && latest && (activeClaim === undefined || activeClaim < latest.id)
-                ? { detail, tool, pending: actionPending || moving || editorHasDraft, setPending: onActionPendingChange,
-                    refresh: () => onTaskChanged() } : undefined}
-              reviewDraft={reviewDraft} saveReviewDraft={saveReviewDraft} />
             {latest?.verification &&
               <EarlierVerifications taskId={task.id} tool={tool} history={detail.earlier_verifications} view={view} paging={paging}
                 onViewChanged={onViewChanged} onLoadPage={onLoadPage} />}
@@ -304,7 +306,7 @@ export function TaskDetailsPage({ plan, detail, transferEventId, today, tool, op
               <dl className="task-context">
                 {defectId !== undefined && <div className="context-row" data-field="defect">
                   <dt>{t("Source defect")}</dt>
-                  <dd><button type="button" onClick={() => onOpenDefect(defectId)}>
+                  <dd><button type="button" id="open-task-defect" onClick={() => onOpenDefect(defectId)}>
                     {t("Open defect {defect}", { defect: `#${defectId}` })}
                   </button></dd>
                 </div>}
@@ -364,6 +366,6 @@ export function TaskDetailsPage({ plan, detail, transferEventId, today, tool, op
         </div>
         </ComposerContext.Provider>
       </LinkArea>
-    </AppPage>
+    </RecordPage>
   );
 }

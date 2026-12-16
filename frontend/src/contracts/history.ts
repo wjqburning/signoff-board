@@ -1,3 +1,4 @@
+import type { RenderedHtml } from "./tasks";
 import type { ProgressState } from "./dashboard";
 import type {
   GitDelivery, EnvironmentRecord, EnvironmentObservation, CheckOutcome, VerificationCheck,
@@ -8,7 +9,7 @@ export interface RoundComparison {
   baseline_id: number;
   baseline_at: string;
   criteria: ("new" | "changed" | "unchanged" | "ambiguous")[];
-  previous_evidence: { current_criteria: number[]; outcome: CheckOutcome; evidence: string }[];
+  previous_evidence: { current_criteria: number[]; outcome: CheckOutcome; evidence: RenderedHtml }[];
   expired_criteria: string[];
   expired_results: string[];
   added_files: number[];
@@ -18,6 +19,7 @@ export interface RoundComparison {
 }
 
 export interface Event {
+  checklist?: { completed: number; total: number; unfinished_html: RenderedHtml };
   progress_state?: ProgressState;
   delivery_reports?: ReportRecord[];
   delivery_reminders?: (ReportScope & {verification_id: number})[];
@@ -27,27 +29,27 @@ export interface Event {
   id: number;
   kind: string;
   actor: string;
-  note: string;
+  note: RenderedHtml;
   created_at: string;
   verification: {
     deliveries?: GitDelivery[];
     checks: VerificationCheck[];
-    responses?: { return_id: number; item: number; criterion?: number; addressed: boolean; note: string }[];
+    responses?: { return_id: number; item: number; criterion?: number; addressed: boolean; note: RenderedHtml }[];
     defect_retest?: { defect_id: number; expected_revision: number; criterion: number };
     files?: string[];
     commits?: string[];
     tests?: string[];
-    references: string[];
+    references: RenderedHtml[];
   } | null;
   execution_snapshot?: { title: string; description: string; criteria: string[] };
-  execution_description_html?: string;
-  execution_criteria_html?: string[];
+  execution_description_html?: RenderedHtml;
+  execution_criteria_html?: RenderedHtml[];
   verification_brief?: { title: string; description: string };
   verification_criteria?: string[];
-  verification_description_html?: string;
-  tests_html?: string[];
-  delivery_notes_html?: Record<number, { dependencies: string[]; outstanding_issues: string[] }>;
-  verification_criteria_html?: string[];
+  verification_description_html?: RenderedHtml;
+  tests_html?: RenderedHtml[];
+  delivery_notes_html?: Record<number, { dependencies: RenderedHtml[]; outstanding_issues: RenderedHtml[] }>;
+  verification_criteria_html?: RenderedHtml[];
 }
 
 export type EditTarget = { task: number } | { defect: number };
@@ -61,7 +63,7 @@ export interface McpAuditRecord {
   tool: string;
   task_id: number | null;
   resource: "task" | "project" | "defect" | "event" | "verification" | "comment" | "attachment" |
-    "git_link" | "proposal" | "task_batch" | "prerequisite" | "edit" | "call";
+    "git_link" | "proposal" | "task_batch" | "watch_item" | "watch_link" | "prerequisite" | "edit" | "call";
   resource_id: number | null;
   outcome: "created" | "updated" | "deleted" | "failed";
   fields: string[];

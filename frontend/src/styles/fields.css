@@ -73,6 +73,8 @@ label.field > span:first-child,
   .batch-bar { position: static; }
 }
 
+.filter-panel { container: filters / inline-size; }
+
 .filters {
   display: grid;
   grid-template-columns: minmax(155px, 1.85fr) repeat(4, minmax(100px, 1fr)) auto;
@@ -156,8 +158,8 @@ label.field > span:first-child,
   opacity: 0.38;
 }
 
-@media (min-width: 721px) {
-  .filters:is([data-scope="archive"], [data-scope="today"], [data-scope="week"], [data-scope="calendar"]) {
+@container filters (min-width: 680px) {
+  .filters:is([data-scope="prompts"], [data-scope="archive"], [data-scope="today"], [data-scope="week"], [data-scope="calendar"]) {
     grid-template-columns: minmax(155px, 1.85fr) repeat(3, minmax(100px, 1fr)) auto;
   }
 
@@ -165,31 +167,42 @@ label.field > span:first-child,
     grid-template-columns: minmax(180px, 3fr) minmax(120px, 1fr) auto;
   }
 
-  .filters[data-scope="defects"] {
+  .filters[data-scope="defects"],
+  .record-prompts .filters[data-scope="prompts"] {
     grid-template-columns: minmax(180px, 1.85fr) repeat(2, minmax(120px, 1fr)) auto;
   }
 }
 
-@media (min-width: 721px) and (max-width: 900px) {
-  .filters[data-scope="board"] {
+@container filters (min-width: 680px) and (max-width: 840px) {
+  .filters:is([data-scope="board"], [data-scope="watchlist"]) {
     grid-template-columns: repeat(4, minmax(0, 1fr)) auto;
   }
-  .filters[data-scope="board"] .filter-search { grid-column: 1 / -1; }
+  .filters:is([data-scope="board"], [data-scope="watchlist"]) .filter-search { grid-column: 1 / -1; }
 }
 
-@media (max-width: 720px) {
+@container filters (width < 680px) {
   .filters {
     grid-template-columns: repeat(4, minmax(0, 1fr));
     padding: 10px 11px;
   }
   .filter-search { grid-column: 1 / -1; }
-  .filters[data-scope="board"] .clear-filters { grid-column: 1 / -1; }
+  .filters:is([data-scope="board"], [data-scope="watchlist"]) .clear-filters { grid-column: 1 / -1; }
 }
 
-@media (max-width: 520px) {
+@container filters (490px < width < 680px) {
+  .filters[data-scope="inbox"] { grid-template-columns: minmax(0, 1fr) auto; }
+  .filters[data-scope="defects"],
+  .record-prompts .filters[data-scope="prompts"] {
+    grid-template-columns: repeat(2, minmax(0, 1fr)) auto;
+  }
+}
+
+@container filters (max-width: 490px) {
   .filters {
     grid-template-columns: repeat(2, minmax(0, 1fr));
   }
+  .filters[data-scope="defects"] .clear-filters,
+  .record-prompts .clear-filters { grid-column: 1 / -1; }
   .clear-filters {
     border-color: var(--line);
     background: var(--paper);

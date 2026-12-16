@@ -1,3 +1,4 @@
+import type { RenderedHtml } from "./tasks";
 import type { TaskReference } from "./tasks";
 
 export interface CiRun {
@@ -6,6 +7,10 @@ export interface CiRun {
   commit: string;
   status: "passed" | "failed" | "pending" | "cancelled" | "unknown";
 }
+
+export const ciLabels = {
+  passed: "Passed", failed: "Failed", pending: "Pending", cancelled: "Canceled", unknown: "Unknown",
+} as const satisfies Record<CiRun["status"], string>;
 
 export interface RoundAudit {
   verification_id: number;
@@ -64,7 +69,7 @@ export interface EnvironmentObservation {
     environment: string;
     expected_revision: number;
     changes: Partial<EnvironmentState>;
-    evidence?: string;
+    evidence?: RenderedHtml;
   };
   request_id: string;
   revision: number;
@@ -80,8 +85,8 @@ export interface EnvironmentUpdate extends EnvironmentEntry {
 
 export type CheckOutcome = "passed" | "failed" | "not_run" | "blocked";
 export type VerificationCheck =
-  | { criterion: number; passed: boolean; evidence: string }
-  | { criteria: number[]; outcome: CheckOutcome; evidence: string };
+  | { criterion: number; passed: boolean; evidence: RenderedHtml }
+  | { criteria: number[]; outcome: CheckOutcome; evidence: RenderedHtml };
 
 export interface ReportScope {
   link_id: number;
@@ -94,7 +99,7 @@ export interface ReportRecord {
     request_id: string;
     expected_revision: number;
     rollback_sha: string | null;
-    markdown: string;
+    markdown: RenderedHtml;
   };
   actor: string;
   created_at: string;

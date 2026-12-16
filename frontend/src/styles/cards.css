@@ -12,8 +12,7 @@
 }
 
 :is(.card, .defect-card):hover:not(:disabled),
-:is(.archive-card, .card-with-footer):has(> .card:hover:not(:disabled)),
-.project-item:hover {
+:is(.archive-card, .card-with-footer, .project-item):hover {
   border-color: var(--line-strong);
   box-shadow: var(--shadow-sm);
 }

@@ -1,3 +1,4 @@
+import type { RenderedHtml } from "./tasks";
 import type { TaskSummary, Page } from "./tasks";
 import type { DefectSummary } from "./defects";
 import type { Status, Priority, DefectStatus, ScrollPosition } from "../contract";
@@ -36,7 +37,7 @@ export interface ProjectDraft {
 }
 
 export interface ProjectSnapshot {
-  notes_html: string;
+  notes_html: RenderedHtml;
   tags: string[];
   project: Project;
   tasks: Page<TaskSummary>;

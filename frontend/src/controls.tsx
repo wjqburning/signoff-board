@@ -1,13 +1,13 @@
+export { Markdown } from "./markdown";
 import * as Select from "@radix-ui/react-select";
 import { getNonce } from "get-nonce";
-import { useId, type MouseEvent, type ReactNode } from "react";
-import { environmentBranch, errorMessage, type OpenLink, type Project } from "./contract";
+import { useId, useState, type MouseEvent, type ReactNode } from "react";
+import { projectEnvironments, errorMessage, type OpenLink, type Project } from "./contract";
 import { useI18n } from "./i18n";
 import { CheckIcon, ChevronDownIcon } from "./icons";
 
 export function EnvironmentChips({ project }: { project: Project }) {
-  return project.target_environments.map(name => {
-    const branch = environmentBranch(project, name);
+  return projectEnvironments(project).map(({ name, branch }) => {
     return <span key={name} className="card-chip">{name}{branch && " → " + branch}</span>;
   });
 }
@@ -24,16 +24,20 @@ export function Choice({ label, value, options, onChange }: {
   onChange: (value: string) => void;
 }) {
   const id = useId();
+  // Native modal dialogs make any portal outside the dialog inert.
+  const [container, setContainer] = useState<HTMLDialogElement | null>(null);
   const encode = (value: string) => "value:" + value;
   return (
     <div className="field">
       <label htmlFor={id}>{label}</label>
-      <Select.Root value={encode(value ?? "")} onValueChange={(next) => onChange(next.slice(6))}>
+      <Select.Root onOpenChange={open => {
+        if (open) setContainer(document.getElementById(id)?.closest("dialog") ?? null);
+      }} value={encode(value ?? "")} onValueChange={(next) => onChange(next.slice(6))}>
         <Select.Trigger id={id} className="choice" aria-label={label}>
           <Select.Value />
           <Select.Icon asChild><ChevronDownIcon className="chevron" /></Select.Icon>
         </Select.Trigger>
-        <Select.Portal>
+        <Select.Portal container={container}>
           <Select.Content className="choice-menu" position="popper" sideOffset={6} collisionPadding={12}>
             <Select.ScrollUpButton className="choice-scroll" aria-label="Scroll up">
               <ChevronDownIcon className="chevron chevron-up" />
@@ -54,12 +58,6 @@ export function Choice({ label, value, options, onChange }: {
       </Select.Root>
     </div>
   );
-}
-
-export function Markdown({ html, className = "", inline = false }: { html: string; className?: string; inline?: boolean }) {
-  // Rust filters Markdown before returning HTML to either host.
-  const Tag = inline ? "span" : "div";
-  return <Tag className={`markdown ${className}`} dangerouslySetInnerHTML={{ __html: html }} />;
 }
 
 export function contextLink(value: string | null | undefined) {

@@ -23,11 +23,11 @@ const outcomes = {
 const resources = {
   task: "Task", project: "Project", defect: "Defect", event: "Task event", verification: "Verification",
   comment: "Comment", attachment: "Attachment", git_link: "Git link", proposal: "Subtask proposal", task_batch: "Task batch",
-  prerequisite: "Prerequisite", edit: "Edit", call: "MCP call",
+  watch_link: "Watch link", watch_item: "Watch item", prerequisite: "Prerequisite", edit: "Edit", call: "MCP call",
 } satisfies Record<McpAuditRecord["resource"], Message>;
 
 const auditFields: Readonly<Record<string, Message | undefined>> = {
-  ...labels, agent: "Agent", project_id: "Project", task_id: "Task", archived_at: "Archived",
+  ...labels, defect_id: "Defect", snapshot: "Remote snapshot", checked_at: "Last checked", agent: "Agent", project_id: "Project", task_id: "Task", archived_at: "Archived",
   progress: "Progress", agent_verification: "Agent verification", returned: "Returned",
   delivery_reviews: "Review links", delivery_environments: "Delivery environments",
   delivery_reports: "Delivery reports", environment_observations: "Environment observations",
@@ -54,7 +54,7 @@ export function McpAuditHistory({ taskId, tool }: { taskId: number; tool: Tool }
     </article>} />;
 }
 
-function HistoryList<T>({ title, empty, older, read, render }: {
+export function HistoryList<T>({ title, empty, older, read, render }: {
   title: Message; empty: Message; older: Message;
   read: (before?: number) => Promise<Page<T>>; render: (entry: T) => ReactNode;
 }) {

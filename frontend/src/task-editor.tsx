@@ -43,6 +43,14 @@ export function TaskEditor({ pageId, backLabel, detail, parent, active, pending,
   const [previewing, setPreviewing] = useState(false);
   const [sourceFeedback, setSourceFeedback] = useState<{ message: string; error?: boolean }>();
   const task = detail?.task;
+  const [criteria, setCriteria] = useState<string[]>(() => {
+    if (snapshot?.criteria) return snapshot.criteria;
+    // Old drafts used a single textarea. Recover the original boundaries when untouched.
+    const legacy = fields?.criteria;
+    if (legacy !== undefined && legacy !== task?.criteria.join("\n")) return legacy.split(/\r?\n/);
+    return task?.criteria.length ? task.criteria : [""];
+  });
+  const entries = criteria.map(value => value.trim()).filter(Boolean);
   const files = useAttachments(detail?.attachments ?? [], tool, pending, "task");
   const title = task ? "Edit task" : parent ? "New subtask" : "New task";
   const [status, setStatus] = useState<InitialStatus>(snapshot?.status ?? "planned");
@@ -54,7 +62,7 @@ export function TaskEditor({ pageId, backLabel, detail, parent, active, pending,
     ? ((task ?? parent)?.project?.id ?? null)
     : (projects.some((p) => p.id === defaultProjectId) ? defaultProjectId : null);
   const [projectId, setProjectId] = useState<number | null>(snapshot?.project === undefined ? initialProjectId : snapshot.project);
-  const auto = useDraftForm({ choices: { status, priority, tags, tagInput, project: projectId, removed: files.removed, log: files.log },
+  const auto = useDraftForm({ choices: { status, priority, tags, tagInput, criteria, project: projectId, removed: files.removed, log: files.log },
     added: files.added, pending });
   const formRef = auto.ref;
 
@@ -129,7 +137,7 @@ export function TaskEditor({ pageId, backLabel, detail, parent, active, pending,
     const draft: Draft = {
       title: text("title"),
       description: text("description"),
-      criteria: text("criteria").split(/\r?\n/).map((line) => line.trim()).filter(Boolean),
+      criteria: entries,
     };
     const taskTags = mergeTags(tags, tagInput);
     const schedule = { planned_date: optionalText("planned_date"), due_date: optionalText("due_date") };
@@ -162,7 +170,7 @@ export function TaskEditor({ pageId, backLabel, detail, parent, active, pending,
         {!task && <div className="source-input">
           <div className="source-controls">
             <label className="field">{t("Source link (optional)")}
-              <input name="source_url" defaultValue={fields?.source_url} maxLength={2000} placeholder={t("Codex chat, GitHub Issue, or PR link")}
+              <input name="source_url" defaultValue={fields?.source_url} maxLength={2000} placeholder={t("Codex chat, GitHub Issue or PR, or Codeup MR link")}
                 onInput={() => setSourceFeedback(undefined)} />
             </label>
             <button type="button" disabled={pending || previewing} onClick={(event) => {
@@ -189,12 +197,35 @@ export function TaskEditor({ pageId, backLabel, detail, parent, active, pending,
         </div>
         <TagEditor choices={availableTags} tags={tags} input={tagInput}
           onChange={(names, text) => { setTags(names); setTagInput(text); }} />
-        {!task && <TaskTemplates form={formRef} tool={tool} />}
+        {!task && <TaskTemplates form={formRef} tool={tool} criteria={entries} applyCriteria={setCriteria} />}
         <MarkdownField label={t("Description (Markdown)")} name="description" tool={tool} openLink={openLink}
           defaultValue={fields?.description ?? detail?.raw_description} maxLength={16000} />
-        <label className="field">{t(criteriaRequired ? "Acceptance criteria, one per line (inline Markdown)" : "Acceptance criteria (optional, one per line)")}
-          <textarea name="criteria" defaultValue={fields?.criteria ?? task?.criteria.join("\n")} required={criteriaRequired} />
-        </label>
+        <fieldset className="criteria-editor" disabled={pending}>
+          <legend>{t(criteriaRequired ? "Acceptance criteria" : "Acceptance criteria (optional)")}</legend>
+          {criteria.map((value, index) => {
+            const lines = value.split(/\r?\n/).map(line => line.trim()).filter(Boolean);
+            const label = t("Criterion {number}", { number: index + 1 });
+            function replace(...items: string[]) {
+              setCriteria([...criteria.slice(0, index), ...items, ...criteria.slice(index + 1)]);
+            }
+            return <div className="criterion-entry" key={index}>
+              <span className="check-number">{index + 1}</span>
+              <textarea aria-label={label} placeholder={t("One criterion, multiple lines of Markdown allowed")}
+                value={value} rows={2} required={criteriaRequired && !entries.length && index === 0}
+                onChange={event => replace(event.currentTarget.value)} />
+              <div className="criterion-actions">
+                {lines.length > 1 && <button type="button" className="compact-button"
+                  disabled={criteria.length - 1 + lines.length > 20}
+                  onClick={() => replace(...lines)}>{t("Split by line")}</button>}
+                {criteria.length > 1 && <button type="button" className="compact-button"
+                  aria-label={t("Remove criterion {number}", { number: index + 1 })}
+                  onClick={() => replace()}>{t("Remove")}</button>}
+              </div>
+            </div>;
+          })}
+          <button type="button" className="compact-button" disabled={criteria.length >= 20}
+            onClick={() => setCriteria([...criteria, ""])}>{t("Add criterion")}</button>
+        </fieldset>
         {files.editor}
         <div className="project-picker-section">
           <Choice label={t("Project")} value={projectId === null ? "" : String(projectId)} options={projectOptions}

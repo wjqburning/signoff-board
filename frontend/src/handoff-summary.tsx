@@ -1,4 +1,4 @@
-import { AgentSignal, latestProgress, useCurrentActivity } from "./agent-activity";
+import { AgentHandoff, AgentSignal, ProgressNote, latestProgress, useCurrentActivity } from "./agent-activity";
 import { isLinkedCommit, type TaskDetail } from "./contract";
 import { Markdown, Time } from "./controls";
 import { useI18n } from "./i18n";
@@ -59,11 +59,12 @@ export function HandoffSummary({ detail }: { detail: TaskDetail }) {
   const issues = Object.values(latest?.delivery_notes_html ?? {}).flatMap(notes => notes.outstanding_issues);
   return <section className="handoff-summary" tabIndex={-1} aria-label={t("Handoff summary")}>
     <h4>{t("Handoff summary")}</h4>
+    <AgentHandoff detail={detail} />
     {activity && <AgentSignal activity={activity} />}
     {progress ? <div>
       <strong>{t(claim !== undefined && progress.id > claim ? "Latest progress" : "Last progress from a previous claim")}</strong>
       <span className="detail-meta"> · {progress.actor} · <Time timestamp={progress.created_at} /></span>
-      <Markdown html={progress.note} />
+      <ProgressNote key={progress.id} progress={progress} />
     </div> : <p className="muted">{t("No progress update recorded.")}</p>}
     {returned && (!latest || returned.id > latest.id) &&
       <div><strong>{t("Latest return feedback")}</strong><Markdown html={returned.note} /></div>}

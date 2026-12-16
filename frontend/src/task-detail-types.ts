@@ -26,6 +26,7 @@ export interface DetailProps {
   onAddSubtask: () => void;
   editorHasDraft: boolean;
   onOpenTask: (id: number) => void;
+  onOpenWatch?: (id: number) => void;
   onOpenDefect: (id: number) => void;
   actionPending: boolean;
   onActionPendingChange: (pending: boolean) => void;

@@ -97,6 +97,46 @@
   color: var(--progress);
 }
 
+.criteria-editor {
+  display: grid;
+  gap: 8px;
+  justify-items: start;
+  min-width: 0;
+  margin: 0;
+  border: 0;
+  padding: 0;
+}
+
+.criteria-editor legend {
+  padding: 0 0 6px;
+  font-size: 12px;
+  font-weight: 600;
+}
+
+.criterion-entry {
+  width: 100%;
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr);
+  align-items: start;
+  gap: 4px 8px;
+}
+
+.criterion-entry textarea {
+  min-block-size: 52px;
+  width: 100%;
+}
+
+.criterion-actions:not(:empty) {
+  grid-column: 2;
+  display: flex;
+  justify-content: end;
+  gap: 6px;
+}
+
+.criterion-actions:empty {
+  display: none;
+}
+
 .task-planning-fields {
   display: grid;
   grid-template-columns: repeat(auto-fit, minmax(min(100%, 150px), 1fr));

@@ -18,7 +18,7 @@ export function ClearFilters({ disabled, onClear }: { disabled: boolean; onClear
 
 export function FilterPanel({ id, scope, label, searchLabel, placeholder, query, onQuery, onSubmit, canClear, onClear, children }: {
   id: string;
-  scope: ViewScope | "defects" | "project-tasks" | "project-defects";
+  scope: ViewScope | "prompts" | "watchlist" | "defects" | "project-tasks" | "project-defects";
   label: string;
   searchLabel: string;
   placeholder: string;
@@ -29,19 +29,21 @@ export function FilterPanel({ id, scope, label, searchLabel, placeholder, query,
   onClear: () => void;
   children: ReactNode;
 }) {
-  return <form id={id} className="filters" data-scope={scope} aria-label={label}
-    onSubmit={(event) => { event.preventDefault(); onSubmit(); }}>
-    <label className="field filter-search">
-      <span>{searchLabel}</span>
-      <span className="search-box">
-        <SearchIcon className="icon search-icon" />
-        <input type="search" aria-keyshortcuts="Meta+f Control+f" name="query" value={query} maxLength={160} placeholder={placeholder}
-          onChange={(event) => onQuery(event.currentTarget.value)} />
-      </span>
-    </label>
-    {children}
-    <ClearFilters disabled={!canClear} onClear={onClear} />
-  </form>;
+  return <div className="filter-panel">
+    <form id={id} className="filters" data-scope={scope} aria-label={label}
+      onSubmit={(event) => { event.preventDefault(); onSubmit(); }}>
+      <label className="field filter-search">
+        <span>{searchLabel}</span>
+        <span className="search-box">
+          <SearchIcon className="icon search-icon" />
+          <input type="search" aria-keyshortcuts="Meta+f Control+f" name="query" value={query} maxLength={160} placeholder={placeholder}
+            onChange={(event) => onQuery(event.currentTarget.value)} />
+        </span>
+      </label>
+      {children}
+      <ClearFilters disabled={!canClear} onClear={onClear} />
+    </form>
+  </div>;
 }
 
 export function TaskStatusFilter({ value, onChange, statuses = taskStatuses }: {

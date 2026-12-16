@@ -3,32 +3,46 @@
 const { launchChrome } = require("./browser.cjs");
 const { spawn, execFileSync } = require("node:child_process");
 const { createInterface } = require("node:readline");
-const { mkdtempSync, rmSync, writeFileSync } = require("node:fs");
+const { mkdtempSync, readFileSync, rmSync, writeFileSync } = require("node:fs");
 const { tmpdir } = require("node:os");
 const { join } = require("node:path");
 const assert = require("node:assert/strict");
-const { randomUUID } = require("node:crypto");
+const { createHmac, randomUUID } = require("node:crypto");
 
 async function smoke() {
   const dir = mkdtempSync(join(tmpdir(), "signoff-cards-"));
   const env = { ...process.env, SIGNOFF_BOARD_DB: join(dir, "scratch.db") };
   if (process.argv[3]) env.SIGNOFF_BOARD_UI_SOURCE = process.argv[3];
   else delete env.SIGNOFF_BOARD_UI_SOURCE;
-  const server = spawn(process.argv[2] || "target/debug/signoff-mcp", [], {env, stdio: ["pipe", "pipe", "inherit"]});
   const calls = new Map();
   let seq = 0;
-  let browser;
-  createInterface({ input: server.stdout }).on("line", line => {
-    const response = JSON.parse(line);
-    if (!calls.has(response.id)) throw new Error("Unexpected MCP response: " + line);
-    const { resolve, reject } = calls.get(response.id);
-    calls.delete(response.id);
-    if (response.error) reject(new Error(response.error.message));
-    else resolve(response.result);
-  });
-  server.on("exit", code => {
-    for (const { reject } of calls.values()) reject(new Error("MCP exited with code " + code));
-  });
+  let browser, server, appMeta;
+  async function disconnect() {
+    if (!server) return;
+    server.stdin.end();
+    if (server.exitCode === null && !server.signalCode) await new Promise(resolve => server.once("exit", resolve));
+  }
+  async function connect(database) {
+    await disconnect();
+    server = spawn(process.argv[2] || "target/debug/signoff-mcp", [], {
+      env: {...env, SIGNOFF_BOARD_DB: database}, stdio: ["pipe", "pipe", "inherit"],
+    });
+    createInterface({ input: server.stdout }).on("line", line => {
+      const response = JSON.parse(line);
+      if (!calls.has(response.id)) throw new Error("Unexpected MCP response: " + line);
+      const { resolve, reject } = calls.get(response.id);
+      calls.delete(response.id);
+      if (response.error) reject(new Error(response.error.message));
+      else resolve(response.result);
+    });
+    server.on("exit", code => {
+      for (const { reject } of calls.values()) reject(new Error("MCP exited with code " + code));
+      calls.clear();
+    });
+    await request("initialize", {protocolVersion: "2025-11-25", capabilities: {extensions: {"io.modelcontextprotocol/ui": {}}}, clientInfo: {name: "inline-smoke", version: "1"}});
+    server.stdin.write('{"jsonrpc": "2.0", "method": "notifications/initialized"}\n');
+    appMeta = (await request("tools/call", {name: "ui_board_source", arguments: {}}))._meta;
+  }
   function request(method, params) {
     const id = ++seq;
     return new Promise((resolve, reject) => {
@@ -37,13 +51,21 @@ async function smoke() {
     });
   }
   async function call(name, args) {
-    const reply = await request("tools/call", {name, arguments: args});
+    const params = {name, arguments: args};
+    if (name.startsWith("ui_") && name !== "ui_board_source") {
+      const payload = JSON.stringify(args ?? {});
+      const issued_at = Math.floor(Date.now() / 1000);
+      const nonce = randomUUID();
+      const signature = createHmac("sha256", appMeta["signoff-board/ui-session"])
+        .update([name, issued_at, nonce, payload].join("\n")).digest("base64");
+      params.arguments = {payload, issued_at, nonce, signature};
+    }
+    const reply = await request("tools/call", params);
     assert(!reply.isError, JSON.stringify(reply.content));
     return reply.structuredContent;
   }
   try {
-    await request("initialize", {protocolVersion: "2025-11-25", capabilities: {}, clientInfo: {name: "inline-smoke", version: "1"}});
-    server.stdin.write('{"jsonrpc": "2.0", "method": "notifications/initialized"}\n');
+    await connect(env.SIGNOFF_BOARD_DB);
     let html = (await request("resources/read", {uri: "ui://signoff-board/card.html"})).contents[0].text;
     const repo = join(dir, "test repo");
     const git = (...args) => execFileSync("git", ["-c", "user.name=Smoke", "-c", "user.email=test@example.invalid",
@@ -72,7 +94,11 @@ async function smoke() {
     page.setDefaultTimeout(10000);
     page.on("pageerror", err => errors.push(String(err)));
     page.on("console", msg => {if (msg.type() === "error")errors.push(msg.text())});
-    await page.exposeFunction("invokeTool", params => { invoked.push(params.name); return request("tools/call", params); });
+    await page.exposeFunction("invokeTool", params => {
+      invoked.push(params.name);
+      assert(!JSON.stringify(params).includes(appMeta["signoff-board/ui-session"]));
+      return request("tools/call", params);
+    });
     const host = `<!doctype html><style>body{margin: 0}iframe{width: 100%;border: none;}</style>
       <script>
       window.addEventListener("message", async ({data, source}) => {
@@ -86,12 +112,29 @@ async function smoke() {
           window.openedLink = data.params.url;
           send({id: data.id, result: {}});
         }
-        if (data.method === "tools/call") send({id: data.id, result: await window.invokeTool(data.params)});
+        if (data.method === "tools/call") {
+          try {
+            // Reproduce a host that forwards results but strips custom request metadata.
+            const {name, arguments: args} = data.params;
+            const result = await window.invokeTool({name, arguments: args});
+            if (window.dropMetadata) delete result._meta;
+            send({id: data.id, result});
+          } catch (error) {
+            send({id: data.id, error: {code: -32600, message: error.message}});
+          }
+        }
       });
       </script>`;
     await page.route("**/*", route => {
       const url = new URL(route.request().url());
-      if (url.origin !== "http://localhost") return route.abort();
+      if (url.origin !== "http://localhost") { errors.push("Unexpected network request: " + url.origin); return route.abort(); }
+      if (url.pathname === "/desktop") {
+        const policy = require("../tauri.conf.json").app.security.csp
+          .replace(/(script|style)-src 'self'/g, "$& 'nonce-dGVzdA=='");
+        const shell = readFileSync(join(__dirname, "../assets/board-shell.html"), "utf8")
+          .replace("__TAURI_SCRIPT_NONCE__", "dGVzdA==").replace('<style id="shell-style"', '<style nonce="dGVzdA==" id="shell-style"');
+        return route.fulfill({contentType: "text/html", body: shell, headers: {"Content-Security-Policy": policy}});
+      }
       return route.fulfill({ contentType: "text/html", body: url.pathname === "/widget" ? html : host });
     });
     await page.goto("http://localhost/");
@@ -125,6 +168,29 @@ async function smoke() {
     await wait("Corrected draft");
     assert.equal(invoked.filter(name => name === "ui_create_task").length, 1);
     await show({ kind: "task", id: task.id });
+    const refreshTask = async () => {
+      const offset = invoked.length;
+      await button("Refresh").click();
+      await page.waitForFunction(() => !document.querySelector("iframe").contentDocument
+        .querySelector(".conversation-card header button").disabled);
+      return invoked.slice(offset);
+    };
+    const previousMeta = appMeta;
+    await connect(env.SIGNOFF_BOARD_DB);
+    assert.notDeepEqual(appMeta, previousMeta);
+    assert.deepEqual(await refreshTask(), ["ui_board_source", "ui_get_task"]);
+    assert.equal(await frame.getByRole("alert").count(), 0);
+    await page.evaluate(() => { window.dropMetadata = true; });
+    assert.deepEqual(await refreshTask(), ["ui_board_source"]);
+    await wait("does not forward app metadata");
+    await page.evaluate(() => { window.dropMetadata = false; });
+    await connect(join(dir, "other.db"));
+    assert.deepEqual(await refreshTask(), ["ui_board_source"]);
+    await wait("different board");
+    await connect(env.SIGNOFF_BOARD_DB);
+    assert.deepEqual(await refreshTask(), ["ui_board_source", "ui_get_task"]);
+    assert.equal(await frame.getByRole("alert").count(), 0);
+    console.log("Card reconnection, missing metadata and board isolation passed.");
     await button("View details").click();
     await button("Link branch").click();
     await frame.getByRole("radio", {name:/feature\/demo/}).check();
@@ -547,6 +613,19 @@ async function smoke() {
     assert.equal(await button("Verify and close").count(), 0);
     assert.deepEqual(errors, []);
     console.log("Decision cards smoke passed");
+    const watched = await call("sync_watch_items", {agent: "Scout", items: [{
+      url: "https://github.com/example/repo/issues/81", checked_at: "2025-02-01T10:00:00Z",
+      title: "Upstream response", summary: "**Maintainer** requested a sample.", decision: "Share a reproduction?",
+    }]});
+    const watchId = watched.results[0].watch_id;
+    await show({kind: "queue"});
+    await frame.locator("#queue-watch-" + watchId).click();
+    await frame.locator(".watch-summary .markdown strong").filter({hasText: "Maintainer"}).waitFor();
+    await show({kind: "watch", id: watchId});
+    await wait("Share a reproduction?");
+    await button("Mark as handled").click();
+    await frame.locator(".watch-decision .muted").filter({hasText: "Handled"}).waitFor();
+    assert.equal((await call("ui_watch_summary", {watch_id: watchId})).decision_key, null);
     const inboxText = "@Example Verify imports #mobile tomorrow";
     await show({kind: "new_task", sentence: inboxText});
     await button("Save to inbox").click();
@@ -556,12 +635,80 @@ async function smoke() {
     const [idea] = (await call("list_inbox", {})).items;
     assert(idea.in_inbox && !idea.project && !idea.planned_date && !idea.tags.length);
     assert.equal(idea.title, inboxText);
+    const diagram = source => "```mermaid\n" + source + "\n```";
+    const description = [
+      "# Steps", "Read [linked task](signoff://task/" + task.id + ") and [missing](signoff://attachment/99999).",
+      "Evidence[^proof] and more[^proof].", "## Steps", "Folded body", "# Notes", "[^proof]: Local evidence.",
+      diagram("flowchart TD\n  A[Check] --> B{Review}"),
+      diagram("sequenceDiagram\n Agent->>Reviewer: Ready"),
+      diagram("stateDiagram-v2\n [*] --> Ready"),
+      diagram("flowchart TD\n A["),
+      diagram("flowchart TD\n A-->B\n click B \"https://example.invalid\""),
+      diagram("flowchart TD\n" + "A".repeat(5001)),
+    ].join("\n\n");
+    const reading = await call("ui_create_task", {title: "Reader", description, criteria: ["Check"]});
+    const claimReader = {task_id: reading.id, claim_id: randomUUID()};
+    const writer = await call("claim_task", {...claimReader, agent: "Writer"});
+    await call("add_task_comment", {task_id: reading.id, agent: "Writer", request_id: randomUUID(),
+      handoff: {claim_id: claimReader.claim_id, expected_revision: writer.edit_revision}, body: "Summary **proof**."});
+    await show({kind: "task", id: reading.id});
+    await wait("Agent handoff");
+    await wait("Summary proof.");
+    assert.equal(invoked.filter(name => name === "ui_record_label").length, 0);
+    await button("linked task").click();
+    await wait("My edited task");
+    await button("missing").click();
+    await wait("Record unavailable");
+    await button("Toggle section Steps").first().click();
+    assert.equal(await frame.getByText("Folded body").isVisible(), false);
+    await frame.locator(".md-outline summary").click();
+    await frame.locator(".md-outline button").nth(1).click();
+    await wait("Folded body");
+    await button("Footnote 1").last().click();
+    await button("Back to citation").click();
+    assert(await button("Footnote 1").last().evaluate(el => el.matches(":focus")));
+    const figures = frame.locator(".md-diagram");
+    for (let index = 0; index < 4; index++) {
+      const figure = figures.nth(index);
+      await figure.scrollIntoViewIfNeeded();
+      await (index === 3 ? figure.getByText(/Diagram rendering failed/) : figure.locator("svg")).waitFor()
+        .catch(async error => { console.error(await figure.innerText(), errors.slice(0, 3)); throw error; });
+    }
+    const rendererLoads = invoked.filter(name => name === "ui_diagram_source").length;
+    assert(rendererLoads > 0);
+    await button("Copy diagram source").first().click();
+    await figures.first().getByText(/Diagram source copied|Select the diagram source/).waitFor();
+    if (await figures.first().locator("pre").isVisible()) await button("View diagram").first().click();
+    await button("View source").first().click();
+    await figures.first().locator("pre").waitFor();
+    assert.equal(await figures.first().locator("code").textContent(), "flowchart TD\n  A[Check] --> B{Review}\n");
+    await button("View diagram").first().click();
+    await wait("unsupported links");
+    assert.equal(invoked.filter(name => name === "ui_diagram_source").length, rendererLoads);
+    assert(await figures.first().evaluate(el => el.scrollWidth <= el.clientWidth + 1));
+    await wait("exceeds the rendering limit");
+    assert.equal((await call("get_task", {task_id: reading.id})).task.description, description);
+    assert.deepEqual(errors, []);
     html = (await request("resources/read", {uri: "ui://signoff-board/board.html"})).contents[0].text;
     const output = await request("tools/call", {name: "open_board", arguments: {}});
     await page.evaluate(result => {
       window.output = result;
       document.body.replaceChildren(Object.assign(document.createElement("iframe"), {src: "/widget"}));
     }, output);
+    const checkBoardDiagrams = async surface => {
+      const entry = surface.locator('[data-task-id="' + reading.id + '"]').first();
+      await entry.getByText("Reader", {exact: true}).click();
+      await surface.getByText("Agent handoff", {exact: false}).first().waitFor();
+      for (let i = 0; i < 3; i++) {
+        const diagram = surface.locator(".md-diagram").nth(i);
+        await diagram.scrollIntoViewIfNeeded();
+        await diagram.locator("svg").waitFor().catch(async error => {
+          console.error(await diagram.innerText(), errors.slice(0, 2)); throw error;
+        });
+      }
+    };
+    await checkBoardDiagrams(frame);
+    await button("Back to dashboard").click();
     await button("Quick task").click();
     const quick = frame.locator("#quick-task-page");
     const sentence = quick.locator("#quick-sentence");
@@ -591,6 +738,7 @@ async function smoke() {
     assert.equal(captured.planned_date, "2028-04-02");
     assert.equal(captured.due_date, "2028-04-07");
     assert.deepEqual(captured.tags, ["mobile"]);
+    await frame.locator("#toggle-navigation").click();
     const inbox = frame.locator("#toggle-inbox");
     await inbox.locator(".pending-count").waitFor();
     assert.equal(await inbox.locator(".pending-count").textContent(), "1");
@@ -602,8 +750,10 @@ async function smoke() {
     const inboxQuery = frame.locator('#filters input[type="search"]');
     await inboxQuery.fill("missing phrase");
     await frame.locator("#lanes .lane-empty").waitFor();
+    await frame.locator("#toggle-navigation").click();
     await frame.locator("#toggle-board").click();
     assert.equal(await inboxQuery.inputValue(), "");
+    await frame.locator("#toggle-navigation").click();
     await inbox.click();
     assert.equal(await inboxQuery.inputValue(), "missing phrase");
     await button("Clear filters").click();
@@ -627,9 +777,11 @@ async function smoke() {
     await frame.locator("#lanes .lane-empty").waitFor();
     assert.equal((await call("list_inbox", {})).items.length, 0);
     assert.equal((await call("get_task", {task_id: next.id})).task.planned_date, "2028-03-10");
+    await frame.locator("#toggle-navigation").click();
     await frame.locator("#toggle-dashboard").click();
     console.log("Task inbox smoke passed");
-    await button("Review queue").click();
+    await frame.locator("#toggle-navigation").click();
+    await frame.locator("#toggle-queue").click();
     const filter = async (name, value) => {
       await frame.getByRole("combobox", {name, exact: true}).click();
       await frame.getByRole("option", {name: value, exact: true}).press("Enter");
@@ -672,6 +824,7 @@ async function smoke() {
     assert.deepEqual(errors, []);
     console.log("Review queue smoke passed");
 
+    await frame.locator("#toggle-navigation").click();
     await frame.locator("#projects").click();
     const projectItem = frame.locator(".project-item").filter({hasText: "Example"});
     await projectItem.getByRole("button", {name: "Edit", exact: true}).click();
@@ -687,10 +840,43 @@ async function smoke() {
     assert.equal(updated.notes, standards);
     assert.deepEqual(updated.environment_branches, {dev:"refs/heads/dev", beta:"origin/integration", staging:"origin/staging"});
     assert.deepEqual(errors, []);
+    // Exercise the desktop boot path with the production CSP and a simulated IPC bridge.
+    await page.exposeFunction("desktopInvoke", call);
+    await page.addInitScript(() => {
+      if (location.pathname !== "/desktop") return;
+      window.policyViolations = [];
+      document.addEventListener("securitypolicyviolation", event => {
+        window.policyViolations.push({directive: event.effectiveDirective, blocked: event.blockedURI,
+          line: event.lineNumber});
+      });
+      window.__TAURI__ = {core: {Channel: class {}, async invoke(name, args) {
+        if (["ui_register_quick_task", "ui_notifications", "ui_set_window_theme"].includes(name)) return null;
+        return window.desktopInvoke(name, args);
+      }}};
+    });
+    await page.setViewportSize({width: 1200, height: 840});
+    await page.goto("http://localhost/desktop");
+    await checkBoardDiagrams(page).catch(async e => { console.error(errors.slice(0, 3), (await page.locator("body").innerText()).slice(0, 160)); throw e; });
+    const violations = await page.evaluate(() => window.policyViolations);
+    // Strict desktop CSP rejects Mermaid's temporary layout styles. Verify the
+    // policy stayed active and that every denial was confined to the renderer.
+    const renderer = readFileSync(join(__dirname, "../frontend/dist/mermaid.min.js"), "utf8").split("\n");
+    console.log("Desktop CSP blocked inline measurement styles:", violations.length);
+    for (const {directive, blocked, line} of violations) {
+      assert.match(directive, /^style-src-(attr|elem)$/);
+      assert.equal(blocked, "inline");
+      assert.match(renderer[line - 1], /style/i);
+    }
+    assert.equal(errors.length, violations.length);
+    for (const error of errors) assert.match(error, /Applying inline style violates/);
+    for (const svg of await page.locator(".md-diagram svg").all()) {
+      assert(await svg.evaluate(node => node.querySelector("style")?.sheet?.cssRules.length > 0 &&
+        !node.querySelector("[style], a, image, script, foreignObject") && node.getBBox().width > 10));
+    }
+    console.log("Markdown navigation, offline cards, full board and desktop bridge passed.");
   } finally {
     await browser?.close();
-    server.stdin.end();
-    if (server.exitCode === null && !server.signalCode) await new Promise(resolve => server.once("exit", resolve));
+    await disconnect();
     rmSync(dir, {recursive: true});
   }
 }

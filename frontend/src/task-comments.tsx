@@ -105,6 +105,7 @@ export function TaskCommentItem({ comment, tool }: { comment: TaskComment; tool:
       <strong>{t("Comment #{id}", { id: comment.id })}</strong>
       <span>{comment.agent ? t("Agent") + " · " + comment.agent : t("Human")}</span>
       <Time timestamp={comment.created_at} />
+      {comment.handoff_revision !== undefined && <span className="card-chip">{t("Agent handoff · revision {version}", { version: comment.handoff_revision })}</span>}
       <QuoteButton source={() => ({ target: { comment: comment.id }, actor: comment.agent ?? "Human",
         created_at: comment.created_at, excerpt: excerpt(comment.body) })} />
     </div>

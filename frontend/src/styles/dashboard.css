@@ -105,12 +105,14 @@
   .report-records button { grid-template-columns: minmax(0, 1fr); }
 }
 
+.review-queue { container: queue / inline-size; }
+
 .filters[data-scope="queue"] {
   grid-template-columns: repeat(2, minmax(0, 1fr)) auto;
   margin-block-end: 0;
 }
 
-@media (max-width: 560px) {
+@container queue (max-width: 560px) {
   .filters[data-scope="queue"] { grid-template-columns: minmax(0, 1fr); }
 }
 
@@ -142,10 +144,20 @@
   font-variant-numeric: tabular-nums;
 }
 
-#dashboard .page-header button[aria-pressed="true"] {
-  background: var(--tint);
-  border-color: var(--line-strong);
+.workspace-metrics button:first-child {
+  color: var(--primary-text);
+  background: var(--primary-fill);
 }
+#dashboard .workspace-metrics button:first-child .icon { color: inherit; }
+.dashboard-shortcuts button {
+  padding: 4px 10px;
+  background: transparent;
+  border-color: transparent;
+  box-shadow: none;
+}
+.dashboard-shortcuts strong { font-size: 14px; }
+.agent-summary { gap: 16px; color: var(--muted); }
+.recent-activity .card { inline-size: 100%; margin-block-start: 6px; }
 
 #dashboard [data-section="interrupted"] { --accent: var(--danger); }
 
@@ -173,6 +185,26 @@
 .agent-signal strong { color: var(--danger); }
 .agent-signal strong { flex-basis: 100%; }
 .agent-progress { display: grid; gap: 8px; min-width: 0; overflow-wrap: anywhere; }
+.progress-checklist { display: grid; gap: 8px; min-width: 0; overflow-wrap: anywhere; }
+.checklist-heading {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  font-size: 12px;
+}
+.checklist-heading progress {
+  flex: 1 1 54px;
+  min-width: 0;
+  max-width: 160px;
+  height: 8px;
+  accent-color: var(--brand);
+}
+.checklist-heading button[aria-pressed="true"] {
+  color: var(--success);
+  background: var(--success-tint);
+  border-color: currentColor;
+}
 .transfer-shortcut { justify-self: start; margin: 0 12px 10px; }
 
 .handoff-summary {
@@ -256,7 +288,8 @@
     font-size: 12px;
   }
 
-  .dashboard-metrics strong {
+  .dashboard-shortcuts button { padding-block: 3px; }
+  .workspace-metrics strong {
     font-size: 18px;
   }
 }

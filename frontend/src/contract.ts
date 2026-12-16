@@ -2,7 +2,7 @@ import type { LanguagePreference } from "./i18n";
 import type { ColorScheme, ThemePreference } from "./theme";
 import type { TaskContext, TaskSource, SearchView } from "./contracts/tasks";
 export type {
-  TaskContext, Draft, Task, SearchView, SearchHit, CardChanges, TaskReference, GraphTask,
+  RenderedHtml, TaskContext, Draft, Task, SearchView, SearchHit, CardChanges, TaskReference, GraphTask,
   TaskGraph, TaskRelations, TaskSummary, Page, ProposedTask, BatchProposal, PlanningAction,
   CommentReference, CommentQuote, TaskComment, TaskDetail,
 } from "./contracts/tasks";
@@ -53,7 +53,7 @@ export function taskStatusLabel({ status, in_inbox }: { status: Status; in_inbox
 export type InitialStatus = "planned" | "ready";
 export type BoardScope = "board" | "archive" | "inbox";
 export type ViewScope = BoardScope | "dashboard" | "today" | "week" | "calendar";
-export type ViewPage = "search" | "projects" | "project-detail" | "defects" | "settings" | "task-detail" | "task-batch";
+export type ViewPage = "prompts" | "watchlist" | "search" | "projects" | "project-detail" | "defects" | "settings" | "task-detail" | "queue-decision";
 export type DuePeriod = "planned_today" | "overdue" | "due_today";
 export type Decision = "approve" | "approve_and_close" | "return";
 export type TaskAction = "plan" | "mark_ready" | "start" | "complete";
@@ -71,12 +71,23 @@ export function isLocalRepository(repository: Project["repository"]) {
   return !!repository && !/^https?:\/\//i.test(repository);
 }
 
-export function environmentBranch(project: Project, name: string) {
-  return Object.hasOwn(project.environment_branches, name) ? project.environment_branches[name] : null;
+export function projectEnvironments(project: Project) {
+  const branches = project.environment_branches;
+  return project.target_environments.map(name => ({
+    name, branch: Object.hasOwn(branches, name) ? branches[name] : "",
+  }));
+}
+
+export function environmentFields(rows: { name: string; branch: string }[]) {
+  const targets = rows.map(row => ({ name: row.name.trim(), branch: row.branch.trim() }));
+  return {
+    target_environments: targets.map(row => row.name),
+    environment_branches: Object.fromEntries(targets.filter(row => row.branch).map(row => [row.name, row.branch])),
+  };
 }
 
 export const sourceLabels = {
-  codex_chat: "Codex chat", github_issue: "GitHub Issue", github_pull_request: "GitHub pull request",
+  codex_chat: "Codex chat", github_issue: "GitHub Issue", github_pull_request: "GitHub pull request", codeup_merge_request: "Codeup MR",
 } as const satisfies Record<TaskSource["kind"], string>;
 
 export const contextFields = [
@@ -115,7 +126,7 @@ export interface AttachmentChanges {
 export const queueLabels = {
   review: "Task review", needs_review: "Defect triage", awaiting_verification: "Fix verification",
   waiting_input: "Waiting for input", failed: "Execution failed",
-  blocked: "Blocked", interrupted: "Interrupted agent work", proposal: "Subtask proposal", task_batch: "Task batch",
+  blocked: "Blocked", interrupted: "Interrupted agent work", proposal: "Subtask proposal", task_batch: "Task batch", watch: "Watch decision",
 } as const;
 export type QueueKind = keyof typeof queueLabels;
 export function isQueueKind(value: string): value is QueueKind {
@@ -189,9 +200,23 @@ export interface ProjectReturn extends ScrollPosition {
   focusId?: string;
 }
 
-export type DefectOrigin = ProjectReturn | (ScrollPosition & { page: "dashboard" | "search" | "card"; focusId: string; queueItem?: QueueKey });
+export interface TaskLocation {
+  id: number;
+  view: DetailView;
+  draft?: ReviewDraft;
+  position: ScrollPosition;
+  focusId?: string;
+}
 
-export type TaskReturn = ProjectReturn | (ScrollPosition & { page: "defects" | "search" | null; focusId?: string; queueItem?: QueueKey });
+export interface TaskOrigin extends TaskLocation {
+  page: "task-detail";
+  origin: TaskReturn;
+  trail: TaskLocation[];
+}
+
+export type DefectOrigin = ProjectReturn | TaskOrigin | (ScrollPosition & { page: "dashboard" | "search" | "card" | "watchlist"; focusId: string; queueItem?: QueueKey });
+
+export type TaskReturn = ProjectReturn | (ScrollPosition & { page: "defects" | "search" | "watchlist" | null; focusId?: string; queueItem?: QueueKey });
 
 export type RecordLayout = "cards" | "list";
 
@@ -211,11 +236,15 @@ interface ViewState {
   weekPages?: PageDepths<string>;
   calendar?: { date: string; pages: number };
   search?: SearchView;
+  watchLinkId?: number;
+  promptContext?: import("./contracts/prompts").PromptContext;
+  watchlist?: import("./contracts/watchlist").WatchQuery;
   managementPage?: ViewPage | null;
   projectView?: ProjectView;
   defects?: DefectView;
   detail: DetailView;
   taskReturn?: TaskReturn;
+  taskTrail?: TaskLocation[];
   reviewDraft?: ReviewDraft;
 }
 
@@ -223,7 +252,7 @@ export type QuickTaskCard = { kind: "new_task"; sentence?: string; requestId: st
 export type CardTarget =
   | { kind: "queue" }
   | { kind: "agent_status" }
-  | { kind: "task_batch"; id: number }
+  | { kind: "task_batch" | "watch"; id: number }
   | QuickTaskCard
   | { kind: "verify_defect"; id: number; revision: number }
   | { kind: "task" | "defect" | "project"; id: number }

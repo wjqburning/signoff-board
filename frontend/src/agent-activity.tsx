@@ -1,5 +1,5 @@
-import { useEffect, useReducer } from "react";
-import { queueLabels, type AgentActivity, type AgentState, type TaskDetail } from "./contract";
+import { useEffect, useReducer, useState } from "react";
+import { queueLabels, type AgentActivity, type AgentState, type Event, type TaskDetail } from "./contract";
 import { Markdown, Time } from "./controls";
 import { useI18n, type Message } from "./i18n";
 
@@ -39,12 +39,43 @@ export function latestProgress(detail: TaskDetail) {
   return detail.events.items.find(event => event.kind === "progress") ?? detail.earlier_progress;
 }
 
+export function ProgressNote({ progress }: { progress: Event }) {
+  const { t } = useI18n();
+  const [unfinished, setUnfinished] = useState(false);
+  if (!progress.checklist) return <Markdown html={progress.note} />;
+  const { completed, total, unfinished_html } = progress.checklist;
+  return <div className="progress-checklist">
+    <div className="checklist-heading">
+      <strong>{t("Steps {completed}/{total}", { completed, total })}</strong>
+      <progress aria-label={t("Execution checklist")} value={completed} max={total} />
+      {completed < total && <button className="compact-button" type="button" aria-pressed={unfinished}
+        onClick={() => setUnfinished(value => !value)}>{t("Unfinished only")}</button>}
+    </div>
+    <Markdown html={unfinished ? unfinished_html : progress.note} />
+  </div>;
+}
+
+export function AgentHandoff({ detail: { handoff_summary: summary } }: { detail: TaskDetail }) {
+  const { t } = useI18n();
+  if (!summary) return null;
+  return <section className="detail-section">
+    <strong>{t("Agent handoff · revision {version}", { version: summary.revision })}</strong>
+    <div className="detail-meta">{summary.agent} · <Time timestamp={summary.created_at} /> · {t("Comment #{id}", { id: summary.comment_id })}</div>
+    {summary.needs_review && <strong className="warning">{t("The task changed after this handoff. Recheck the requirements and evidence.")}</strong>}
+    <Markdown html={summary.body} />
+  </section>;
+}
+
 export function AgentProgress({ detail }: { detail: TaskDetail }) {
   const activity = useCurrentActivity(detail.agent_activity);
-  if (!activity) return null;
   const progress = latestProgress(detail);
-  return <section className="agent-progress">
-    <AgentSignal activity={activity} />
-    {progress?.id === activity.event_id ? <Markdown html={progress.note} /> : activity.state === "blocked" && <span>{activity.note}</span>}
-  </section>;
+  return <>
+    <AgentHandoff detail={detail} />
+    {activity && <section className="agent-progress">
+      <AgentSignal activity={activity} />
+      {activity.state === "blocked" && progress?.id !== activity.event_id && <span>{activity.note}</span>}
+      {progress && (progress.id === activity.event_id || progress.checklist) &&
+        <ProgressNote key={progress.id} progress={progress} />}
+    </section>}
+  </>;
 }

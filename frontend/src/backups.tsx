@@ -138,7 +138,7 @@ export function BackupSettings({ tool, onPendingChange, onRestored }: BackupProp
         <button type="button" disabled={locked} onClick={() => void run({ kind: "export", id: item.id })}>{t("Export")}</button>
         <button type="button" disabled={locked} onClick={() => void run({ kind: "preview", id: item.id })}>{t("Preview restore")}</button>
         {preview?.id === item.id && <div className="backup-confirm">
-          <strong>{t("{projects} projects · {tasks} tasks · {defects} defects · {attachments} attachments", preview.counts)}</strong>
+          <strong>{t("{projects} projects · {tasks} tasks · {defects} defects · {attachments} attachments · {watch_items} watched items · {prompts} prompts", preview.counts)}</strong>
           <p>{t("Pause Agents and close other board windows. Restoring saves a safety copy, replaces all board data and discards unsaved drafts.")}</p>
           <div className="actions">
             <button type="button" ref={cancel} onClick={() => setPreview(undefined)}>{t("Cancel")}</button>

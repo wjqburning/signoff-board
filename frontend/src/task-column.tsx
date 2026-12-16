@@ -1,3 +1,4 @@
+import { EmptyState } from "./page";
 import { useState } from "react";
 import type { DropTarget } from "./board-drag";
 import { TaskCard, type CardControls } from "./cards";
@@ -62,10 +63,10 @@ export function TaskColumn({ planDate, drop, column, onTask, onMore, busy, scope
         </div>
         <span className="lane-count" aria-hidden>{page.items.length}{cursor !== null ? "+" : ""}</span>
       </div>
-      {!page.items.length && <p className="lane-empty">{t(archive ? "No archived tasks match this view." :
+      {!page.items.length && <EmptyState>{t(archive ? "No archived tasks match this view." :
         scope === "inbox" ? "No items here. Save an idea from Quick task or clear the filters." :
         scope === "calendar" ? "No unfinished tasks planned or due on this day." :
-        period && !otherPlan ? todayLanes[period][1] : "No tasks")}</p>}
+        period && !otherPlan ? todayLanes[period][1] : "No tasks")}</EmptyState>}
       {page.items.length > 0 && (
         <div className="lane-cards">
           {page.items.map((task) => {

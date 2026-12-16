@@ -1,11 +1,11 @@
 import { DraftSlot, useDraftForm, useInitialDraft } from "./drafts";
 import { useState } from "react";
 import { EnvironmentChips, LinkArea } from "./controls";
-import { environmentBranch, errorMessage, type ProjectAction, type OpenLink, type Project, type ProjectOverview, type ProjectDraft, type Tool } from "./contract";
+import { projectEnvironments, environmentFields, errorMessage, type ProjectAction, type OpenLink, type Project, type ProjectOverview, type ProjectDraft, type Tool } from "./contract";
 import { useI18n } from "./i18n";
 import { BranchIcon, EditIcon, FolderIcon, TrashIcon } from "./icons";
 import { MarkdownField } from "./markdown-field";
-import { FormActions, AppPage } from "./page";
+import { FormActions, AppPage, EmptyState, PageError } from "./page";
 
 export type ProjectPageMode = "list" | "create" | { editing: Project };
 
@@ -73,6 +73,7 @@ export function ProjectTools({ project, pending, apply }: {
     <ProjectProgress project={project} />
     <div className="actions">
       <button className="compact-button" type="button" disabled={pending} aria-pressed={project.favorite}
+        title={project.archived ? undefined : t(project.favorite ? "Remove from sidebar" : "Show in sidebar")}
         onClick={() => apply({ kind: "favorite", project_id, value: !project.favorite })}>
         {project.favorite ? "★ " : "☆ "}{t(project.favorite ? "Unfavorite" : "Favorite")}</button>
       <button className="compact-button" type="button" disabled={pending}
@@ -101,7 +102,7 @@ export function Projects({ showArchived, setShowArchived, projects, mode, onMode
   onChanged: (change?: { deletedProjectId?: number }) => Promise<void>;
   report: (message: string) => void;
 }) {
-  const { t, diagnostic } = useI18n();
+  const { t } = useI18n();
   const [deleting, setDeleting] = useState<Project | null>(null);
   const [failure, setFailure] = useState<{ mode: ProjectPageMode; message: string }>();
   const visible = projects.filter(project => showArchived || !project.archived);
@@ -156,9 +157,9 @@ export function Projects({ showArchived, setShowArchived, projects, mode, onMode
         <button className="compact-button" type="button" aria-pressed={showArchived}
           onClick={() => setShowArchived(!showArchived)}>{t(showArchived ? "Hide archived projects" : "Show archived projects")}</button></>}
       back={mode !== "list" ? { label: t("Back to projects"), onClick: () => changeMode("list"), disabled: pending } : undefined}>
-      {error && <p className="error" role="alert">{diagnostic(error)}</p>}
+      {error && <PageError message={error} />}
       {mode === "list" ? (
-        visible.length === 0 ? <p className="lane-empty" role="status">{t(projects.length ? "All projects are archived." : "No projects yet.")}</p> : (
+        visible.length === 0 ? <EmptyState>{t(projects.length ? "All projects are archived." : "No projects yet.")}</EmptyState> : (
           <LinkArea openLink={openLink} report={report}>
             <ul className="project-list" role="list">
               {visible.map((project) => {
@@ -230,9 +231,7 @@ function ProjectEditor({ editingProject, pending, onSubmit, close, tool, openLin
   const { t } = useI18n();
   const { snapshot } = useInitialDraft();
   const [environmentRows, setRows] = useState(() => snapshot?.environmentRows ??
-    editingProject?.target_environments.map((name, id) => ({
-      id, name, branch: environmentBranch(editingProject, name) ?? "",
-    })) ?? []);
+    (editingProject ? projectEnvironments(editingProject).map((row, id) => ({ id, ...row })) : []));
   const auto = useDraftForm({ pending, choices: { environmentRows } });
   function changeRow(id: number, change: { name: string } | { branch: string }) {
     setRows(rows => rows.map(row => row.id === id ? { ...row, ...change } : row));
@@ -247,9 +246,7 @@ function ProjectEditor({ editingProject, pending, onSubmit, close, tool, openLin
         name: text("name"),
         repository: text("repository").trim() || null,
         default_branch: text("default_branch").trim() || null,
-        target_environments: environmentRows.map(row => row.name.trim()),
-        environment_branches: Object.fromEntries(environmentRows.filter(row => row.branch.trim())
-          .map(row => [row.name.trim(), row.branch.trim()])),
+        ...environmentFields(environmentRows),
         notes: text("notes"),
       }, auto.clear);
     }}>

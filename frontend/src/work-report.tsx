@@ -3,7 +3,7 @@ import { copyInstructions, PromptNotice } from "./agents";
 import { errorMessage, type DashboardSnapshot, type ReportView, type Tool, type WorkReport } from "./contract";
 import { Choice } from "./controls";
 import { useI18n } from "./i18n";
-import { PageButtons } from "./page";
+import { PageButtons, EmptyState, PageError } from "./page";
 
 type ReportResult = { data: WorkReport } | { error: string };
 
@@ -97,7 +97,7 @@ export function ReportPanel({ report, reportView: view, onReportView, projects, 
   onTask: (id: number, focusId: string) => void;
   onDefect: (id: number, focusId: string) => void;
 }) {
-  const { t, diagnostic } = useI18n();
+  const { t } = useI18n();
   const change = (patch: Partial<ReportView>) => onReportView({ ...view, page: 1, ...patch });
   const data = report && "data" in report ? report.data : undefined;
   const totals = data?.totals;
@@ -116,7 +116,7 @@ export function ReportPanel({ report, reportView: view, onReportView, projects, 
       <button type="button" onClick={() => change({ date: undefined })}>{t("Today")}</button>
     </div>
     {!report && <p role="status">{t("Loading…")}</p>}
-    {report && "error" in report && <p role="alert">{diagnostic(report.error)} <button type="button" onClick={() => change({ page: view.page })}>{t("Retry")}</button></p>}
+    {report && "error" in report && <PageError message={report.error} retry={() => change({ page: view.page })} />}
     {data && totals && <>
       <h3>{t(view.period === "day" ? "Daily report" : "Weekly report")} · {data.start_date}{data.start_date !== data.end_date && " – " + data.end_date}</h3>
       <dl className="dashboard-metrics">
@@ -133,7 +133,7 @@ export function ReportPanel({ report, reportView: view, onReportView, projects, 
       <p className="muted">{t("Spans are summed per task and can overlap. They do not measure hours worked.")}</p>
       <AgentPerformance rows={data.agent_performance} />
       <ReportCopy data={data} view={view} />
-      {data.items.length === 0 && <p className="lane-empty">{t("No records on this page.")}</p>}
+      {data.items.length === 0 && <EmptyState>{t("No records on this page.")}</EmptyState>}
       <div className="report-records">
         {data.items.map(item => {
           const id = "report-" + item.kind + "-" + item.id;

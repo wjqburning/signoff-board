@@ -2,7 +2,7 @@ import { useEffect, useRef, useState, type KeyboardEvent } from "react";
 import { defectStatusLabels, errorMessage, taskStatusLabel, type SearchHit, type SearchView, type Tool } from "./contract";
 import { useI18n } from "./i18n";
 import { BoardIcon, BugIcon, FolderIcon, SearchIcon } from "./icons";
-import { AppPage, PageButtons } from "./page";
+import { AppPage, PageButtons, EmptyState, PageError } from "./page";
 
 const types = {
   task: { Icon: BoardIcon, label: "Tasks" },
@@ -14,18 +14,7 @@ export function searchHitId(kind: SearchHit["kind"], id: number) {
   return `search-${kind}-${id}`;
 }
 
-export function GlobalSearch({ active, view, version, tool, onChange, onBack, onOpen }: {
-  active: boolean;
-  view: SearchView;
-  version: number;
-  tool: Tool;
-  onChange: (view: SearchView) => void;
-  onBack: () => void;
-  onOpen: (hit: SearchHit) => void;
-}) {
-  const { t, diagnostic } = useI18n();
-  const input = useRef<HTMLInputElement>(null);
-  const list = useRef<HTMLDivElement>(null);
+export function useSearchResults(tool: Tool, view: SearchView, active: boolean, version: number) {
   const [result, setResult] = useState<{ view: SearchView; items: SearchHit[]; has_more: boolean; error?: string }>();
   const current = result?.view === view ? result : undefined;
   const query = view.query.trim();
@@ -43,6 +32,24 @@ export function GlobalSearch({ active, view, version, tool, onChange, onBack, on
     }, 160);
     return () => { cancelled = true; window.clearTimeout(timer); };
   }, [active, view, query, tool, version]);
+
+  return current;
+}
+
+export function GlobalSearch({ active, view, version, tool, onChange, onBack, onOpen }: {
+  active: boolean;
+  view: SearchView;
+  version: number;
+  tool: Tool;
+  onChange: (view: SearchView) => void;
+  onBack: () => void;
+  onOpen: (hit: SearchHit) => void;
+}) {
+  const { t } = useI18n();
+  const input = useRef<HTMLInputElement>(null);
+  const list = useRef<HTMLDivElement>(null);
+  const query = view.query.trim();
+  const current = useSearchResults(tool, view, active, version);
 
   function handleKey(event: KeyboardEvent<HTMLDivElement>) {
     if (event.nativeEvent.isComposing || event.altKey || event.metaKey || event.ctrlKey || event.shiftKey) return;
@@ -77,10 +84,10 @@ export function GlobalSearch({ active, view, version, tool, onChange, onBack, on
       </label>
       {!query ? <p className="muted">{t("Search by title, description, repository or #number.")}</p>
         : !current ? <p className="muted" role="status">{t("Loading…")}</p>
-        : current.error ? <p role="alert" className="error">{diagnostic(current.error)}</p>
+        : current.error ? <PageError message={current.error} />
         : <>
           <div ref={list} className="search-hits">
-            {!current.items.length && <p className="lane-empty" role="status">{t("No matching tasks, projects or defects.")}</p>}
+            {!current.items.length && <EmptyState>{t("No matching tasks, projects or defects.")}</EmptyState>}
             {current.items.map((hit) => {
               const { Icon, label } = types[hit.kind];
               const id = searchHitId(hit.kind, hit.id);

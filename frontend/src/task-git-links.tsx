@@ -102,7 +102,7 @@ export function TaskGitLinks({ detail, tool, pending, setPending, after, onOpenT
   const [error, setError] = useState("");
   const [removing, setRemoving] = useState<number>();
   const [loading, setLoading] = useState(false);
-  const sourcePR = task.source?.kind === "github_pull_request" ? task.source.url : null;
+  const sourcePR = task.source?.kind === "github_pull_request" || task.source?.kind === "codeup_merge_request" ? task.source.url : null;
   const review = task.context.pr_url;
   if (!links.length && !sourcePR && !review && (!project || task.archived_at)) return null;
 
@@ -153,7 +153,7 @@ export function TaskGitLinks({ detail, tool, pending, setPending, after, onOpenT
       <EnvironmentChips project={project} />
     </div>}
     {(sourcePR || review) && <div className="actions">
-      {sourcePR && <a href={sourcePR} title={sourcePR}>{t("Open GitHub PR")}</a>}
+      {sourcePR && <a href={sourcePR} title={sourcePR}>{t(task.source?.kind === "codeup_merge_request" ? "Open Codeup MR" : "Open GitHub PR")}</a>}
       {review && review !== sourcePR && <a href={review} title={review}>{t("Open MR / PR")}</a>}
     </div>}
     {project && local && links.some(link => link.repository === repo) &&

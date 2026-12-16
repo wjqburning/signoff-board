@@ -100,7 +100,7 @@ export function TaskRelationships({ task, relations, tool, onOpenTask, onAddSubt
 
   function taskRows(items: TaskReference[], removable = false) {
     return <ul className="relation-list">{items.map((related) => <li key={related.id}>
-      <button type="button" className="relation-task" onClick={() => onOpenTask(related.id)}>
+      <button type="button" className="relation-task" id={(removable ? "prerequisite-task-" : "related-task-") + related.id} onClick={() => onOpenTask(related.id)}>
         <RelationLabel task={related} />
       </button>
       {removable && <button type="button" className="relation-remove"

@@ -7,7 +7,8 @@ import { FilterPanel, DefectStatusFilter, TaskStatusFilter } from "./filter-pane
 import { Choice, LinkArea, Markdown } from "./controls";
 import { useI18n } from "./i18n";
 import { PlusIcon } from "./icons";
-import { AppPage, Pagination } from "./page";
+import { RecordPage } from "./record-page";
+import { Pagination, EmptyState } from "./page";
 import { ProjectInfo, ProjectTools } from "./projects";
 
 function ProjectLane({ title, count, create, pagination, filters, busy, children }: {
@@ -62,7 +63,7 @@ export function ProjectDetailsPage({ overview, apply, controls, tool, data, view
   const heading = useRef<HTMLHeadingElement>(null);
   useLayoutEffect(() => { heading.current?.focus({ preventScroll: true }); }, [project.id]);
 
-  return <AppPage id="project-detail-page" title={project.name} titleRef={heading}
+  return <RecordPage record={{ project_id: project.id }} id="project-detail-page" title={project.name} titleRef={heading}
     back={{ label: t(view.listOrigin === "card" ? "Back to card" : view.listOrigin === "search" ? "Back to search" : view.listOrigin === "dashboard" ? "Back to dashboard" : "Back to projects"), onClick: onBack }}>
     <LinkArea openLink={openLink} report={report}>
       <div className="project-info"><ProjectInfo project={project} />
@@ -91,7 +92,7 @@ export function ProjectDetailsPage({ overview, apply, controls, tool, data, view
         create={{ id: "project-new-task", label: t("New task"), onClick: onNewTask }}
         pagination={<Pagination label={t("Task pages")} cursors={view.tasks} nextCursor={tasks.next_before_id}
           onChange={(next) => onChange({ ...view, tasks: next })} />}>
-        {!tasks.items.length && <p className="lane-empty">{t(tasksFiltered ? "No matching tasks." : "No tasks")}</p>}
+        {!tasks.items.length && <EmptyState>{t(tasksFiltered ? "No matching tasks." : "No tasks")}</EmptyState>}
         {tasks.items.map((task) => <TaskCard key={task.id} task={task} today={today} scope="project-detail"
           onTask={onTask} controls={controls} />)}
       </ProjectLane>
@@ -107,7 +108,7 @@ export function ProjectDetailsPage({ overview, apply, controls, tool, data, view
         create={{ id: "project-new-defect", label: t("New defect"), onClick: (id) => onDefect({ kind: "create" }, id) }}
         pagination={<Pagination label={t("Defect pages")} cursors={view.defects} nextCursor={defects.next_before_id}
           onChange={(next) => onChange({ ...view, defects: next })} />}>
-        {!defects.items.length && <p className="lane-empty">{t(defectsFiltered ? "No matching defects." : "No defects")}</p>}
+        {!defects.items.length && <EmptyState>{t(defectsFiltered ? "No matching defects." : "No defects")}</EmptyState>}
         {defects.items.map((item) => {
           const id = `defect-card-${item.id}`;
           return <DefectCard key={item.id} context={{ focusId: id }} item={item}
@@ -115,5 +116,5 @@ export function ProjectDetailsPage({ overview, apply, controls, tool, data, view
         })}
       </ProjectLane>
     </div>
-  </AppPage>;
+  </RecordPage>;
 }

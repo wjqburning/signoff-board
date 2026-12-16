@@ -1,4 +1,4 @@
-import { useEffect, useRef, useState, type RefObject } from "react";
+import { useRef, useState, type RefObject } from "react";
 import { errorMessage, type Commands, type PlanningAction, type ProposedTask, type BatchProposal, type TaskGraph, type Recurrence, type TaskDetail, type Tool } from "./contract";
 import { Diagram } from "./task-graph";
 import { Choice, Markdown } from "./controls";
@@ -6,7 +6,10 @@ import { useI18n } from "./i18n";
 
 type Templates = Commands["ui_task_templates"];
 
-export function TaskTemplates({ form, tool }: { form: RefObject<HTMLFormElement | null>; tool: Tool }) {
+export function TaskTemplates({ form, tool, criteria, applyCriteria }: {
+  form: RefObject<HTMLFormElement | null>; tool: Tool;
+  criteria: string[]; applyCriteria: (values: string[]) => void;
+}) {
   const { t, diagnostic } = useI18n();
   const [items, setItems] = useState<Templates[1]["items"]>([]);
   const [name, setName] = useState("");
@@ -35,30 +38,28 @@ export function TaskTemplates({ form, tool }: { form: RefObject<HTMLFormElement 
     }
   }
 
-  function fields() {
+  function descriptionField() {
     const description = form.current?.elements.namedItem("description");
-    const criteria = form.current?.elements.namedItem("criteria");
-    if (description instanceof HTMLTextAreaElement && criteria instanceof HTMLTextAreaElement) return { description, criteria };
+    if (description instanceof HTMLTextAreaElement) return description;
   }
 
   function apply() {
-    const inputs = fields();
-    if (!item || !inputs) return;
-    if (confirm !== "replace" && (inputs.description.value || inputs.criteria.value)) {
+    const description = descriptionField();
+    if (!item || !description) return;
+    if (confirm !== "replace" && (description.value || criteria.length)) {
       setConfirm("replace");
       return;
     }
-    inputs.description.value = item.draft.description;
-    inputs.criteria.value = item.draft.criteria.join("\n");
-    inputs.description.dispatchEvent(new Event("input", { bubbles: true }));
+    description.value = item.draft.description;
+    applyCriteria(item.draft.criteria.length ? item.draft.criteria : [""]);
+    description.dispatchEvent(new Event("input", { bubbles: true }));
     setConfirm(null);
   }
 
   function save() {
-    const inputs = fields();
-    if (inputs) void update({ kind: "save", draft: {
-      title: name.trim(), description: inputs.description.value,
-      criteria: inputs.criteria.value.split(/\r?\n/).map(line => line.trim()).filter(Boolean),
+    const description = descriptionField();
+    if (description) void update({ kind: "save", draft: {
+      title: name.trim(), description: description.value, criteria,
     } });
   }
 
@@ -149,7 +150,7 @@ function ProposalItem({ item, html }: { item: ProposedTask; html: TaskDetail["pr
     <strong>{item.draft.title}</strong>
     {item.depends_on.length > 0 && <span className="card-chip">{t("Prerequisites")} {item.depends_on.map(id => "#" + id).join(", ")}</span>}
     {html.description && <Markdown className="proposal-text" html={html.description} />}
-    <ul>{html.criteria.map((criterion, i) => <li key={i}><Markdown inline html={criterion} /></li>)}</ul>
+    <ul>{html.criteria.map((criterion, i) => <li key={i}><Markdown html={criterion} /></li>)}</ul>
   </>;
 }
 
@@ -206,21 +207,4 @@ export function BatchReview({ batch, onDecision, pending, onOpenTask }: BatchAct
       </div>
     </>}
   </section>;
-}
-
-export function QueueBatch({ id, tool, snapshot, ...actions }: BatchActions & {
-  id: number; tool: Tool; snapshot: Commands["ui_dashboard_snapshot"][1] | undefined;
-}) {
-  const { t, diagnostic } = useI18n();
-  const [result, setResult] = useState<BatchProposal | string>();
-  useEffect(() => {
-    let active = true;
-    void tool("ui_get_task_batch", { proposal_id: id }).then(
-      data => { if (active) setResult(data); },
-      (cause: unknown) => { if (active) setResult(errorMessage(cause)); },
-    );
-    return () => { active = false; };
-  }, [id, tool, snapshot]);
-  if (typeof result === "string") return <p className="error" role="alert">{diagnostic(result)}</p>;
-  return result ? <BatchReview batch={result} {...actions} /> : <p role="status">{t("Loading…")}</p>;
 }

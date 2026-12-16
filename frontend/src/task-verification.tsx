@@ -1,3 +1,4 @@
+import type { RenderedHtml } from "./contract";
 import { CriterionText, Outcome, outcomeLabels, verificationChanged, verificationChecks } from "./verification-checks";
 import { EvidenceDelta, FeedbackComparison } from "./round-comparison";
 import { DraftSlot, useDraftForm, useInitialDraft } from "./drafts";
@@ -14,12 +15,12 @@ import {
 import type { DetailPage, DetailProps } from "./task-detail-types";
 import { EventMeta } from "./task-event-meta";
 
-function Evidence({ references, sources, added }: { references: string[]; sources: string[]; added?: number[] }) {
+function Evidence({ references, sources, added }: { references: RenderedHtml[]; sources: RenderedHtml[]; added?: number[] }) {
   const { t } = useI18n();
   const expected = new Set<string>();
   const links = new Map<string, string>();
   const parser = new DOMParser();
-  function extract(html: string) {
+  function extract(html: RenderedHtml) {
     if (!html.includes("<a ")) return [];
     return parser.parseFromString(html, "text/html").querySelectorAll<HTMLAnchorElement>("a[href]");
   }
@@ -89,7 +90,7 @@ export function Verification({ event, criterion, deliveryEditor, taskId, tool, c
         <section key={label} className="change-summary"><h3>{t(label)}</h3>
           <ul>{entries.map((line, index) => <li key={index}>
             {added?.includes(index + 1) && <span className="round-badge">{t("Added this round")}</span>}
-            {label === "Test results" ? <Markdown html={line} /> : <code>{line}</code>}
+            {label === "Test results" ? <Markdown html={entries[index]} /> : <code>{line}</code>}
           </li>)}</ul>
         </section> : null)}
       {event.verification.deliveries?.length ? <DeliveryRecords key={event.id} taskId={taskId} tool={tool} event={event}

@@ -1,3 +1,4 @@
+import type { RenderedHtml } from "./contract";
 import type { CheckOutcome, Event, TaskDetail } from "./contract";
 import { Markdown } from "./controls";
 import { CheckIcon, CloseIcon } from "./icons";
@@ -17,8 +18,8 @@ export function Outcome({ outcome, individual = false }: { outcome: CheckOutcome
   </span>;
 }
 
-export function CriterionText({ text, html }: { text: string; html?: string }) {
-  return html ? <Markdown html={html} inline /> : text;
+export function CriterionText({ text, html }: { text: string; html?: RenderedHtml }) {
+  return html ? <Markdown html={html} inline={!text.includes("\n") && !text.includes("\r")} /> : text;
 }
 
 export function separateCriteria({ task, latest_verification: latest }: TaskDetail) {

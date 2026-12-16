@@ -1,3 +1,6 @@
+// Only the Rust UI projection can supply HTML to the Markdown renderer.
+export type RenderedHtml = string & { readonly __renderedHtml: unique symbol };
+
 import type { Project } from "./projects";
 import type { AgentActivity } from "./dashboard";
 import type { EnvironmentUpdate, GitLink, GitAction } from "./delivery";
@@ -11,7 +14,7 @@ export interface TaskContext {
 }
 
 export interface TaskSource {
-  kind: "codex_chat" | "github_issue" | "github_pull_request";
+  kind: "codex_chat" | "github_issue" | "github_pull_request" | "codeup_merge_request";
   url: string;
 }
 
@@ -153,34 +156,38 @@ export interface CommentQuote {
 }
 
 export interface TaskComment {
+  handoff_revision?: number;
   previous_session_url?: string;
   id: number;
   agent: string | null;
   created_at: string;
-  body: string;
+  body: RenderedHtml;
   reference: CommentQuote | null;
   attachments: Attachment[];
 }
 
 export interface TaskDetail {
+  handoff_summary?: {
+    comment_id: number; agent: string; created_at: string; revision: number; needs_review: boolean; body: RenderedHtml;
+  };
   agent_activity: AgentActivity | null;
   worktree_shortcuts: boolean;
   git_links: GitLink[];
   comments: Page<TaskComment>;
   recurrence: Recurrence | null;
-  project_notes_html: string;
-  proposal_html: { description: string; criteria: string[] }[];
+  project_notes_html: RenderedHtml;
+  proposal_html: { description: RenderedHtml; criteria: RenderedHtml[] }[];
   proposal: { id: number; agent: string; children: ProposedTask[] } | null;
   attachments: Attachment[];
-  task: Task;
+  task: Task & { description: RenderedHtml };
   relations: TaskRelations;
   raw_description: string;
-  criteria_html?: string[];
+  criteria_html?: RenderedHtml[];
   events: Page<Event>;
   earlier_progress?: Event;
   latest_verification: Event | null;
   latest_return?: Event;
-  return_items: string[];
+  return_items: RenderedHtml[];
   comparison: RoundComparison | null;
   can_close_defect: boolean;
   latest_release?: Event;

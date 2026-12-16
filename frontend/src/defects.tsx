@@ -1,12 +1,13 @@
 import { DraftSlot, useDraftForm, useInitialDraft } from "./drafts";
+import { LinkedWatches } from "./watch-links";
 import { EditHistory } from "./edit-history";
 import { DefectEvidence } from "./defect-duplicates";
 import { useAttachments } from "./attachments";
 import { useCallback, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState, type FormEvent, type Ref } from "react";
-import { Choice, Time } from "./controls";
+import { Choice, LinkArea, Time } from "./controls";
 import {
   severityLabels, errorMessage, type AttachmentChanges, type Defect, type DefectAction, type Severity, type DefectDraft, type DefectRoute, type DefectSummary, type DefectView, type OpenLink,
-  type Page, type ProjectOverview, type DefectOrigin, type QueueKey, type Tool,
+  type Page, type ProjectOverview, type DefectOrigin, type QueueKey, type ScrollPosition, type Tool,
 } from "./contract";
 import { DefectStatusFilter, FilterPanel } from "./filter-panel";
 import { useI18n } from "./i18n";
@@ -14,7 +15,9 @@ import { PreparationPrompt } from "./agents";
 import { DefectBadges, DefectCard } from "./cards";
 import { EditIcon } from "./icons";
 import { MarkdownField } from "./markdown-field";
-import { FormActions, AppPage, Pagination } from "./page";
+import { RecordPage } from "./record-page";
+import { scrollPosition } from "./page-navigation";
+import { FormActions, AppPage, Pagination, EmptyState, PageError } from "./page";
 
 function isSeverity(value: string): value is Severity {
   return Object.hasOwn(severityLabels, value);
@@ -88,7 +91,7 @@ function DefectList({ view, result, projects, onChange, onSearch }: {
   onChange: (next: DefectView) => void;
   onSearch: () => void;
 }) {
-  const { t, diagnostic } = useI18n();
+  const { t } = useI18n();
   const { status, severity, query, cursors } = view;
   const page = result && "page" in result ? result.page : undefined;
   const nextCursor = page?.next_before_id;
@@ -106,16 +109,16 @@ function DefectList({ view, result, projects, onChange, onSearch }: {
         onChange={(value) => onChange({ ...view, severity: isSeverity(value) ? value : undefined, cursors: [] })} />
     </FilterPanel>
     {!result && <p className="muted" role="status">{t("Loading…")}</p>}
-    {result && "error" in result && <p className="error" role="alert">{diagnostic(result.error)}</p>}
-    {page?.items.length === 0 && <p className="lane-empty" role="status">
+    {result && "error" in result && <PageError message={result.error} />}
+    {page?.items.length === 0 && <EmptyState>
       {t(query || severity ? "No matching defects." : status === "converted" ? "No converted defects." :
         status === "needs_review" ? "No defects awaiting review." : "No matching defects.")}
-    </p>}
+    </EmptyState>}
     {page && page.items.length > 0 && <ul className="defect-list" role="list">
       {page.items.map((item) => {
         const project = projects.find(({ id }) => id === item.project_id);
         return <li key={item.id}>
-          <DefectCard item={item} context={{ projectName: project?.name }}
+          <DefectCard item={item} context={{ focusId: "defect-card-" + item.id, projectName: project?.name }}
             onOpen={() => onChange({ ...view, route: { kind: "detail", id: item.id } })} />
         </li>;
       })}
@@ -126,11 +129,13 @@ function DefectList({ view, result, projects, onChange, onSearch }: {
 }
 
 interface DecisionProps {
+  tool: Tool;
+  openLink: OpenLink;
   pending: boolean;
   onAction: (action: DefectAction, clear?: () => void) => void;
 }
 
-function VerifyDefect({ pending, onAction, closed }: DecisionProps & { closed: boolean }) {
+function VerifyDefect({ pending, onAction, closed, tool, openLink }: DecisionProps & { closed: boolean }) {
   const { t } = useI18n();
   const { snapshot } = useInitialDraft();
   const auto = useDraftForm({ pending });
@@ -147,9 +152,8 @@ function VerifyDefect({ pending, onAction, closed }: DecisionProps & { closed: b
         if (!pending && !auto.blocked) onAction({ kind: closed ? "reopen" : "return", reason }, auto.clear);
       }}>
         {auto.notice}
-        <label className="field">{t("What still needs fixing?")}
-          <textarea name="reason" defaultValue={snapshot?.fields.reason} required maxLength={8000} />
-        </label>
+        <MarkdownField tool={tool} openLink={openLink} label={t("What still needs fixing?")}
+          name="reason" defaultValue={snapshot?.fields.reason} required maxLength={8000} />
         <p className="muted">{t("Returning the task also removes it from the archive if archived.")}</p>
         <div><button type="submit" disabled={auto.blocked} className="danger">{t(closed ? "Reopen defect" : "Return for repair")}</button></div>
       </form>
@@ -157,13 +161,13 @@ function VerifyDefect({ pending, onAction, closed }: DecisionProps & { closed: b
   </>;
 }
 
-export function RepairDecision({ defect, pending, onAction }: DecisionProps & { defect: Defect }) {
+export function RepairDecision({ defect, ...decision }: DecisionProps & { defect: Defect }) {
   return <DraftSlot id={"repair:" + defect.id} base={defect.edit_revision}>
-    <VerifyDefect closed={defect.status === "closed"} pending={pending} onAction={onAction} />
+    <VerifyDefect closed={defect.status === "closed"} {...decision} />
   </DraftSlot>;
 }
 
-function DefectDecisions({ defect, pending, onAction }: DecisionProps & { defect: Defect }) {
+function DefectDecisions({ defect, pending, onAction, tool, openLink }: DecisionProps & { defect: Defect }) {
   const { t } = useI18n();
   return <fieldset className="defect-decisions" disabled={pending}>
     {defect.status === "needs_review" && <>
@@ -177,7 +181,7 @@ function DefectDecisions({ defect, pending, onAction }: DecisionProps & { defect
     {defect.task_id === null && defect.status !== "needs_review" &&
       <div><button type="button" onClick={() => onAction({ kind: "restore" })}>{t(defect.status === "duplicate" ? "Undo merge" : "Restore to Needs review")}</button></div>}
     {(defect.status === "awaiting_verification" || defect.status === "closed") &&
-      <RepairDecision defect={defect} pending={pending} onAction={onAction} />}
+      <RepairDecision tool={tool} openLink={openLink} defect={defect} pending={pending} onAction={onAction} />}
     {defect.task_id !== null && <SeverityChoice value={defect.severity}
       onChange={(severity) => onAction({ kind: "set_severity", severity })} />}
   </fieldset>;
@@ -190,7 +194,7 @@ export interface DefectsHandle {
   canRefresh: () => boolean;
 }
 
-export function Defects({ view, pageId, viewRef, active, pending, projects, defaultProject, tool, openLink, onChange, onTask, onBackToOrigin, onPendingChange, onChanged, onResolved }: {
+export function Defects({ view, pageId, viewRef, active, pending, projects, defaultProject, tool, openLink, onChange, onTask, onOpenWatch, onBackToOrigin, onPendingChange, onChanged, onResolved }: {
   view: DefectView;
   pageId: string;
   viewRef: Ref<DefectsHandle>;
@@ -202,17 +206,19 @@ export function Defects({ view, pageId, viewRef, active, pending, projects, defa
   openLink: OpenLink;
   onChange: (next: DefectView) => void;
   onTask: (id: number) => void;
+  onOpenWatch?: (id: number) => void;
   onBackToOrigin: (origin: DefectOrigin) => void;
   onPendingChange: (pending: boolean) => void;
   onChanged: () => void;
-  onResolved: (item: QueueKey, origin: DefectOrigin) => Promise<void>;
+  onResolved: (item: QueueKey, position: ScrollPosition) => Promise<void>;
 }) {
-  const { t, diagnostic } = useI18n();
+  const { t } = useI18n();
   const { route } = view;
   const [data, setData] = useState<{ view: DefectView; result: DefectResult }>();
   const [failure, setFailure] = useState<{ route: DefectRoute; message: string }>();
   const request = useRef<{ view: DefectView; promise: Promise<void> } | undefined>(undefined);
   const loadedEdit = useRef<DefectView | undefined>(undefined);
+  const [source, setSource] = useState<{ rows: DefectSummary[]; top: number; left: number; id: number }>();
   const lastQuery = useRef(view.query);
   const queuedQuery = useRef<number | undefined>(undefined);
   const heading = useRef<HTMLHeadingElement>(null);
@@ -275,7 +281,7 @@ export function Defects({ view, pageId, viewRef, active, pending, projects, defa
     setFailure(undefined);
     try {
       await action();
-      if (resolved && view.origin) await onResolved(resolved, view.origin);
+      if (resolved && view.origin?.page === "dashboard") await onResolved(resolved, view.origin);
       else onChanged();
     } catch (cause) {
       report(errorMessage(cause));
@@ -292,9 +298,21 @@ export function Defects({ view, pageId, viewRef, active, pending, projects, defa
   const title = route.kind === "create" ? t("New defect") :
     route.kind === "edit" ? t("Edit defect") : defect?.title ?? t("Defects");
 
+  useLayoutEffect(() => {
+    if (!active || route.kind !== "list" || !result || !source) return;
+    window.scrollTo(source.left, source.top);
+    document.getElementById("defect-card-" + source.id)?.focus({ preventScroll: true });
+    setSource(undefined);
+  }, [active, route, result, source]);
+
   if (route.kind === "list") {
     return <AppPage id={pageId} label={t("Defects")}>
-      <DefectList view={view} projects={projects} result={result} onChange={onChange} onSearch={() => void refresh()} />
+      <DefectList view={view} projects={projects} result={result} onChange={next => {
+        if (next.route.kind === "detail" && result && "page" in result) {
+          setSource({ rows: result.page.items, ...scrollPosition(), id: next.route.id });
+        }
+        onChange(next);
+      }} onSearch={() => void refresh()} />
     </AppPage>;
   }
 
@@ -325,8 +343,13 @@ export function Defects({ view, pageId, viewRef, active, pending, projects, defa
     go(route.kind === "edit" ? { ...route, kind: "detail" } : { kind: "list" });
   }
 
-  return <AppPage id={pageId} title={title} titleRef={heading}
-    back={{ label: t(route.kind === "edit" || previousDefect ? "Back to defect" : origin?.page === "card" ? "Back to card" : origin?.page === "search" ? "Back to search" : queued ? "Back to review queue" : origin?.page === "dashboard" ? "Back to dashboard" : origin ? "Back to project" : "Back to defects"), onClick: back, disabled: pending }}
+  return <RecordPage record={route.kind === "detail" && defect ? { defect_id: defect.id, project_id: defect.project_id ?? undefined } : undefined}
+    list={source && !origin && !previousDefect ? { rows: source.rows, select: id => {
+      setSource({ ...source, id });
+      go({ kind: "detail", id });
+    } } : undefined}
+    id={pageId} title={title} titleRef={heading}
+    back={{ label: t(route.kind === "edit" || previousDefect ? "Back to defect" : origin?.page === "task-detail" ? "Back to task" : origin?.page === "watchlist" ? "Back to linked records" : origin?.page === "card" ? "Back to card" : origin?.page === "search" ? "Back to search" : queued ? "Back to review queue" : origin?.page === "dashboard" ? "Back to dashboard" : origin ? "Back to project" : "Back to defects"), onClick: back, disabled: pending }}
     actions={route.kind === "detail" && defect && <>
       <button type="button" disabled={pending} onClick={() => go({ ...route, kind: "edit", id: defect.id })}>
         <EditIcon />{t("Edit defect")}
@@ -342,7 +365,7 @@ export function Defects({ view, pageId, viewRef, active, pending, projects, defa
       if (defect.task_id !== null) onTask(defect.task_id);
     }}>{t("Open task {task}", { task: `#${defect.task_id}` })}</button>}
     </>}>
-    {(writeError || readError) && <p className="error" role="alert">{diagnostic(writeError || readError)}</p>}
+    {(writeError || readError) && <PageError message={writeError || readError} />}
     {!result && route.kind !== "create" && <p className="muted" role="status">{t("Loading…")}</p>}
     {route.kind === "detail" && defect && <section className="defect-detail">
       <div className="detail-status">
@@ -360,8 +383,11 @@ export function Defects({ view, pageId, viewRef, active, pending, projects, defa
         onMerge={original => decide(defect, {
           kind: "duplicate", original_id: original.id, original_revision: original.edit_revision,
         })} />
+      <LinkArea openLink={openLink} report={report}>
+        <LinkedWatches key={defect.id} owner={{ defect: defect.id }} tool={tool} openWatch={onOpenWatch} />
+      </LinkArea>
       <EditHistory key={defect.id + ":" + defect.edit_revision} tool={tool} target={{ defect: defect.id }} />
-      <DefectDecisions key={defect.id} defect={defect} pending={pending} onAction={(action, clear) => decide(defect, action, clear)} />
+      <DefectDecisions tool={tool} openLink={openLink} key={defect.id} defect={defect} pending={pending} onAction={(action, clear) => decide(defect, action, clear)} />
     </section>}
     {(route.kind === "create" || (route.kind === "edit" && defect)) &&
       <DraftSlot key={draftId} id={draftId} base={defect?.edit_revision}>
@@ -382,5 +408,5 @@ export function Defects({ view, pageId, viewRef, active, pending, projects, defa
             } else go(next);
           })} />
       </DraftSlot>}
-  </AppPage>;
+  </RecordPage>;
 }

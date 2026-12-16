@@ -1,11 +1,13 @@
 import { BatchReview } from "./task-planning";
 import { AgentProgress } from "./agent-activity";
 import { PreparationPrompt } from "./agents";
-import { useState } from "react";
+import { WatchSummaryPanel } from "./watchlist";
+import type { WatchSummary } from "./contracts/watchlist";
+import { useEffect, useState } from "react";
 import { DefectBadges, type CardControls } from "./cards";
 import { contextLink, Deadline, LinkArea, Markdown, PlannedDate } from "./controls";
 import {
-  emptyFilters, isClosed, taskStatusLabel, priorityLabels, type BoardHost, type CardTarget, type Defect,
+  emptyFilters, errorMessage, isClosed, type DashboardSnapshot, taskStatusLabel, priorityLabels, type BoardHost, type CardTarget, type Defect,
   type ProjectOverview, type QuickTaskCard, type ReviewDraft, type TaskDetail, type BatchProposal, type Tool,
 } from "./contract";
 import { useI18n } from "./i18n";
@@ -18,19 +20,62 @@ import { TaskColumn, type BoardColumn } from "./task-column";
 import { availableActions, taskActionLabels } from "./task-actions";
 import { LatestVerification } from "./task-verification";
 
+type DecisionData =
+  | { kind: "watch"; item: WatchSummary }
+  | { kind: "task_batch"; batch: BatchProposal };
+
 export type CardData =
-  | { kind: "task_batch"; batch: BatchProposal }
+  | DecisionData
   | { kind: "task"; detail: TaskDetail; verificationId?: number }
   | { kind: "defect"; defect: Defect; revision?: number }
   | { kind: "new_task"; card: QuickTaskCard; projects: ProjectOverview[]; tags: string[] }
   | { kind: "project"; project: ProjectOverview }
   | { kind: "list"; column: BoardColumn };
 
+async function readDecision(tool: Tool, kind: DecisionData["kind"], id: number): Promise<DecisionData> {
+  if (kind === "watch") return { kind, item: await tool("ui_watch_summary", { watch_id: id }) };
+  return { kind, batch: await tool("ui_get_task_batch", { proposal_id: id }) };
+}
+
+interface DecisionActions {
+  tool: Tool;
+  pending: boolean;
+  run: (action: () => Promise<unknown>) => void;
+  onOpenTask: (id: number) => void;
+}
+
+function DecisionPanel({ data, tool, pending, run, onOpenTask }: DecisionActions & { data: DecisionData }) {
+  return data.kind === "watch"
+    ? <WatchSummaryPanel item={data.item} pending={pending}
+        acknowledge={action => run(() => tool("ui_update_watchlist", { action }))} />
+    : <BatchReview batch={data.batch} pending={pending}
+        onDecision={action => run(() => tool("ui_plan", { action }))} onOpenTask={onOpenTask} />;
+}
+
+export function QueueDecision({ id, kind, snapshot, ...actions }: DecisionActions & {
+  id: number; kind: DecisionData["kind"]; snapshot?: DashboardSnapshot;
+}) {
+  const { t, diagnostic } = useI18n();
+  const [result, setResult] = useState<DecisionData | string>();
+  const { tool } = actions;
+  useEffect(() => {
+    let active = true;
+    void readDecision(tool, kind, id).then(
+      data => { if (active) setResult(data); },
+      (cause: unknown) => { if (active) setResult(errorMessage(cause)); },
+    );
+    return () => { active = false; };
+  }, [kind, id, tool, snapshot]);
+  if (typeof result === "string") return <p className="error" role="alert">{diagnostic(result)}</p>;
+  return result ? <DecisionPanel data={result} {...actions} /> : <p role="status">{t("Loading…")}</p>;
+}
+
 export async function readCard(tool: Tool, card: Exclude<CardTarget, { kind: "queue" | "agent_status" }>): Promise<CardData> {
   const { filters } = emptyFilters();
   switch (card.kind) {
+    case "watch":
     case "task_batch":
-      return { kind: "task_batch", batch: await tool("ui_get_task_batch", { proposal_id: card.id }) };
+      return readDecision(tool, card.kind, card.id);
     case "task":
     case "review":
       return { kind: "task", detail: await tool("ui_get_task", { task_id: card.id }),
@@ -54,12 +99,13 @@ export async function readCard(tool: Tool, card: Exclude<CardTarget, { kind: "qu
   }
 }
 
-export function ConversationCard({ data, host, today, controls, refresh, report, run, onOpen, onEdit, onMore, busy }: {
+export function ConversationCard({ data, host, today, controls, refresh, onTaskChanged, report, run, onOpen, onEdit, onMore, busy }: {
   data: CardData;
   host: BoardHost;
   today: string;
   controls: CardControls;
   refresh: () => Promise<void>;
+  onTaskChanged: () => Promise<void>;
   report: (message: string) => void;
   run: (action: () => Promise<unknown>) => Promise<boolean>;
   onOpen: (kind: "task" | "defect" | "project", id: number) => void;
@@ -75,14 +121,13 @@ export function ConversationCard({ data, host, today, controls, refresh, report,
   const [cancelled, setCancelled] = useState(false);
 
   function body() {
-    if (data.kind === "task_batch") return <BatchReview batch={data.batch} pending={pending}
-      onDecision={action => void run(() => tool("ui_plan", { action }))}
-      onOpenTask={id => onOpen("task", id)} />;
+    if (data.kind === "task_batch" || data.kind === "watch") return <DecisionPanel
+      data={data} pending={pending} tool={tool} run={run} onOpenTask={id => onOpen("task", id)} />;
     if (data.kind === "new_task") return cancelled
       ? <button type="button" onClick={() => setCancelled(false)}>{t("New task")}</button>
       : <DraftSlot id={"task:quick:" + data.card.requestId}>
           <QuickTask projects={data.projects} availableTags={data.tags} tool={tool} card={data.card}
-            close={task => task ? void refresh() : setCancelled(true)} />
+            close={task => task ? void onTaskChanged() : setCancelled(true)} />
         </DraftSlot>;
     if (data.kind === "list") return <TaskColumn column={data.column} scope="dashboard" today={today}
       planDate={host.card?.kind === "plan" ? host.card.date : undefined} drop={null} controls={controls} onTask={id => onOpen("task", id)} busy={busy || pending} onMore={onMore} />;
@@ -110,7 +155,7 @@ export function ConversationCard({ data, host, today, controls, refresh, report,
               item.status === "converted" ? "The task was returned for repair." :
               "This verification is out of date. Open the defect for its current status.")}</p>
           : <fieldset className="defect-decisions" disabled={pending}>
-              <RepairDecision defect={item} pending={pending} onAction={(action, clear) => void run(async () => {
+              <RepairDecision tool={tool} openLink={openLink} defect={item} pending={pending} onAction={(action, clear) => void run(async () => {
                 await tool("ui_defect_action", { defect_id: item.id, expected_revision: item.edit_revision, action });
                 clear?.();
               })} />
@@ -152,7 +197,7 @@ export function ConversationCard({ data, host, today, controls, refresh, report,
       {verificationId !== undefined && (latest?.id !== verificationId
         ? <p role="status">{t("A newer verification exists. Open task details to review it.")}</p>
         : <LatestVerification detail={detail} tool={tool} openLink={openLink} report={report}
-            onTaskChanged={refresh} reviewDraft={reviewDraft} saveReviewDraft={saveReviewDraft} />)}
+            onTaskChanged={onTaskChanged} reviewDraft={reviewDraft} saveReviewDraft={saveReviewDraft} />)}
       <div className="actions">
         <button type="button" disabled={pending} onClick={() => onOpen("task", task.id)}>{t("View details")}</button>
         {!task.archived_at && verificationId === undefined && <>
@@ -169,7 +214,7 @@ export function ConversationCard({ data, host, today, controls, refresh, report,
     </>;
   }
 
-  const title = data.kind === "task_batch" ? "Task batch" : data.kind === "list" ? "Tasks" : data.kind === "project" ? "Project" :
+  const title = data.kind === "watch" ? "Watch summary" : data.kind === "task_batch" ? "Task batch" : data.kind === "list" ? "Tasks" : data.kind === "project" ? "Project" :
     data.kind === "new_task" ? "New task" : data.kind === "defect" ? (data.revision === undefined ? "Defects" : "Fix verification") :
     data.verificationId === undefined ? "Task details" : "Latest verification";
   return <CardFrame title={t(title)} pending={pending} refresh={refresh}>

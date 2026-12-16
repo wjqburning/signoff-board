@@ -1,3 +1,6 @@
+import type { RenderedHtml } from "./tasks";
+import type { Prompt, PromptAction, PromptQuery, PromptPage, PromptSummary, RenderRequest, Rendered } from "./prompts";
+import type { WatchAction, WatchPage, WatchQuery, WatchSummary, WatchHistoryEntry, WatchOwner, WatchInfo, WatchLink, LinkAction } from "./watchlist";
 import type { LanguagePreference } from "../i18n";
 import type {
   TaskContext, SourcePreview, Draft, Task, TaskVersion, SearchView, SearchHit, CardChanges, TaskReference,
@@ -62,7 +65,7 @@ export type BackupReply =
   | { kind: "saved"; id: string }
   | { kind: "exported"; name: string }
   | { kind: "chunk"; token: string }
-  | { kind: "preview"; token: string; counts: { projects: number; tasks: number; defects: number; attachments: number } }
+  | { kind: "preview"; token: string; counts: { projects: number; tasks: number; defects: number; attachments: number; watch_items: number; prompts: number } }
   | { kind: "restored"; safety: string };
 
 export type AgentClient = "codex" | "claude_code" | "cursor" | "gemini_cli" | "antigravity" | "other";
@@ -99,6 +102,19 @@ export interface Commands {
   ui_read_attachment: [{ attachment_id: number; limit: number }, { data: string }];
   ui_export_attachment: [{ attachment_id: number }, { name: string }];
   ui_project_snapshot: [{ project_id: number; before_task?: number; before_defect?: number; filters: ProjectFilters }, ProjectSnapshot];
+  list_watch_links: [{ owner: WatchOwner; before_id?: number }, Page<WatchLink> & { watch: WatchInfo | null }];
+  ui_update_watch_links: [{ watch_id: number; revision: string; action: LinkAction },
+    { changed: boolean; task_id: number | null; defect_id: number | null }];
+  list_prompts: [PromptQuery, PromptPage];
+  get_prompt: [{ prompt_id: number; version?: number }, Prompt];
+  list_prompt_versions: [{ prompt_id: number; page: number }, PromptPage];
+  render_prompt: [RenderRequest, Rendered];
+  ui_manage_prompt: [{ action: PromptAction }, PromptSummary];
+  ui_open_prompt_draft: [{ request: RenderRequest; preview: string }, { opened: true }];
+  ui_list_watch_items: [WatchQuery, WatchPage];
+  ui_watch_summary: [{ watch_id: number }, WatchSummary];
+  ui_watch_history: [{ watch_id: number; before_id?: number }, Page<WatchHistoryEntry>];
+  ui_update_watchlist: [{ action: WatchAction }, { ok: boolean }];
   ui_list_defects: [{ duplicate_of?: number; status: DefectStatus | null; severity?: Severity; before_id?: number; query?: string }, Page<DefectSummary>];
   ui_get_defect: [{ defect_id: number }, Defect];
   ui_create_defect: [{ attachments: AttachmentChanges; draft: DefectDraft }, Defect];
@@ -106,7 +122,12 @@ export interface Commands {
   ui_defect_action: [{ defect_id: number; expected_revision: number; action: DefectAction }, Defect];
   ui_convert_defect: [{ defect_id: number; expected_revision: number }, Task];
   ui_board_revision: [Record<string, never>, { revision: number; draft_scope: string }];
-  ui_preview_markdown: [{ source: string }, { html: string }];
+  ui_record_label: [{ target: string }, { label: string | null }];
+  ui_diagram_source: [{ offset: number }, { script: string; next_offset: number | null }];
+  ui_preview_markdown: [{ source: string }, {
+    html: RenderedHtml;
+    checklist: ({ offset: number; checked: string; unchecked: string } | null)[];
+  }];
   ui_board_snapshot: [Filters & { lane_pages?: PageDepths<Status>; scope?: BoardScope }, BoardSnapshot];
   get_work_report: [Required<ReportView> & { locale: Exclude<LanguagePreference, "system"> }, WorkReport];
   ui_dashboard_snapshot: [{ date: string; pages: DashboardPages }, DashboardSnapshot];

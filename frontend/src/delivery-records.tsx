@@ -1,7 +1,8 @@
 import { GitDeliveryPanel } from "./git-delivery-check";
 import { useState } from "react";
 import { Choice, Markdown, Time } from "./controls";
-import { environmentBranch, errorMessage, type CiRun, type ReportRecord, type RoundAudit, type EnvironmentRecord, type EnvironmentObservation, type EnvironmentState, type Event, type GitDelivery, type TaskDetail, type Tool } from "./contract";
+import { ciLabels } from "./contracts/delivery";
+import { projectEnvironments, errorMessage, type ReportRecord, type RoundAudit, type EnvironmentRecord, type EnvironmentObservation, type EnvironmentState, type Event, type GitDelivery, type TaskDetail, type Tool } from "./contract";
 import { useI18n, type Message } from "./i18n";
 
 const pushLabels = {
@@ -22,10 +23,6 @@ export interface DeliveryEditor {
   setPending: (pending: boolean) => void;
   refresh: () => Promise<void>;
 }
-
-const ciLabels = {
-  passed: "Passed", failed: "Failed", pending: "Pending", cancelled: "Canceled", unknown: "Unknown",
-} as const satisfies Record<CiRun["status"], Message>;
 
 function RoundEvidence({ item, verificationId, taskId, tool }: {
   item: GitDelivery; verificationId: number; taskId: number; tool: Tool;
@@ -157,18 +154,18 @@ function EnvironmentRows({ verificationId, item, records, editor, observations }
   const { t } = useI18n();
   const project = editor?.detail.task.project;
   const linked = editor?.detail.git_links.some(link => link.id === item.link_id && link.repository === project?.repository);
-  const targets = linked && project ? project.target_environments : [];
+  const targets = new Map(linked && project ? projectEnvironments(project).map(row => [row.name, row.branch]) : []);
   const saved = new Map(records.map(record => [record.environment, record]));
-  const names = new Set([...targets, ...saved.keys()]);
+  const names = new Set([...targets.keys(), ...saved.keys()]);
   if (!names.size) return linked ? <span className="muted">{t("Configure target environments in the project to track delivery.")}</span> : null;
   return <section className="environment-list">
     <h4>{t("Delivery by environment")}</h4>
-    {editor && project && targets.length > 0 && <GitDeliveryPanel key={JSON.stringify([project.updated_at, verificationId, records])}
+    {editor && project && targets.size > 0 && <GitDeliveryPanel key={JSON.stringify([project.updated_at, verificationId, records])}
       taskId={editor.detail.task.id} linkId={item.link_id} verificationId={verificationId} tool={editor.tool} pending={editor.pending} />}
     {Array.from(names, environment => <EnvironmentRow key={environment} environment={environment}
       observations={observations?.filter(entry => entry.update.environment === environment)}
       record={saved.get(environment)} verificationId={verificationId} item={item}
-      editor={targets.includes(environment) ? editor : undefined} />)}
+      defaultBranch={targets.get(environment) || null} editor={targets.has(environment) ? editor : undefined} />)}
   </section>;
 }
 
@@ -201,7 +198,8 @@ function EnvironmentHistory({ entries }: { entries: EnvironmentObservation[] }) 
   </details>;
 }
 
-function EnvironmentRow({ environment, record, verificationId, item, editor, observations }: {
+function EnvironmentRow({ environment, record, verificationId, item, editor, observations, defaultBranch }: {
+  defaultBranch: string | null;
   observations?: EnvironmentObservation[];
   environment: string; record?: EnvironmentRecord; verificationId: number; item: GitDelivery; editor?: DeliveryEditor;
 }) {
@@ -209,8 +207,6 @@ function EnvironmentRow({ environment, record, verificationId, item, editor, obs
   const [draft, setDraft] = useState<{ revision: number; state: EnvironmentState }>();
   const [error, setError] = useState("");
   const saved = record?.state;
-  const project = editor?.detail.task.project;
-  const defaultBranch = project ? environmentBranch(project, environment) : null;
   const revision = record?.revision ?? 0;
   const stale = draft && draft.revision !== revision;
   const state = draft?.state;

@@ -9,6 +9,24 @@
 .markdown :is(h1, h2) { font-size: 1.12em; }
 .markdown :is(ul, ol) { margin-block: 0; padding-inline-start: 1.5em; }
 .markdown li + li { margin-block-start: 4px; }
+.markdown li:has(> input[type="checkbox"], > p:first-child > input[type="checkbox"]) {
+  list-style: none;
+}
+.markdown input[type="checkbox"] {
+  inline-size: 1.1em;
+  block-size: 1.1em;
+  padding: 0;
+  margin: 0 .25em 0 -1.5em;
+  vertical-align: -.15em;
+  accent-color: var(--accent);
+  border-radius: 3px;
+  box-shadow: none;
+}
+.markdown input[type="checkbox"]:enabled { cursor: pointer; }
+.markdown input[type="checkbox"]:focus-visible {
+  outline: 2px solid var(--focus);
+  outline-offset: 2px;
+}
 .markdown table {
   display: block;
   max-inline-size: 100%;
@@ -57,6 +75,26 @@
   padding: 2px 0 2px 12px;
   color: var(--muted);
 }
+
+.markdown .markdown-alert-note { --alert-color: var(--accent); }
+.markdown .markdown-alert-tip { --alert-color: var(--success); }
+.markdown .markdown-alert-important { --alert-color: var(--review); }
+.markdown .markdown-alert-warning { --alert-color: var(--progress); }
+.markdown .markdown-alert-caution { --alert-color: var(--danger); }
+.markdown blockquote[class^="markdown-alert-"] {
+  border-inline-start-color: var(--alert-color);
+  color: var(--ink);
+  padding-block: 4px;
+}
+.markdown-alert-heading {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  color: var(--alert-color);
+  font-weight: 600;
+}
+.markdown-alert-heading + * { margin-top: 4px; }
+.markdown blockquote > :last-child { margin-bottom: 0; }
 
 /* Verification & Checks */
 .section-heading {
@@ -346,3 +384,23 @@ summary:hover::before {
 .historical-feedback summary {
   font-weight: 600;
 }
+
+.markdown [hidden] { display: none; }
+.markdown .md-action {
+  display: inline; min-height: 0; padding: 0 .15em; font: inherit; text-align: start;
+  color: var(--accent); background: transparent; border: 0; box-shadow: none;
+  white-space: normal; overflow-wrap: anywhere; text-decoration: underline;
+}
+.markdown .md-action[aria-expanded] { text-decoration: none; min-width: 1.5em; }
+.md-action[aria-expanded]::before { content: "▾"; }
+.md-action[aria-expanded="false"]::before { content: "▸"; }
+.md-outline { padding: 6px 10px; background: var(--tint-subtle); border-radius: 6px; }
+.md-outline summary { cursor: pointer; }
+.markdown .md-outline .md-action { display: block; }
+.markdown .footnote-definition { border-top: 1px solid var(--line); font-size: .92em; }
+.md-diagram { margin: 0; min-width: 0; }
+.md-diagram > button { margin: 4px 6px 4px 0; }
+.md-diagram > span { display: block; color: var(--muted); }
+.md-diagram > div { overflow: auto; max-height: 60vh; background: white; border-radius: 6px; }
+.md-diagram svg { display: block; margin: auto; max-width: none; }
+.md-measure { position: fixed; visibility: hidden; inset: 0; pointer-events: none; }

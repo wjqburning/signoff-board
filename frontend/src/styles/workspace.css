@@ -1,0 +1,64 @@
+.record-workspace {
+  container: record / inline-size;
+  min-inline-size: 0;
+}
+.record-index,
+.record-toggle { display: none; }
+
+@container record (min-width: 980px) {
+  .record-toggle { display: inline-flex; }
+  .record-layout[data-panel="true"] {
+    display: grid;
+    grid-template-columns: clamp(220px, 24%, 330px) minmax(0, 1fr);
+    align-items: start;
+    gap: 20px;
+  }
+  .record-index {
+    position: sticky;
+    inset-block-start: 12px;
+    display: grid;
+    gap: 4px;
+    padding: 6px;
+    border: 1px solid var(--line);
+    border-radius: var(--radius-lg);
+    background: var(--surface);
+    max-block-size: calc(100vh - 24px);
+    overflow: auto;
+  }
+  .record-index button {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    align-items: baseline;
+    gap: 8px;
+    padding: 10px;
+    white-space: normal;
+    overflow-wrap: anywhere;
+    text-align: start;
+    border-color: transparent;
+    box-shadow: none;
+  }
+  .record-index button[aria-current="true"] {
+    color: var(--success);
+    background: var(--success-tint);
+  }
+}
+@container record (max-width: 1200px) {
+  .record-layout[data-panel="true"] :is(.project-columns, .detail-layout:has(.detail-sidebar > *)) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+.record-prompts {
+  inline-size: min(850px, 96vw);
+  max-block-size: 90vh;
+  background: var(--surface);
+  border: 1px solid var(--line);
+  color: var(--ink);
+  border-radius: var(--radius-lg);
+  box-shadow: var(--shadow-md);
+  padding: clamp(12px, 2vw, 24px);
+  overscroll-behavior: contain;
+}
+.record-prompts::backdrop { background: rgba(15, 23, 42, .34); }
+.record-prompts > .icon-button { float: right; margin-inline-start: 8px; }
+.record-prompts .project-list { grid-template-columns: minmax(0, 1fr); }
+:root:has(.record-prompts[open]) { overflow-y: hidden; }

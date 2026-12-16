@@ -9,14 +9,14 @@ import { createRoot } from "react-dom/client";
 import { LinkArea, localCalendarDate } from "./controls";
 import {
   emptyFilters, errorMessage, initialDetailView, type BoardHost, type BoardView, type CalendarMove,
-  type DashboardTab, type QueueKey, type ReportView, type DefectView, type DetailView, type Filters,
-  type ProjectReturn, type ProjectView, type RecordLayout, type ReviewDraft, type ScrollPosition,
-  type SearchHit, type SearchView, type Task, type TaskDetail, type TaskReturn, type ViewPage,
+  type DashboardTab, type QueueKey, type ReportView, type DefectView, type Filters,
+  type ProjectReturn, type ProjectView, type RecordLayout, type ScrollPosition,
+  type SearchHit, type SearchView, type Task, type TaskDetail, type TaskLocation, type TaskOrigin, type TaskReturn, type ViewPage,
   type ViewScope,
 } from "./contract";
 import { TaskDetailsPage } from "./task-detail";
-import { QueueBatch } from "./task-planning";
-import { AppPage } from "./page";
+import { RecordWorkspace, type RecordList } from "./record-page";
+import { AppPage, EmptyState } from "./page";
 import { AgentProvider, useHandoff } from "./agents";
 import { DraftProvider, DraftSlot } from "./drafts";
 import { QuickTask } from "./quick-task";
@@ -24,17 +24,21 @@ import { TaskEditor } from "./task-editor";
 import { LocaleProvider, useI18n } from "./i18n";
 import { useBoardDrag } from "./board-drag";
 import { BatchBar, useTaskSelection } from "./batch";
-import type { CardControls } from "./cards";
-import { BoardToolbar, type BoardDestination, type ToolbarPrimaryAction } from "./board-toolbar";
-import { TaskColumn } from "./task-column";
+import { taskCardId, type CardControls } from "./cards";
+import { BoardToolbar, type ToolbarPrimaryAction } from "./board-toolbar";
+import { isDuePeriod, TaskColumn } from "./task-column";
 import { ProjectDetailsPage } from "./project-detail";
+import { WatchLinksPage } from "./watch-links";
+import { PromptLibrary, type PromptView } from "./prompt-library";
+import type { PromptContext } from "./contracts/prompts";
+import { Watchlist, emptyWatchQuery, type WatchEditor } from "./watchlist";
 import { Projects, type ProjectPageMode } from "./projects";
 import { Defects, type DefectsHandle } from "./defects";
-import { CustomViews } from "./custom-views";
+import type { BoardDestination } from "./board-sidebar";
 import type { ViewTarget } from "./saved-views";
 import { BoardFilters } from "./filter-panel";
 import { GlobalSearch, searchHitId } from "./global-search";
-import { ConversationCard } from "./conversation-card";
+import { ConversationCard, QueueDecision } from "./conversation-card";
 import { Dashboard, initialQueue, queueItemId } from "./dashboard";
 import { useWorkReport } from "./work-report";
 import { MonthCalendar } from "./month-calendar";
@@ -45,6 +49,7 @@ import { useTaskDetail } from "./use-task-detail";
 import { useProjectDetail } from "./use-project-detail";
 import { usePageNavigation, useRestorePosition, scrollPosition, type ActivePage } from "./page-navigation";
 import { useBoardPoll } from "./use-board-poll";
+import { MarkdownTools } from "./markdown";
 import "./styles.css";
 
 declare global {
@@ -92,7 +97,7 @@ function Board({ host, viewRef, restored, onRestored }: {
     usePageNavigation(host, selection.close, leaveProject, setError);
   const {
     snapshot, setSnapshot, today, calendarDate, setCalendarDate, calendar, value, scope, scopeRef, setScope,
-    dashboardPages, filtersRef, displayedDate, boardViewState, cancelQueued,
+    dashboardTab, selectDashboard, dashboardPages, filtersRef, displayedDate, boardViewState, cancelQueued,
     listEpoch, boardBusy, more, dashboardCard,
     loadBoard, loadMore, changeDashboardPage, changeFilters, applyFilters,
   } = useBoardData(host, activePageRef, setError, selection.close);
@@ -109,6 +114,8 @@ function Board({ host, viewRef, restored, onRestored }: {
   const handoff = useHandoff(host.tool);
   const { theme, selectTheme } = useTheme(host.previousView?.theme, host.setWindowTheme);
   const [showArchived, setShowArchived] = useState(false);
+  const [expanded, setExpanded] = useState(false);
+  const taskTrail = useRef<TaskLocation[]>(host.previousView?.taskTrail ?? []);
   const [layout, setLayout] = useState(() => host.previousView?.layout ?? savedLayout());
 
   function selectLayout(next: RecordLayout) {
@@ -132,17 +139,24 @@ function Board({ host, viewRef, restored, onRestored }: {
   const searchOrigin = useRef<{
     page: ActivePage | null; position: ScrollPosition; focusId: string;
     project?: ProjectView; defect?: DefectView;
-    task?: { id: number; origin: TaskReturn; view: DetailView; draft?: ReviewDraft };
+    task?: TaskOrigin;
   } | null>(null);
 
   const taskReturn = useRef<TaskReturn>(host.previousView?.taskReturn ?? { page: null, left: 0, top: 0 });
   const defectsRef = useRef<DefectsHandle>(null);
   const [defectSaving, setDefectSaving] = useState(false);
+  const [watchLinkId, setWatchLinkId] = useState(host.previousView?.watchLinkId);
+  const [watchQuery, setWatchQuery] = useState(host.previousView?.watchlist ?? emptyWatchQuery);
+  const [watchEditor, setWatchEditor] = useState<WatchEditor | null>(null);
+  const [watchPending, setWatchPending] = useState(false);
+  const [promptContext, setPromptContext] = useState<PromptContext>(host.previousView?.promptContext ?? {});
+  const [promptView, setPromptView] = useState<PromptView>({ kind: "list" });
+  const [promptPending, setPromptPending] = useState(false);
+  const [promptVersion, setPromptVersion] = useState(0);
+  const [watchVersion, setWatchVersion] = useState(0);
   const [projectMode, setProjectMode] = useState<ProjectPageMode>("list");
   const [projectSaving, setProjectSaving] = useState(false);
   const [refreshing, setRefreshing] = useState(false);
-  const [dashboardTab, setDashboardTab] = useState<DashboardTab>(host.card?.kind === "queue" ? "queue" :
-    host.card?.kind === "agent_status" ? "agent" : host.previousView?.dashboardTab ?? "overview");
   const [reportView, setReportView] = useState<ReportView>(host.previousView?.reportView ?? { period: "day", project_id: null, page: 1 });
   const reportOpen = scope === "dashboard" && dashboardTab === "report";
   const report = useWorkReport(host.tool, reportOpen ? snapshot.dashboard : undefined, today, reportView);
@@ -151,6 +165,8 @@ function Board({ host, viewRef, restored, onRestored }: {
     cancelQueued();
     const id = currentTask.current;
     const page = activePageRef.current;
+    if (page === "prompts") setPromptVersion(version => version + 1);
+    if (page === "watchlist") setWatchVersion(version => version + 1);
     if (page === "search") setSearchVersion((version) => version + 1);
     await Promise.all([loadBoard(), page === "defects"
       ? defectsRef.current?.refresh()
@@ -177,11 +193,11 @@ function Board({ host, viewRef, restored, onRestored }: {
     }
   }
 
-  async function refreshCard() {
+  async function runRefresh(load: () => Promise<void>) {
     setError("");
     setRefreshing(true);
     try {
-      await refresh();
+      await load();
     } catch (cause) {
       setError(errorMessage(cause));
     } finally {
@@ -251,8 +267,10 @@ function Board({ host, viewRef, restored, onRestored }: {
       !backupPending && !taskActionPending &&
       !boardBusy() && !projectBusy.current && !detailBusy() && activePageRef.current !== "task-editor" &&
       (activePageRef.current !== "defects" || defectsRef.current?.canRefresh() !== false) &&
+      (activePageRef.current !== "prompts" || (!promptPending && promptView.kind === "list")) &&
+      (activePageRef.current !== "watchlist" || (!watchPending && !watchEditor)) &&
       (activePageRef.current !== "projects" || (!projectSaving && projectMode === "list")) &&
-      !document.querySelector(".choice-menu");
+      !document.querySelector(".choice-menu, .record-prompts[open]");
   }
 
   const { poll, liveError } = useBoardPoll(host, canPoll, displayedDate, async () => {
@@ -273,42 +291,27 @@ function Board({ host, viewRef, restored, onRestored }: {
     viewState: () => ({
       ...boardViewState(), language: preference, theme, layout, search, dashboardTab, reportView,
       managementPage: activePageRef.current === "task-editor" ? null : activePageRef.current,
-      defects: defectViewRef.current ?? undefined, projectView: projectView.current,
-      detail: detailViewRef.current, taskReturn: taskReturn.current, reviewDraft: reviewDraft.current }),
+      promptContext, watchLinkId, watchlist: watchQuery, defects: defectViewRef.current ?? undefined, projectView: projectView.current,
+      detail: detailViewRef.current, taskReturn: taskReturn.current, taskTrail: taskTrail.current, reviewDraft: reviewDraft.current }),
     poll,
   }));
 
-  async function reload() {
-    setError("");
-    setRefreshing(true);
-    try {
-      await host.reload();
-    } finally {
-      setRefreshing(false);
-    }
-  }
-
-  function toggleScope(next: ViewScope) {
-    openScope(!activePageRef.current && scopeRef.current === next ? "board" : next);
-  }
+  // An explicit refresh renews the host session. Post-write updates only read data.
+  const reload = () => runRefresh(host.reload);
 
   function openScope(target: ViewScope) {
     showPage(null);
     scopeRef.current = target;
     setScope(target);
     closeTask();
-    setSnapshot((prior) => ({ pending: prior.pending, columns: [], projects: [], agents: [], tags: [] }));
+    setSnapshot(prior => ({ ...prior, card: undefined, dashboard: undefined, days: undefined, columns: [] }));
     void refresh().catch((cause: unknown) => setError(errorMessage(cause)));
   }
 
-  function changeDashboardTab(tab: DashboardTab) {
-    if (tab === dashboardTab) return;
-    setDashboardTab(tab);
-    if (tab === "queue") changeDashboardPage("queue", initialQueue);
-    else {
-      selection.close();
-      dashboardPages.current.queue = undefined;
-    }
+  function openDashboard(tab: DashboardTab, kind?: QueueKey["kind"] | null) {
+    if (tab === "queue" && kind !== undefined) dashboardPages.current.queue = { ...initialQueue, kind };
+    selectDashboard(tab);
+    openScope("dashboard");
   }
 
   function changeCalendarDay(date: string) {
@@ -373,16 +376,51 @@ function Board({ host, viewRef, restored, onRestored }: {
   }
 
   function openTask(id: number, focusId?: string, transferEventId?: number) {
+    taskTrail.current = [];
     if (activePageRef.current !== "task-detail") {
+      const page = activePageRef.current;
       taskReturn.current = activePageRef.current === "project-detail" && projectView.current
         ? projectOrigin(projectView.current, focusId)
-        : { page: activePageRef.current === "search" ? "search" : activePageRef.current === "defects" ? "defects" : null, ...scrollPosition(), focusId };
+        : { page: page === "search" || page === "defects" || page === "watchlist" ? page : null, ...scrollPosition(), focusId };
     }
     showPage("task-detail");
     void loadTask(id, transferEventId).catch((cause: unknown) => setError(errorMessage(cause)));
   }
 
+  function taskLocation(id: number): TaskLocation {
+    return { id, position: scrollPosition(), focusId: document.activeElement?.id || undefined,
+      view: detailViewRef.current, draft: reviewDraft.current };
+  }
+
+  function taskOrigin(id: number): TaskOrigin {
+    return { ...taskLocation(id), page: "task-detail", origin: taskReturn.current, trail: [...taskTrail.current] };
+  }
+
+  function openRelatedTask(id: number) {
+    const from = currentTask.current;
+    if (from === null || from === id) return;
+    const trail = taskTrail.current;
+    const prior = trail.findIndex(entry => entry.id === id);
+    if (prior >= 0) {
+      const [entry] = trail.splice(prior);
+      return restoreLocation(entry);
+    }
+    trail.push(taskLocation(from));
+    showPage("task-detail");
+    void loadTask(id).catch((cause: unknown) => setError(errorMessage(cause)));
+  }
+
+  function restoreLocation(entry: TaskLocation | TaskOrigin) {
+    if ("page" in entry) {
+      taskReturn.current = entry.origin;
+      taskTrail.current = entry.trail;
+    }
+    showPage("task-detail", entry.position, entry.focusId ?? "task-detail-page-title");
+    void restoreTask(entry.id, entry.view, entry.draft).catch((cause: unknown) => setError(errorMessage(cause)));
+  }
+
   function openQueueItem(item: QueueKey, position = scrollPosition()) {
+    taskTrail.current = [];
     closeTask();
     const origin = { left: position.left, top: position.top, focusId: queueItemId(item), queueItem: item };
     if (item.kind === "needs_review" || item.kind === "awaiting_verification") {
@@ -390,7 +428,7 @@ function Board({ host, viewRef, restored, onRestored }: {
         origin: { ...origin, page: "dashboard" } });
     } else {
       taskReturn.current = { ...origin, page: null };
-      if (item.kind === "task_batch") return showPage("task-batch");
+      if (item.kind === "task_batch" || item.kind === "watch") return showPage("queue-decision");
       showPage("task-detail");
       void loadTask(item.id).catch((cause: unknown) => setError(errorMessage(cause)));
     }
@@ -400,7 +438,7 @@ function Board({ host, viewRef, restored, onRestored }: {
     const page = activePageRef.current;
     const previousPage = dashboardPages.current.queue?.page;
     const stillOpen = () => activePageRef.current === page && scopeRef.current === "dashboard" &&
-      (page === "task-batch" ? taskReturn.current.page === null && taskReturn.current.queueItem === item
+      (page === "queue-decision" ? taskReturn.current.page === null && taskReturn.current.queueItem === item
         : page === "task-detail" ? currentTask.current === item.id && taskReturn.current.page === null && taskReturn.current.queueItem === item
         : page === "defects" && defectViewRef.current?.origin === position);
     if (!stillOpen()) return;
@@ -422,6 +460,8 @@ function Board({ host, viewRef, restored, onRestored }: {
   }
 
   function returnToTaskList() {
+    const parent = taskTrail.current.pop();
+    if (parent) return restoreLocation(parent);
     const origin = taskReturn.current;
     closeTask();
     if (origin.page === "project-detail") openProject(origin.project, origin);
@@ -431,6 +471,7 @@ function Board({ host, viewRef, restored, onRestored }: {
 
   function openTaskEditor(detail: TaskDetail | null, parent?: Task, fromProject?: ProjectReturn) {
     if (!editing || fromProject) {
+      if (activePageRef.current !== "task-detail") taskTrail.current = [];
       const returnTaskId = activePageRef.current === "task-detail" ? currentTask.current : null;
       const position = scrollPosition();
       const draft: EditingTask = {
@@ -499,25 +540,36 @@ function Board({ host, viewRef, restored, onRestored }: {
 
   const searchOpen = activePage === "search";
   const projectDetailsOpen = activePage === "project-detail";
-  const activeScope = activePage ?? scope;
+  const activeScope = activePage ?? (scope === "dashboard" && dashboardTab !== "overview" ? dashboardTab : scope);
   const defectsOpen = activePage === "defects";
+  const promptsOpen = activePage === "prompts";
+  const watchOpen = activePage === "watchlist";
   const projectsOpen = activePage === "projects";
   const settingsOpen = activePage === "settings";
   const taskEditorOpen = activePage === "task-editor";
   const taskDetailsOpen = activePage === "task-detail";
   const taskQueueItem = taskReturn.current.page === null ? taskReturn.current.queueItem : undefined;
-  const taskBack = { label: t(taskQueueItem ? "Back to review queue" :
+  const taskBack = { label: t(taskTrail.current.length ? "Back to task" : taskQueueItem ? "Back to review queue" :
+    taskReturn.current.page === "watchlist" ? "Back to linked records" :
     taskReturn.current.page === "search" ? "Back to search" :
     taskReturn.current.page === "project-detail" ? "Back to project" :
-    taskReturn.current.page === "defects" ? "Back to defect" : host.card ? "Back to card" : scope === "inbox" ? "Back to inbox" : scope === "dashboard" ? "Back to dashboard" : "Back to tasks"), onClick: returnToTaskList };
+    taskReturn.current.page === "defects" ? "Back to defect" : host.card ? "Back to card" : scope === "inbox" ? "Back to inbox" : scope === "dashboard" ? dashboardTab === "report" ? "Back to reports" :
+      dashboardTab === "agent" ? "Back to agent status" : "Back to dashboard" : "Back to tasks"), onClick: returnToTaskList };
   const editingDefect = defectView?.route.kind === "create" || defectView?.route.kind === "edit";
   const defectFormOpen = defectsOpen && editingDefect;
   const projectFormOpen = projectsOpen && projectMode !== "list";
   const showLayout = (!activePage && !reportOpen) || searchOpen || projectDetailsOpen ||
+    (promptsOpen && promptView.kind === "list") || (watchOpen && !watchEditor && !watchLinkId) ||
     (projectsOpen && !projectFormOpen) || (defectsOpen && defectView?.route.kind === "list");
-  const switchingDisabled = backupPending || taskActionPending || (defectsOpen && defectSaving) || (projectsOpen && projectSaving) || (taskEditorOpen && taskSaving);
+  const switchingDisabled = promptPending || watchPending || backupPending || taskActionPending || (defectsOpen && defectSaving) || (projectsOpen && projectSaving) || (taskEditorOpen && taskSaving);
   const primaryAction: ToolbarPrimaryAction | undefined = activeScope === "inbox" ? {
     id: "new-task", label: "Add to inbox", disabled: switchingDisabled, onClick: openQuickTask,
+  } : promptsOpen ? promptView.kind !== "list" ? undefined : {
+    id: "new-prompt", label: "New prompt", disabled: switchingDisabled,
+    onClick: () => setPromptView({ kind: "create" }),
+  } : watchOpen && watchLinkId ? undefined : watchOpen ? {
+    id: "new-watch", label: "Add to watchlist", disabled: !!watchEditor || switchingDisabled,
+    onClick: () => setWatchEditor("new"),
   } : projectsOpen || projectDetailsOpen ? {
     id: "new-project", label: "New project", disabled: projectFormOpen || switchingDisabled,
     onClick: () => { showPage("projects"); setProjectMode("create"); },
@@ -535,8 +587,31 @@ function Board({ host, viewRef, restored, onRestored }: {
     if (projectDetailsOpen) return projectDetail?.data.tasks.items ?? [];
     if (!snapshot.dashboard) return snapshot.columns.flatMap(column => column.page.items);
     const { planned, overdue, review, agent, interrupted } = snapshot.dashboard;
-    const sections = dashboardTab === "agent" ? [agent, review, interrupted] : [planned, overdue, review, agent];
+    const sections = dashboardTab === "agent" ? [agent, review, interrupted] : [planned, overdue, review, agent, interrupted];
     return sections.flatMap(section => section.items);
+  }
+
+  function recordList(): RecordList | undefined {
+    if (projectDetailsOpen && currentProject && !currentProject.listOrigin) {
+      return {
+        rows: snapshot.projects.filter(project => showArchived || !project.archived)
+          .map(({ id, name }) => ({ id, title: name })),
+        select: id => {
+          leaveProject();
+          openProject({ id, listPosition: currentProject.listPosition, tasks: [], defects: [], filters: {} });
+        },
+      };
+    }
+    const origin = taskReturn.current;
+    if (taskDetailsOpen && !taskTrail.current.length && origin.page === null && !origin.queueItem && scope !== "dashboard") {
+      const rows = [...new Map(loadedTasks().map(task => [task.id, task])).values()];
+      return { rows, select: id => {
+        const column = snapshot.columns.find(c => c.page.items.some(task => task.id === id));
+        const period = column && isDuePeriod(column.key) ? column.key : undefined;
+        taskReturn.current = { ...origin, focusId: taskCardId(id, period) };
+        openTask(id);
+      } };
+    }
   }
 
   function openQuickTask() {
@@ -568,7 +643,7 @@ function Board({ host, viewRef, restored, onRestored }: {
   }
 
   const onShortcut = useEffectEvent((event: KeyboardEvent) => {
-    if (quickOpen) return;
+    if (quickOpen || document.querySelector("dialog[open]")) return;
     if (host.card || !host.root.isConnected || event.defaultPrevented || event.isComposing || event.shiftKey || event.altKey ||
       !(event.metaKey || event.ctrlKey)) return;
     const key = event.key.toLowerCase();
@@ -577,6 +652,14 @@ function Board({ host, viewRef, restored, onRestored }: {
     if (event.repeat || switchingDisabled || document.querySelector(".choice-menu")) return;
     if (key === "n") {
       if (activeScope === "inbox") return openQuickTask();
+      if (promptsOpen) {
+        if (promptView.kind === "list") setPromptView({ kind: "create" });
+        return;
+      }
+      if (watchOpen) {
+        if (!watchEditor && !watchLinkId) setWatchEditor("new");
+        return;
+      }
       if (!taskEditorOpen && !projectFormOpen && !defectFormOpen) {
         openTaskEditor(null, undefined, projectDetailsOpen && currentProject ? projectOrigin(currentProject, "project-new-task") : undefined);
       }
@@ -616,9 +699,7 @@ function Board({ host, viewRef, restored, onRestored }: {
         page: activePage, position: scrollPosition(), focusId: document.activeElement?.id || "global-search",
         project: projectDetailsOpen ? currentProject : undefined,
         defect: (defectsOpen || taskDetailsOpen && taskReturn.current.page === "defects") && defectView ? defectView : undefined,
-        task: taskDetailsOpen && currentTask.current !== null ? {
-          id: currentTask.current, origin: taskReturn.current, view: detailViewRef.current, draft: reviewDraft.current,
-        } : undefined,
+        task: taskDetailsOpen && currentTask.current !== null ? taskOrigin(currentTask.current) : undefined,
       };
     }
     showPage("search", { top: 0, left: 0 }, "global-query");
@@ -634,10 +715,7 @@ function Board({ host, viewRef, restored, onRestored }: {
       setDefectDrafts((drafts) => drafts.filter((draft) => draft !== defect));
       navigateDefects(defect);
     }
-    if (task) {
-      taskReturn.current = task.origin;
-      void restoreTask(task.id, task.view, task.draft).catch((cause: unknown) => setError(errorMessage(cause)));
-    }
+    if (task) return restoreLocation({ ...task, position, focusId });
     showPage(page, position, focusId);
   }
 
@@ -684,8 +762,7 @@ function Board({ host, viewRef, restored, onRestored }: {
         return;
       case "queue":
         dashboardPages.current.queue = { ...target.filters, page: 1 };
-        setDashboardTab("queue");
-        openScope("dashboard");
+        openDashboard("queue");
         return;
       default:
         applyFilters(target.filters, target.scope);
@@ -693,26 +770,51 @@ function Board({ host, viewRef, restored, onRestored }: {
     }
   }
 
-  function navigateFromToolbar(destination: BoardDestination) {
+  function openWatch(id: number) {
+    if (switchingDisabled) return;
+    setWatchEditor(null);
+    setWatchLinkId(id);
+    showPage("watchlist");
+  }
+
+  function navigate(destination: BoardDestination) {
+    if (switchingDisabled) return;
     switch (destination) {
+      case "prompts":
+        if (promptsOpen && promptView.kind === "list") return;
+        if (!promptsOpen) setPromptContext(
+          taskDetailsOpen && detail ? { task_id: detail.task.id, project_id: detail.task.project?.id } :
+          defectsOpen && defectView?.route.kind === "detail" ? { defect_id: defectView.route.id } :
+          projectDetailsOpen ? { project_id: currentProject?.id } : {}
+        );
+        setPromptView({ kind: "list" });
+        showPage("prompts");
+        return;
+      case "watchlist":
+        setWatchLinkId(undefined);
+        showPage("watchlist");
+        return;
       case "projects":
-        if (projectsOpen) toggleScope("board");
+        if (projectsOpen) return;
         else if (projectDetailsOpen) returnToProjects();
         else showPage("projects");
         return;
       case "defects":
-        if (defectsOpen) toggleScope("board");
+        if (defectsOpen && defectView?.route.kind === "list") return;
         else if (defectDrafts.length && !editingDefect) resumeDefectDraft();
         else if (defectView?.origin && defectView.route.kind === "detail") {
           openDefects({ ...defectView, origin: undefined, route: { kind: "list" } });
         } else openDefects(defectView ?? { route: { kind: "list" }, status: "needs_review", query: "", cursors: [] });
         return;
       case "dashboard":
-      case "board":
-        if (activeScope === destination) return;
-        break;
+      case "agent":
+      case "queue":
+      case "report":
+        if (activeScope !== destination) openDashboard(destination === "dashboard" ? "overview" : destination);
+        return;
+      default:
+        if (activeScope !== destination) openScope(destination);
     }
-    toggleScope(destination);
   }
 
   return (
@@ -727,11 +829,10 @@ function Board({ host, viewRef, restored, onRestored }: {
         {!host.card && <BoardToolbar pending={snapshot.pending} selection={canSelect ? selection.toolbar : undefined}
           layout={showLayout ? layout : undefined} onLayout={selectLayout}
           activeView={activeScope} navigationDisabled={switchingDisabled} refreshing={refreshing}
-          refreshDisabled={refreshing || defectFormOpen || projectFormOpen || taskEditorOpen || switchingDisabled}
-          onNavigate={navigateFromToolbar} onSearch={openSearch} onQuickTask={openQuickTask} onRefresh={() => void reload()}
-          onSettings={() => settingsOpen ? toggleScope("board") : showPage("settings")} primary={primaryAction}>
-          <CustomViews target={currentTarget()} disabled={switchingDisabled} onApply={applyView} />
-        </BoardToolbar>}
+          refreshDisabled={refreshing || (watchOpen && !!watchEditor) || defectFormOpen || projectFormOpen || taskEditorOpen || switchingDisabled}
+          onNavigate={navigate} onSearch={openSearch} onQuickTask={openQuickTask} onRefresh={() => void reload()}
+          onSettings={() => showPage("settings")} primary={primaryAction}
+          projects={snapshot.projects} projectId={currentProject?.id} target={currentTarget()} onApply={applyView} />}
         {canSelect && selection.cards && <BatchBar revisions={selection.cards.revisions} replace={selection.replace}
           tasks={loadedTasks()} projects={snapshot.projects.filter(project => !project.archived)} pending={taskActionPending} onClose={selection.close}
           apply={batch => runCardAction(() => host.tool("ui_batch_tasks", { batch }))} />}
@@ -745,18 +846,34 @@ function Board({ host, viewRef, restored, onRestored }: {
         </div>}
         {error && <p className="error board-error" role="alert">{diagnostic(error)}</p>}
         {liveError && <p className="muted board-error" role="status">{t("Live updates paused. Retrying.")} {diagnostic(liveError)}</p>}
+        {promptsOpen && <PromptLibrary tool={host.tool} openLink={host.openLink} projects={snapshot.projects}
+          version={promptVersion} context={promptContext} view={promptView} setView={setPromptView}
+          pending={promptPending} setPending={setPromptPending} />}
+        {watchOpen && (watchLinkId ? <WatchLinksPage key={watchLinkId} id={watchLinkId} tool={host.tool}
+          openLink={host.openLink} version={watchVersion} projects={snapshot.projects}
+          pending={watchPending} setPending={setWatchPending} back={() => setWatchLinkId(undefined)}
+          refresh={() => void loadBoard().catch(cause => setError(errorMessage(cause)))}
+          openTask={openTask} openDefect={id => openDefects({
+            status: null, query: "", cursors: [], route: { kind: "detail", id },
+            origin: { page: "watchlist", ...scrollPosition(), focusId: "watch-links-title" },
+          })} /> : <Watchlist openLinks={openWatch} tool={host.tool} openLink={host.openLink} version={watchVersion}
+          query={watchQuery} setQuery={setWatchQuery} editor={watchEditor} setEditor={setWatchEditor}
+          pending={watchPending} setPending={setWatchPending} />)}
         <div hidden={!searchOpen}>
           <GlobalSearch active={searchOpen} view={search} version={searchVersion} tool={host.tool}
             onChange={setSearch} onBack={leaveSearch} onOpen={openSearchHit} />
         </div>
+        <RecordWorkspace.Provider value={host.card ? null : { host, projects: snapshot.projects, disabled: switchingDisabled,
+          expanded, setExpanded, list: recordList() }}>
         {defectView && [...defectDrafts, defectView].map((view, index) => {
           const current = index === defectDrafts.length;
           return <div key={index} hidden={!current || !defectsOpen}>
             <Defects view={view} pageId={current ? "defect-page" : `defect-draft-${index}`}
               viewRef={current ? defectsRef : null} active={current && defectsOpen} pending={defectSaving} projects={snapshot.projects}
               defaultProject={view.origin?.page === "project-detail" ? view.origin.project.id : scope === "dashboard" ? null : value.filters.project_id} tool={host.tool} openLink={host.openLink}
-              onBackToOrigin={(origin) => origin.page === "project-detail" ? openProject(origin.project, origin)
-                : origin.page === "search" ? showPage("search", origin, origin.focusId) : returnToDashboard(origin, origin.focusId)}
+              onOpenWatch={host.card ? undefined : openWatch}
+              onBackToOrigin={(origin) => origin.page === "task-detail" ? restoreLocation(origin) : origin.page === "project-detail" ? openProject(origin.project, origin)
+                : origin.page === "search" || origin.page === "watchlist" ? showPage(origin.page, origin, origin.focusId) : returnToDashboard(origin, origin.focusId)}
               onResolved={advanceQueue}
               onChanged={() => void loadBoard().catch((cause: unknown) => setError(errorMessage(cause)))}
               onChange={navigateDefects} onTask={(id) => openTask(id, "open-defect-task")} onPendingChange={setDefectSaving} />
@@ -802,7 +919,7 @@ function Board({ host, viewRef, restored, onRestored }: {
         })}
         {!activePage && snapshot.card && <ConversationCard data={snapshot.card} host={host} today={today} controls={controls}
           report={setError} run={runCardAction} busy={more.size > 0} onMore={(column, cursor) => void loadMore(column, cursor)}
-          refresh={refreshCard}
+          refresh={reload} onTaskChanged={() => runRefresh(refresh)}
           onOpen={(kind, id) => void enterCardPage(() => {
             if (kind === "task") openTask(id, "card-root");
             if (kind === "defect") openDefects({ route: { kind: "detail", id }, status: null, query: "", cursors: [],
@@ -811,14 +928,14 @@ function Board({ host, viewRef, restored, onRestored }: {
           })}
           onEdit={detail => void enterCardPage(() => openTaskEditor(detail))} />}
         {(!host.card || dashboardCard) && !activePage && scope === "dashboard" && (snapshot.dashboard ?
-          <Dashboard data={snapshot.dashboard} report={report} reportView={reportView} onReportView={setReportView} onCardRefresh={dashboardCard ? refreshCard : undefined} tab={dashboardTab} onTab={changeDashboardTab} onQuery={query => changeDashboardPage("queue", query)} onItem={openQueueItem}
+          <Dashboard data={snapshot.dashboard} report={report} reportView={reportView} onReportView={setReportView} onCardRefresh={dashboardCard ? reload : undefined} tab={dashboardTab} onTab={openDashboard} onQuery={query => changeDashboardPage("queue", query)} onItem={openQueueItem}
             today={today} controls={controls} onPage={changeDashboardPage} onTask={openTask}
             onDefect={(id, focusId) => openDefects({
               status: "needs_review", query: "", cursors: [], ...defectView, route: { kind: "detail", id },
               origin: { page: "dashboard", ...scrollPosition(), focusId },
             })}
             onProject={(id) => openProject({ id, listOrigin: "dashboard", listPosition: scrollPosition(), tasks: [], defects: [], filters: {} })}
-            onAllProjects={() => navigateFromToolbar("projects")} />
+            onAllProjects={() => navigate("projects")} />
           : !error && <p id="dashboard" className="muted" role="status">{t("Loading…")}</p>)}
         {!activePage && scope !== "dashboard" && <>
         <BoardFilters value={value} snapshot={snapshot} changed={changeFilters} scope={scope} />
@@ -828,7 +945,7 @@ function Board({ host, viewRef, restored, onRestored }: {
           {scope === "calendar" && <MonthCalendar selected={calendarDate} today={today} days={snapshot.days ?? []}
             dropDate={dropDate} disabled={controls.pending || !!selection.cards} onSelect={selectCalendarDate} />}
           {snapshot.scope === "week" && snapshot.columns.length === 0 &&
-            <p className="lane-empty" role="status">{t("No unfinished tasks due this week.")}</p>}
+            <EmptyState>{t("No unfinished tasks due this week.")}</EmptyState>}
           {snapshot.columns.map((column) => (
             <TaskColumn drop={drop} key={column.key} column={column} busy={more.has(column.key)} scope={scope} today={today}
               archiveControls={scope === "archive" ? { tool: host.tool, pending: taskActionPending,
@@ -838,16 +955,17 @@ function Board({ host, viewRef, restored, onRestored }: {
           ))}
         </main>
         </>}
-        {activePage === "task-batch" && taskQueueItem && <AppPage id="task-batch" title={t("Task batch")}
+        {activePage === "queue-decision" && (taskQueueItem?.kind === "task_batch" || taskQueueItem?.kind === "watch") &&
+          <AppPage id="queue-decision" title={t(taskQueueItem.kind === "watch" ? "Watch summary" : "Task batch")}
           back={{ ...taskBack, disabled: taskActionPending }}>
           <LinkArea openLink={host.openLink} report={setError}>
-            <QueueBatch key={taskQueueItem.id} id={taskQueueItem.id} tool={host.tool} snapshot={snapshot.dashboard}
-              pending={taskActionPending} onOpenTask={id => openTask(id, "task-batch")}
-              onDecision={async action => {
+            <QueueDecision key={queueItemId(taskQueueItem)} kind={taskQueueItem.kind} id={taskQueueItem.id} tool={host.tool} snapshot={snapshot.dashboard}
+              pending={taskActionPending} onOpenTask={id => openTask(id, "queue-decision")}
+              run={async write => {
                 setTaskActionPending(true);
                 setError("");
                 try {
-                  await host.tool("ui_plan", { action });
+                  await write();
                   await advanceQueue(taskQueueItem, taskReturn.current);
                 } catch (cause) {
                   setError(errorMessage(cause));
@@ -863,13 +981,11 @@ function Board({ host, viewRef, restored, onRestored }: {
             reviewDraft={reviewDraft.current} saveReviewDraft={(draft) => { reviewDraft.current = draft; }}
             back={taskBack} queueKind={taskQueueItem?.id === detail.task.id ? taskQueueItem.kind : undefined} onEdit={() => openTaskEditor(detail)}
             onAddSubtask={() => openTaskEditor(null, detail.task)} editorHasDraft={editing !== null}
-            onOpenTask={openTask}
+            onOpenTask={openRelatedTask} onOpenWatch={host.card ? undefined : openWatch}
             onOpenDefect={(id) => openDefects({ route: { kind: "detail", id }, status: null, query: "", cursors: [],
-              origin: taskReturn.current.page === "project-detail" ? taskReturn.current :
-                taskReturn.current.page === "search" ? { ...taskReturn.current, page: "search",
-                  focusId: taskReturn.current.focusId ?? "global-query" } :
-                taskReturn.current.page === "defects" ? defectView?.origin :
-                host.card ? { page: "card", left: 0, top: 0, focusId: "card-root" } : undefined })}
+              origin: taskReturn.current.page === "defects" ? defectView?.origin :
+                host.card?.kind === "defect" && host.card.id === id ? { page: "card", ...scrollPosition(), focusId: "card-root" } :
+                taskOrigin(detail.task.id) })}
             actionPending={taskActionPending} onActionPendingChange={setTaskActionPending} onTaskLeftList={taskLeftList}
             onTaskChanged={resolved => {
               if (taskQueueItem?.id === detail.task.id && taskQueueItem.kind === resolved) {
@@ -880,6 +996,7 @@ function Board({ host, viewRef, restored, onRestored }: {
         ) : <AppPage id="task-detail-page" title={t("Task details")} back={taskBack}>
           {!error && <p className="muted" role="status">{t("Loading…")}</p>}
         </AppPage>)}
+        </RecordWorkspace.Provider>
       </div>
     </Tooltip.Provider>
   );
@@ -902,9 +1019,9 @@ window.registerSignoffBoard((host) => {
       },
     } : host;
     flushSync(() => root.render(<LocaleProvider previous={host.previousView?.language}>
-      <AgentProvider><DraftProvider key={safety} tool={host.tool} scope={host.draftScope} restored={!!safety}>
+      <MarkdownTools.Provider value={host.tool}><AgentProvider><DraftProvider key={safety} tool={host.tool} scope={host.draftScope} restored={!!safety}>
         <Board host={source} viewRef={ref} restored={!!safety} onRestored={renderBoard} />
-      </DraftProvider></AgentProvider>
+      </DraftProvider></AgentProvider></MarkdownTools.Provider>
     </LocaleProvider>));
     if (safety) window.scrollTo(0, 0);
   }

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState, type RefObject } from "react";
 import { localCalendarDate } from "./controls";
 import {
-  emptyFilters, errorMessage, type BoardHost, type BoardScope, type DashboardPages, type QueueKey,
+  emptyFilters, errorMessage, type BoardHost, type BoardScope, type DashboardPages, type DashboardTab, type QueueKey,
   type DuePeriod, type Filters, type PageDepths, type Status, type ViewScope,
 } from "./contract";
 import { isDuePeriod, type BoardColumn } from "./task-column";
@@ -36,7 +36,15 @@ export function useBoardData(
   });
   const cardTarget = host.card;
   const dashboardCard = cardTarget?.kind === "queue" || cardTarget?.kind === "agent_status";
-  const dashboardPages = useRef<DashboardPages>(host.previousView?.dashboardPages ?? (host.card?.kind === "queue" ? { queue: initialQueue } : {}));
+  const dashboardPages = useRef<DashboardPages>(host.previousView?.dashboardPages ?? {});
+  const [dashboardTab, setDashboardTab] = useState<DashboardTab>(host.card?.kind === "queue" ? "queue" :
+    host.card?.kind === "agent_status" ? "agent" : host.previousView?.dashboardTab ?? "overview");
+  const currentTab = useRef(dashboardTab);
+
+  function selectDashboard(tab: DashboardTab) {
+    currentTab.current = tab;
+    setDashboardTab(tab);
+  }
   const todayPages = useRef<PageDepths<DuePeriod>>(host.previousView?.todayPages ?? {});
   const weekPages = useRef<PageDepths<string>>(host.previousView?.weekPages ?? {});
   const calendar = useRef({ date: calendarDate, pages: host.previousView?.calendar?.pages ?? 1 });
@@ -70,9 +78,13 @@ export function useBoardData(
         const card = await readCard(host.tool, cardTarget);
         result = { card, columns: [], agents: [], tags: snapshot.tags, projects: snapshot.projects };
       } else {
+        // The overview always counts the complete queue, without losing its saved filters.
+        const { queue, ...groups } = dashboardPages.current;
+        const dashboard = currentTab.current === "overview" ? { ...groups, queue: initialQueue, recent: true } :
+          currentTab.current === "queue" ? { ...groups, queue: queue ?? initialQueue } : groups;
         result = await readBoardSnapshot(host.tool, {
           ...requestedFilters, scope: currentScope, date, after,
-          dashboard: dashboardPages.current, today: todayPages.current, week: weekPages.current,
+          dashboard, today: todayPages.current, week: weekPages.current,
           calendar: calendar.current, lanes: pages.current,
         });
       }
@@ -86,7 +98,8 @@ export function useBoardData(
           dashboardPages.current = {
             planned: planned.page, overdue: overdue.page, review: review.page, agent: agent.page,
             interrupted: interrupted.page, defects: defects.page,
-            queue: queue && dashboardPages.current.queue ? { kind: queue.kind, project_id: queue.project_id, page: queue.page } : undefined,
+            queue: queue && currentTab.current === "queue"
+              ? { kind: queue.kind, project_id: queue.project_id, page: queue.page } : dashboardPages.current.queue,
           };
         }
         displayedFilters.current = requestedFilters;
@@ -206,7 +219,7 @@ export function useBoardData(
 
   return {
     snapshot, setSnapshot, today, calendarDate, setCalendarDate, calendar, value, scope, scopeRef, setScope,
-    dashboardPages, filtersRef, displayedDate, boardViewState, cancelQueued,
+    dashboardTab, selectDashboard, dashboardPages, filtersRef, displayedDate, boardViewState, cancelQueued,
     listEpoch, boardBusy, more, dashboardCard,
     loadBoard, loadMore, changeDashboardPage, changeFilters, applyFilters,
   };

@@ -13,6 +13,20 @@ function Svg({ className = "icon", children }: { className?: string; children: R
   );
 }
 
+export function SidebarIcon({ className }: IconProps) {
+  return <Svg className={className}>
+    <rect x="1.5" y="2" width="13" height="12" rx="2" />
+    <path d="M6 2v12M3.5 5H4M3.5 8H4" />
+  </Svg>;
+}
+
+export function PromptIcon({ className }: IconProps) {
+  return <Svg className={className}>
+    <rect x="1.5" y="2.5" width="13" height="11" rx="2" />
+    <path d="m4.5 6 2 2-2 2m4 .1h3" />
+  </Svg>;
+}
+
 export function BrandMark() {
   return (
     <svg className="brand-mark" viewBox="0 0 28 28" fill="none" aria-hidden="true" focusable="false">

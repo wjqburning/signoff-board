@@ -1,3 +1,4 @@
+import type { RenderedHtml } from "./tasks";
 import type { Severity, DefectStatus, Attachment, DefectOrigin } from "../contract";
 
 export type DefectAction =
@@ -32,7 +33,7 @@ export interface Defect extends DefectSummary {
   merged_count: number;
   attachments: Attachment[];
   description: string;
-  description_html: string;
+  description_html: RenderedHtml;
   edit_revision: number;
 }
 

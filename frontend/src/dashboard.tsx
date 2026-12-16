@@ -2,7 +2,8 @@ import type { ReactNode } from "react";
 import { AgentSignal, useCurrentActivity } from "./agent-activity";
 import { DefectCard, TaskCard, type CardControls } from "./cards";
 import { ReportPanel, type ReportControls } from "./work-report";
-import { Choice } from "./controls";
+import { activityLabels } from "./task-event-meta";
+import { Choice, Time } from "./controls";
 import type { AgentActivity, DashboardSection, DashboardSnapshot, DashboardTab, QueueKey, QueueKind, QueueQuery, ReviewQueue, TaskSummary } from "./contract";
 import { isQueueKind, queueLabels } from "./contract";
 import { ClearFilters } from "./filter-panel";
@@ -10,7 +11,7 @@ import { useI18n } from "./i18n";
 import { BranchIcon, BugIcon, EyeIcon, CalendarIcon, CheckIcon, ClockIcon, PlayIcon, ReturnIcon, CloseIcon } from "./icons";
 import { ProjectCardHeader } from "./projects";
 import { outcomeLabels } from "./verification-checks";
-import { AppPage, CardFrame, PageButtons } from "./page";
+import { AppPage, CardFrame, PageButtons, EmptyState } from "./page";
 
 const sections = {
   planned: { title: "Today's plan", empty: "No tasks planned for today.", Icon: CalendarIcon },
@@ -49,7 +50,7 @@ function DashboardTask({ task, activity, section, today, controls, onTask }: {
 
 const queueIcons = {
   review: CheckIcon, needs_review: BugIcon, awaiting_verification: EyeIcon,
-  waiting_input: ClockIcon, failed: CloseIcon, blocked: EyeIcon, interrupted: ReturnIcon, proposal: BranchIcon, task_batch: BranchIcon,
+  waiting_input: ClockIcon, failed: CloseIcon, blocked: EyeIcon, interrupted: ReturnIcon, proposal: BranchIcon, task_batch: BranchIcon, watch: EyeIcon,
 } satisfies Record<QueueKind, typeof CheckIcon>;
 
 export const initialQueue: QueueQuery = { page: 1, kind: null, project_id: null };
@@ -83,7 +84,7 @@ function Queue({ queue, projects, onQuery, onItem }: QueueControls & {
       <span className="muted">{t("After a decision, the next matching item opens automatically.")}</span>
       <span className="lane-count" aria-live="polite">{total}</span>
     </div>
-    {!total && <p className="lane-empty" role="status">{t(filtered ? "No items match these filters." : "No pending items.")}</p>}
+    {!total && <EmptyState>{t(filtered ? "No items match these filters." : "No pending items.")}</EmptyState>}
     <div className="queue-items">
       {items.map(item => {
         const Icon = queueIcons[item.kind];
@@ -98,7 +99,7 @@ function Queue({ queue, projects, onQuery, onItem }: QueueControls & {
           <span className="card-meta">
             {item.attention && !signal && <strong className="queue-risk">{t(item.blocked ? "Blocked" : "Needs attention")}</strong>}
             <span className={signal ? "card-chip queue-risk" : "card-chip"}>{t(queueLabels[item.kind])}</span>
-            <span>{item.project_id === null ? t("No project") : names.get(item.project_id)}</span>
+            <span>{item.project_id === null ? t(item.kind === "watch" ? "Watchlist" : "No project") : names.get(item.project_id)}</span>
           </span>
           {item.preview && <span className="agent-note">{item.preview}</span>}
         </button>;
@@ -114,7 +115,7 @@ export function Dashboard({ data, report, reportView, onReportView, onCardRefres
   data: DashboardSnapshot;
   onCardRefresh?: () => Promise<void>;
   tab: DashboardTab;
-  onTab: (tab: DashboardTab) => void;
+  onTab: (tab: DashboardTab, kind?: QueueKind | null) => void;
   today: string;
   controls: CardControls;
   onPage: (section: DashboardSection, page: number) => void;
@@ -124,7 +125,6 @@ export function Dashboard({ data, report, reportView, onReportView, onCardRefres
   onAllProjects: () => void;
 }) {
   const { t, locale } = useI18n();
-  const agentStatusOpen = tab === "agent";
   const date = new Intl.DateTimeFormat(locale, { dateStyle: "full", timeZone: "UTC" }).format(new Date(`${today}T00:00:00Z`));
   const frequent = data.projects.filter(project => !project.archived).sort((a, b) =>
     Number(b.favorite) - Number(a.favorite) ||
@@ -142,7 +142,7 @@ export function Dashboard({ data, report, reportView, onReportView, onCardRefres
         </div>
         <span className="lane-count">{total}</span>
       </div>
-      {total ? <div className="lane-cards">{cards}</div> : <p className="lane-empty">{t(empty)}</p>}
+      {total ? <div className="lane-cards">{cards}</div> : <EmptyState>{t(empty)}</EmptyState>}
       <PageButtons label={t(title)} page={page}
         previous={page > 1 ? () => onPage(section, page - 1) : undefined}
         next={page < pages ? () => onPage(section, page + 1) : undefined} />
@@ -151,7 +151,7 @@ export function Dashboard({ data, report, reportView, onReportView, onCardRefres
 
   function taskPanel(section: Exclude<DashboardSection, "defects">) {
     return panel(section, data[section].items.map((task) => {
-      const event = agentStatusOpen || section === "agent" ? data.activity[task.id] : undefined;
+      const event = section === "interrupted" || section === "review" || section === "agent" ? data.activity[task.id] : undefined;
       return <DashboardTask key={task.id} task={task} activity={event} section={section} today={today} controls={controls} onTask={onTask} />;
     }));
   }
@@ -164,19 +164,39 @@ export function Dashboard({ data, report, reportView, onReportView, onCardRefres
   if (onCardRefresh) return <CardFrame title={t(tab === "queue" ? "Review queue" : "Agent status")}
     refresh={onCardRefresh} pending={controls.pending}>{decisions}</CardFrame>;
 
-  return <AppPage id="dashboard" title={t("Personal dashboard")}
-    titleAside={<time className="muted" dateTime={today}>{date}</time>}
-    actions={<>
-      <button type="button" aria-pressed={tab === "overview"} onClick={() => onTab("overview")}>{t("Overview")}</button>
-      <button type="button" aria-pressed={tab === "queue"} onClick={() => onTab("queue")}><CheckIcon />{t("Review queue")}</button>
-      <button type="button" aria-pressed={agentStatusOpen} onClick={() => onTab("agent")}>
-        <PlayIcon />{t("Agent status")}<span className="lane-count">{data.agent.total + data.review.total + data.interrupted.total}</span>
+  const title = { overview: "Personal dashboard", agent: "Agent status", queue: "Review queue", report: "Statistics & reports" } as const;
+  return <AppPage id="dashboard" title={t(title[tab])}
+    titleAside={tab === "overview" && <time className="muted" dateTime={today}>{date}</time>}>
+    {tab === "agent" && <div className="actions agent-summary">
+      <span>{t("Running")} · {data.running}</span>
+      <span>{t("Agent issues")} · {data.exceptions}</span>
+      <button type="button" className="compact-button" onClick={() => onTab("queue", "waiting_input")}>
+        {t("Waiting for input")} · {data.waiting_input}
       </button>
-      <button type="button" aria-pressed={tab === "report"} onClick={() => onTab("report")}>{t("Statistics & reports")}</button>
-    </>}>
+    </div>}
     {tab === "report" ? <ReportPanel report={report} reportView={reportView} onReportView={onReportView}
       projects={data.projects} today={today} onTask={onTask} onDefect={onDefect} /> : tab !== "overview" ? decisions : <>
-    <div className="dashboard-metrics">
+    <div className="dashboard-metrics workspace-metrics">
+      <button type="button" onClick={() => onTab("queue", null)}>
+        <CheckIcon /><span>{t("Review queue")}</span><strong>{data.queue?.total ?? 0}</strong>
+      </button>
+      <button type="button" onClick={() => onTab("agent")}>
+        <PlayIcon /><span>{t("Running")}</span><strong>{data.running}</strong>
+      </button>
+      <button type="button" data-section="interrupted" onClick={() => onTab("agent")}
+        title={t("Failed, blocked, interrupted or unknown")}>
+        <ReturnIcon /><span>{t("Agent issues")}</span><strong>{data.exceptions}</strong>
+      </button>
+      <button type="button" onClick={() => onTab("queue", "waiting_input")}>
+        <ClockIcon /><span>{t("Waiting for input")}</span><strong>{data.waiting_input}</strong>
+      </button>
+    </div>
+    {data.watch_decisions > 0 && <div className="actions">
+      <button type="button" onClick={() => onTab("queue", "watch")}>
+        <EyeIcon />{t("Watch decision")}<span className="lane-count">{data.watch_decisions}</span>
+      </button>
+    </div>}
+    <div className="dashboard-metrics dashboard-shortcuts">
       {metrics.map((key) => {
         const { title, Icon } = sections[key];
         const total = data[key].total;
@@ -188,9 +208,23 @@ export function Dashboard({ data, report, reportView, onReportView, onCardRefres
       })}
     </div>
     <div className="dashboard-columns">
-      <div>{taskPanel("planned")}{taskPanel("overdue")}</div>
-      <div>{taskPanel("review")}{taskPanel("agent")}</div>
+      <div>{taskPanel("review")}{taskPanel("planned")}{taskPanel("overdue")}</div>
+      <div>{taskPanel("agent")}{taskPanel("interrupted")}</div>
       <div>
+        <section className="lane recent-activity" aria-labelledby="recent-activity">
+          <div className="lane-header"><h3 id="recent-activity" tabIndex={-1}>{t("Recent activity")}</h3></div>
+          {!data.recent.length && <EmptyState>{t("No recent activity.")}</EmptyState>}
+          {data.recent.map(event => {
+            const id = "recent-event-" + event.id;
+            const label = activityLabels[event.kind];
+            return <button type="button" className="card" key={event.id} id={id}
+              onClick={() => onTask(event.task_id, id)}>
+              <span className="card-meta">{label ? t(label) : event.kind} · {event.actor === "Human" ? t("Human") : event.actor}</span>
+              <strong className="card-title">#{event.task_id} {event.title}</strong>
+              <span className="muted"><Time timestamp={event.created_at} /></span>
+            </button>;
+          })}
+        </section>
         {panel("defects", data.defects.items.map((item) => {
           const focusId = `dashboard-defect-${item.id}`;
           const projectName = data.projects.find((p) => p.id === item.project_id)?.name;
@@ -210,7 +244,7 @@ export function Dashboard({ data, report, reportView, onReportView, onCardRefres
                 <span>{t("Pending defects")} {project.pending_defect_count}</span>
               </span>
             </div>
-          ))}</div> : <p className="lane-empty">{t(data.projects.length ? "All projects are archived." : "No projects yet.")}</p>}
+          ))}</div> : <EmptyState>{t(data.projects.length ? "All projects are archived." : "No projects yet.")}</EmptyState>}
         </section>
       </div>
     </div>

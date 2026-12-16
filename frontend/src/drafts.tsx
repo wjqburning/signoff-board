@@ -3,6 +3,7 @@ import { errorMessage, type CommentQuote, type InitialStatus, type Priority, typ
 import { useI18n } from "./i18n";
 
 interface Choices {
+  watch?: Pick<import("./contracts/watchlist").WatchFields, "stage" | "relation">;
   parsedSentence?: string;
   quote?: CommentQuote;
   project?: number | null;
@@ -10,6 +11,7 @@ interface Choices {
   status?: InitialStatus;
   priority?: Priority;
   tags?: string[];
+  criteria?: string[];
   tagInput?: string;
   severity?: Severity | null;
   log?: string;

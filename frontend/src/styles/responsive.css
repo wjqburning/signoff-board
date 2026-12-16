@@ -76,7 +76,7 @@
   margin-block-start: -1px;
 }
 
-[data-layout="list"] :is(.card, .defect-card, .project-item, .archive-card, .card-with-footer):is(:hover, :focus-within) {
+[data-layout="list"] :is(.card, .defect-card, .project-item, .archive-card, .card-with-footer):is(:hover, :focus-visible, :has(:focus-visible)) {
   position: relative;
   z-index: 1;
   background: color-mix(in srgb, var(--accent) 5%, var(--surface));
@@ -84,7 +84,7 @@
 
 [data-layout="list"] :is(.archive-card, .card-with-footer) { padding: 0; }
 [data-layout="list"] :is(.archive-card, .card-with-footer) > .card { background: transparent; }
-[data-layout="list"] .actionable-card:is(:hover, :focus-within) { z-index: 1; }
+[data-layout="list"] .actionable-card:is(:hover, :has(:focus-visible)) { z-index: 1; }
 [data-layout="list"] .card-tools { z-index: 2; }
 
 [data-layout="list"] .card-title,
@@ -141,13 +141,25 @@
     margin: 0;
   }
   [data-layout="list"] .card-editor .error { grid-column: 1 / -1; }
-  [data-layout="list"] .project-list .project-item {
+  [data-layout="list"] .project-list > .project-item {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) minmax(260px, 32%) auto;
+    grid-template-columns: minmax(0, 1fr) fit-content(46%);
     align-items: center;
   }
-  [data-layout="list"] .project-summary { grid-column: 1; grid-row: 2; }
-  [data-layout="list"] :is(.project-metrics, .project-item-actions) { grid-row: 1 / 3; }
+  [data-layout="list"] .project-list .card-meta { max-inline-size: 100%; }
+  [data-layout="list"] .project-list .project-item-actions {
+    grid-column: -2;
+    grid-row: 1 / 4;
+    justify-content: flex-end;
+  }
+  [data-layout="list"] .project-item:has(> .project-metrics) {
+    grid-template-columns: minmax(0, 1fr) minmax(260px, 32%) auto;
+  }
+  [data-layout="list"] .project-metrics {
+    grid-column: 2;
+    grid-row: 1 / 3;
+  }
+  [data-layout="list"] .project-metrics ~ .project-item-actions { grid-row: 1 / 3; }
 }
 
 @media (prefers-reduced-motion: reduce) {
@@ -282,7 +294,7 @@
   font-size: 13px;
 }
 .queue-risk { color: var(--danger); }
-.conversation-card :is(.dashboard-columns, .queue-items, .filters[data-scope="queue"]) {
+.conversation-card :is(.dashboard-columns, .queue-items) {
   grid-template-columns: minmax(0, 1fr);
 }
 .conversation-card .queue-items { max-height: 460px; overflow: auto; padding: 4px; }

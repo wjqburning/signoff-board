@@ -82,6 +82,11 @@ export interface ReviewQueue extends QueueQuery, DashboardGroup<QueueKey & {
 }
 
 export interface DashboardSnapshot {
+  running: number;
+  exceptions: number;
+  waiting_input: number;
+  recent: { id: number; task_id: number; title: string; kind: string; actor: string; created_at: string }[];
+  watch_decisions: number;
   inbox_count: number;
   queue: ReviewQueue | null;
   tags: string[];
@@ -95,9 +100,9 @@ export interface DashboardSnapshot {
   projects: ProjectOverview[];
 }
 
-export type DashboardSection = Exclude<keyof DashboardSnapshot, "inbox_count" | "projects" | "activity" | "tags" | "queue">;
+export type DashboardSection = { [K in keyof DashboardSnapshot]: DashboardSnapshot[K] extends DashboardGroup<unknown> ? K : never }[keyof DashboardSnapshot];
 export type PageDepths<Key extends string> = Partial<Record<Key, number>>;
-export type DashboardPages = PageDepths<DashboardSection> & { queue?: QueueQuery & { after?: QueueKey } };
+export type DashboardPages = PageDepths<DashboardSection> & { recent?: boolean; queue?: QueueQuery & { after?: QueueKey } };
 
 interface Lane {
   status: Status;

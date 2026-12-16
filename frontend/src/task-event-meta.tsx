@@ -4,7 +4,7 @@ import { useI18n, type Message } from "./i18n";
 import { type Event } from "./contract";
 
 export const activityLabels: Partial<Record<string, Message>> = {
-  created: "Created", claimed: "Claimed", progress: "Progress", approved: "Approved",
+  agent_verification: "Agent verification", created: "Created", claimed: "Claimed", progress: "Progress", approved: "Approved",
   returned: "Returned", released: "Claim released",
   planned: "Moved to planning", marked_ready: "Marked ready",
   manual_started: "Started by you", manual_completed: "Completed by you",

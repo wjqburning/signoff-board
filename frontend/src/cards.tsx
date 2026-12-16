@@ -62,6 +62,10 @@ export function PlanButton({ task, today, controls, compact }: {
   </button>;
 }
 
+export function taskCardId(id: number, period?: DuePeriod | DashboardSection) {
+  return `task-card-${id}${period ? `-${period}` : ""}`;
+}
+
 export function TaskCard({ insertBefore, task, onTask, onTransfer, scope, today, date, disabled, period, controls, children }: {
   insertBefore?: boolean;
   children?: ReactNode;
@@ -81,7 +85,7 @@ export function TaskCard({ insertBefore, task, onTask, onTransfer, scope, today,
   const waitingLabel = first && t(others.length ? "Waiting for {task} and {count} more" : "Waiting for {task}", {
     task: `#${first.id} ${first.title}`, count: others.length,
   });
-  const focusId = `task-card-${task.id}${period ? `-${period}` : ""}`;
+  const focusId = taskCardId(task.id, period);
   const selection = task.archived_at ? undefined : controls.selection;
   const schedule = scope === "calendar" && !selection && controls.reschedule;
   const card = (
