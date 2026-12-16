@@ -39,6 +39,7 @@ def git_fixture(root):
 
 def check_agent_git(call, directory, database):
     git, repo, checkout, base, other = git_fixture(pathlib.Path(directory).resolve())
+    quoted_repo = json.dumps(str(repo), ensure_ascii=False)
     head = git(checkout, "rev-parse", "HEAD")
     branch = "feature/test"
     git(repo, "update-ref", "refs/remotes/origin/develop", head)
@@ -58,7 +59,7 @@ def check_agent_git(call, directory, database):
         return claim, claimed["edit_revision"]
 
     def authorize(message):
-        assert json.dumps(str(repo), ensure_ascii=False) in message and branch in message and "Smoke" in message
+        assert quoted_repo in message and branch in message and "Smoke" in message
         return yes
 
     plain, _ = claim_task()
@@ -99,7 +100,7 @@ def check_agent_git(call, directory, database):
     assert call("check_board_health", health, answer=yes)["findings"] == []
 
     def relocate_during_check(message):
-        assert str(repo) in message
+        assert quoted_repo in message
         relocate(checkout)
         return yes
 
