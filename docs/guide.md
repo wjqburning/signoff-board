@@ -4,7 +4,7 @@
 
 [Set up the app](../README.md#quick-start) · [Local data](data.md) · [Agent workflow](#agent-workflow)
 
-> This guide covers v0.2.0. For v0.1.0 installers, use the [guide for that release](https://github.com/wjqburning/signoff-board/blob/v0.1.0/docs/guide.md). Read the [upgrade steps](data.md#upgrade-an-existing-board) before switching versions.
+> This guide covers the development version and includes unreleased features. If you installed a release, see the guide for [v0.2.0](https://github.com/wjqburning/signoff-board/blob/v0.2.0/docs/guide.md) or [v0.1.0](https://github.com/wjqburning/signoff-board/blob/v0.1.0/docs/guide.md). Read the [upgrade steps](data.md#upgrade-an-existing-board) before switching versions.
 
 ## Current responsibilities
 
