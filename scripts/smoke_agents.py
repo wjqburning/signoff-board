@@ -151,6 +151,56 @@ def check_agent_transfer(call, database):
 
 
 
+def check_progress_checklist(call):
+    task = call("ui_create_task", {"title": "Steps", "description": "- [ ] Scope", "criteria": ["Check"]})
+    key = {"task_id": task["id"]}
+    claim = {**key, "claim_id": str(uuid.uuid4())}
+    call("claim_task", {**claim, "agent": "Smoke"})
+
+    def update(note):
+        call("update_progress", {**claim, "request_id": str(uuid.uuid4()), "note": note})
+
+    def read(**params):
+        return call("ui_get_task", {**key, **params})
+
+    def counted(detail):
+        return [event["id"] for event in detail["events"]["items"] if "checklist" in event]
+
+    update("- [x] Earlier")
+    update("进度 👋" * 60 + "\n\n- Group\n  - [X] Parent\n    - [x] Done\n    - [ ] **Keyboard**\n"
+           "  - [ ] Pending\n    - [x] Skip\n\n> [!WARNING]\n> - [ ] Quoted\n\n```md\n- [x] Example\n```")
+    call("ui_add_task_comment", {**key, "request_id": str(uuid.uuid4()), "body": "- [ ] Comment"})
+    current = read()
+    latest = current["events"]["items"][0]
+    assert counted(current) == [latest["id"]]
+    assert not counted(read(before_event_id=latest["id"]))
+    checklist = latest["checklist"]
+    assert checklist["completed"] == 3 and checklist["total"] == 5
+    filtered = checklist["unfinished_html"]
+    assert all(word in filtered for word in ("Group", "Parent", "<strong>Keyboard</strong>", "Pending"))
+    assert not any(word in filtered for word in ("Done", "Skip", "Earlier", "Quoted", "Example", "Comment"))
+    assert filtered.count('<input disabled=""') == 3
+    assert "Quoted" in latest["note"] and "Example" in latest["note"]
+    assert "checklist" not in call("get_task", key)["events"]["items"][0]
+    update("No checklist now. `- [ ] sample`")
+    assert not counted(read())
+    update("- [x] Complete")
+    done = read()
+    assert done["events"]["items"][0]["checklist"] == {"completed": 1, "total": 1, "unfinished_html": ""}
+    assert done["task"]["status"] == "in_progress"
+    call("ui_release_claim", {**key, "claim_event_id": done["active_claim_event_id"], "reason": "Switch"})
+    assert not counted(read())
+    claim["claim_id"] = str(uuid.uuid4())
+    call("claim_task", {**claim, "agent": "Smoke"})
+    assert not counted(read())
+    update("- [ ] New claim")
+    latest = read()["events"]["items"][0]
+    assert latest["checklist"]["total"] == 1 and latest["checklist"]["completed"] == 0
+    call("record_verification", {**claim, "request_id": str(uuid.uuid4()), "verification": {
+        "summary": "- [ ] Evidence", "checks": [{"criterion": 1, "passed": True, "evidence": "Checked"}]}})
+    assert not counted(read())
+
+
 def check_agent_status(call, show, database):
     task = call("ui_create_task", {"title": "Status signals", "description": "", "criteria": ["Check"],
                                     "placement": {"status": "ready", "priority": "normal"}})
@@ -357,3 +407,43 @@ def check_mcp_audit(call, tools, database):
         saved = json.dumps(db.execute("SELECT * FROM mcp_audit WHERE task_id=?", (task["id"],)).fetchall())
     for sensitive in [claim["claim_id"], update["request_id"], "Private progress", "Private comment"]:
         assert sensitive not in saved
+
+
+def check_handoff_summary(call):
+    draft = {"title": "Handoff", "description": "Snapshot", "criteria": ["Check"]}
+    task = call("ui_create_task", draft)
+    key = {"task_id": task["id"]}
+    claim = {**key, "claim_id": str(uuid.uuid4())}
+    claimed = call("claim_task", {**claim, "agent": "Writer"})
+    before = call("get_resume_context", claim)
+    stamp = {"claim_id": claim["claim_id"], "expected_revision": claimed["edit_revision"]}
+    comment = {**key, "agent": "Writer", "request_id": str(uuid.uuid4()),
+               "body": "**Checked** the receipt in run 2. Restart pending.", "handoff": stamp}
+    for invalid in ({"agent": "Other"}, {"handoff": {**stamp, "claim_id": str(uuid.uuid4())}},
+                    {"body": "Secret " + claim["claim_id"].upper().replace("-", "")},
+                    {"handoff": {**stamp, "expected_revision": stamp["expected_revision"] + 1}}):
+        call("add_task_comment", {**comment, **invalid}, error=True)
+    saved = call("add_task_comment", comment)
+    assert saved == call("add_task_comment", comment)
+    call("add_task_comment", {**comment, "body": "Overwritten"}, error=True)
+    call("add_task_comment", {k: v for k, v in comment.items() if k != "handoff"}, error=True)
+    delta = call("get_resume_context", {**claim, "since": before["resume_cursor"]})
+    summary = delta["changes"]["handoff_summary"]
+    assert summary["body"] == comment["body"] and summary["agent"] == "Writer"
+    assert summary["revision"] == stamp["expected_revision"] and not summary["needs_review"]
+    assert summary["comment_id"] == saved["id"] and claim["claim_id"] not in json.dumps(delta)
+    detail = call("ui_get_task", key)
+    assert len(detail["comments"]["items"]) == 1 and detail["task"]["status"] == "in_progress"
+    assert "<strong>Checked</strong>" in detail["handoff_summary"]["body"]
+    assert detail["handoff_summary"]["body"] == detail["comments"]["items"][0]["body"]
+    assert call("get_task", key)["handoff_summary"] == summary
+    assert detail["comments"]["items"][0]["handoff_revision"] == stamp["expected_revision"]
+    for _ in range(11):
+        call("ui_add_task_comment", {**key, "request_id": str(uuid.uuid4()), "body": "Other"})
+    raw = call("get_task", key)
+    assert raw["handoff_summary"] == summary and saved["id"] not in [c["id"] for c in raw["comments"]["items"]]
+    assert call("ui_get_task", key)["handoff_summary"] == detail["handoff_summary"]
+    call("ui_edit_task", {**key, "expected_revision": stamp["expected_revision"],
+                         "draft": {**draft, "description": "New scope"}, "context": raw["task"]["context"]})
+    call("add_task_comment", {**comment, "request_id": str(uuid.uuid4())}, error=True)
+    assert call("get_resume_context", claim)["handoff_summary"] == {**summary, "needs_review": True}

@@ -125,7 +125,7 @@ window.addEventListener("message", event => {
       (target.kind === "verify_defect" && validId(target.id) &&
         Number.isSafeInteger(summary?.edit_revision) && summary.edit_revision >= 0) ||
       (target.kind === "plan" && /^\d{4}-\d{2}-\d{2}$/.test(target.date)) ||
-      (["project", "task", "defect", "review", "task_batch"].includes(target.kind) && validId(target.id) &&
+      (["project", "task", "defect", "review", "task_batch", "watch"].includes(target.kind) && validId(target.id) &&
         (target.kind !== "review" || validId(summary?.verification_id))));
     if (result?.isError || !valid) {
       cardError(result?.isError && result.content?.find(item => item.type === "text")?.text);
@@ -179,6 +179,20 @@ async function connect() {
   }).observe(document.body);
 }
 
+const sessionKey = "signoff-board/ui-session";
+let uiSession;
+const encoder = new TextEncoder();
+
+async function signedArguments(name, args) {
+  const issued_at = Math.floor(Date.now() / 1000);
+  const nonce = crypto.randomUUID();
+  const payload = JSON.stringify(args ?? {});
+  const message = encoder.encode([name, issued_at, nonce, payload].join("\n"));
+  const mac = await crypto.subtle.sign("HMAC", uiSession, message);
+  const signature = btoa(String.fromCharCode(...new Uint8Array(mac)));
+  return {issued_at, nonce, payload, signature};
+}
+
 async function tool(name, args) {
   if (invoke) {
     try {
@@ -187,10 +201,33 @@ async function tool(name, args) {
       throw new Error(String(error));
     }
   }
-  const result = await request("tools/call", {name, arguments: args});
+  const params = {name, arguments: args};
+  if (name !== "ui_board_source") {
+    if (!uiSession) throw new Error(shellText("Refresh to reconnect to the original board.", "请刷新以重新连接原看板。"));
+    if (name.startsWith("ui_")) params.arguments = await signedArguments(name, args);
+  }
+  const result = await request("tools/call", params);
   if (result.isError) throw new Error(result.content?.find(item => item.type === "text")?.text ??
     shellText("Tool failed.", "工具调用失败。"));
-  if (name === "ui_review_task" || (name === "ui_plan" && args.action?.kind === "decide_batch")) {
+  if (name === "ui_board_source") {
+    uiSession = undefined;
+    const session = result._meta?.[sessionKey];
+    if (typeof session !== "string" || !session) throw new Error(shellText("This host does not forward app metadata. Use the desktop app.",
+      "宿主未转发应用元数据，请使用桌面端。"));
+    // Identical UI bundles can serve unrelated boards with overlapping record IDs.
+    const scope = result.structuredContent?.draft_scope;
+    if (!scope || (current && scope !== current.draftScope)) {
+      throw new Error(shellText("Connected to a different board. Reconnect to the original board or open a new card.",
+        "已连接到其他看板。请重新连接原看板或打开新卡片。"));
+    }
+    if (!globalThis.crypto?.subtle || !crypto.randomUUID) {
+      throw new Error(shellText("This host does not support secure app requests. Use the desktop app.",
+        "当前宿主不支持安全的卡片请求，请使用桌面端。"));
+    }
+    uiSession = await crypto.subtle.importKey("raw", encoder.encode(session),
+      {name: "HMAC", hash: "SHA-256"}, false, ["sign"]);
+  }
+  if (name === "ui_review_task" || name === "ui_update_watchlist" || (name === "ui_plan" && args.action?.kind === "decide_batch")) {
     reviewUpdates()?.postMessage("reviewed");
   }
   return result.structuredContent;
@@ -283,7 +320,7 @@ async function refresh() {
       app.replaceChildren(candidate.root);
       current = candidate;
       candidate = null;
-      if (!cardVisibility && ["agent_status", "queue", "task_batch"].includes(card?.kind)) watchDecisionCard();
+      if (!cardVisibility && ["agent_status", "queue", "task_batch", "watch"].includes(card?.kind)) watchDecisionCard();
       window.scrollTo(scrollX, scrollY);
       if (quickTaskRequested) {
         quickTaskRequested = false;

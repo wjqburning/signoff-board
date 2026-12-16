@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Exercise the installed stdio entrypoint with a scratch database."""
 import base64
-from mcp_client import client
+from mcp_client import client, signed_call
 from contextlib import closing
 import json
 import pathlib
@@ -11,9 +11,48 @@ import tempfile
 import uuid
 from smoke_git import check_agent_git, check_git_links
 from smoke_evidence import check_defect_retest, check_evidence, check_grouped_evidence
-from smoke_projects import check_board_health, check_project_setup
+from smoke_prompts import check_prompts
+from smoke_projects import check_board_health, check_project_setup, check_watchlist, check_watch_sync, check_watch_links, check_watch_remote, check_watch_decisions, check_watch_contributions
 from smoke_management import check_management, check_planning, check_task_batches
-from smoke_agents import check_agent_status, check_agent_transfer, check_inbox, check_mcp_audit, check_task_changes
+from smoke_agents import check_handoff_summary, check_progress_checklist, check_agent_status, check_agent_transfer, check_inbox, check_mcp_audit, check_task_changes
+
+
+def check_discovery(request, tools):
+    uri = "signoff://board/tools"
+    template = uri + "/{name}"
+    assert uri in {r["uri"] for r in request("resources/list")["resources"]}
+    assert template in {r["uriTemplate"] for r in request("resources/templates/list")["resourceTemplates"]}
+
+    def read(url):
+        entry, = request("resources/read", {"uri": url})["contents"]
+        assert entry["mimeType"] == "application/json" and entry["uri"] == url
+        return json.loads(entry["text"])
+
+    names = sorted(name for name, tool in tools.items()
+                   if "model" in tool.get("_meta", {}).get("ui", {}).get("visibility", ["model"]))
+    assert read(uri) == {"names": names, "uriTemplate": template}
+    assert {"show_card", "get_task", "claim_task", "record_verification"} <= set(names)
+    assert not any(name.startswith("ui_") for name in names)
+    for name in names:
+        assert read(template.format(name=name)) == tools[name]
+    for name in (set(tools) - set(names)) | {"", "unknown", "get_task/other", "get_task?extra"}:
+        request("resources/read", {"uri": template.format(name=name)}, error_code=-32002)
+
+
+def check_request_capabilities(binary, database):
+    with client(binary, database, stateless=True) as (request, call):
+        tools = {tool["name"]: tool for tool in request("tools/list")["tools"]}
+        assert "ui_board_source" in tools
+        assert tools["ui_board_source"]["_meta"]["ui"]["visibility"] == ["app"]
+        assert "registerSignoffBoard" in call("ui_board_source", {})["html"]
+        assert call("ui_board_revision", {}) is not None
+        request("tools/call", {"name": "ui_board_revision", "arguments": {}}, error_code=-32600)
+
+        # Capabilities belong to one request, even on a previously interactive transport.
+        plain = {"io.modelcontextprotocol/clientCapabilities": {}}
+        listed = request("tools/list", {"_meta": plain})
+        assert not any(tool["name"].startswith("ui_") for tool in listed["tools"])
+        request("tools/call", {"name": "ui_board_source", "arguments": {}, "_meta": plain}, error_code=-32600)
 
 
 def smoke(binary, directory, *, live_ui=False, management=False):
@@ -26,6 +65,18 @@ def smoke(binary, directory, *, live_ui=False, management=False):
         source.write_text(first, encoding="utf-8")
     with client(binary, database, source=source, management=management) as (request, call):
         tools = {tool["name"]: tool for tool in request("tools/list")["tools"]}
+        check_discovery(request, tools)
+        if not live_ui:
+            with client(binary, database, apps=False, management=True) as (plain, _):
+                plain_tools = {t["name"]: t for t in plain("tools/list")["tools"]}
+                check_discovery(plain, plain_tools)
+                assert plain_tools == {k: v for k, v in tools.items() if not k.startswith("ui_")}
+                for name in ("ui_board_source", "ui_review_task", "ui_backup", "ui_plan", "ui_manage_prompt"):
+                    plain("tools/call", {"name": name, "arguments": {}}, error_code=-32600)
+        schema = tools["record_verification"]["inputSchema"]["$defs"]
+        assert "checks" in schema["Verification"]["required"]
+        assert all("evidence" in check["required"] for check in schema["CriterionResult"]["anyOf"])
+        assert not {"dependencies", "outstanding_issues"}.intersection(schema["GitDelivery"]["required"])
         assert tools["open_board"]["title"] == "验收看板"
         board = tools["open_board"]["_meta"]
         assert board["ui"]["resourceUri"] == "ui://signoff-board/board.html"
@@ -42,6 +93,9 @@ def smoke(binary, directory, *, live_ui=False, management=False):
         assert png[16:24] == b"\x00\x00\x00\x40" * 2
         for tool in ("ui_read_attachment", "ui_export_attachment"):
             assert tools[tool]["_meta"]["ui"]["visibility"] == ["app"]
+        for name in tools:
+            if name.startswith("ui_") and name != "ui_board_source":
+                request("tools/call", {"name": name, "arguments": {}}, error_code=-32600)
         assert tools["ui_review_task"]["_meta"]["ui"]["visibility"] == ["app"]
         assert tools["ui_release_claim"]["_meta"]["ui"]["visibility"] == ["app"]
         assert tools["ui_archive_task"]["_meta"]["ui"]["visibility"] == ["app"]
@@ -83,6 +137,12 @@ def smoke(binary, directory, *, live_ui=False, management=False):
         assert tools["ui_transfer_agent_task"]["_meta"]["ui"]["visibility"] == ["app"]
         assert tools["ui_start_agent_task"]["_meta"]["ui"]["visibility"] == ["app"]
         assert tools["ui_create_project"]["_meta"]["ui"]["visibility"] == ["app"]
+        assert tools["ui_list_watch_items"]["_meta"]["ui"]["visibility"] == ["app"]
+        assert tools["ui_update_watch_links"]["_meta"]["ui"]["visibility"] == ["app"]
+        assert tools["list_watch_links"]["_meta"]["ui"]["visibility"] == ["model", "app"]
+        assert tools["ui_watch_summary"]["_meta"]["ui"]["visibility"] == ["app"]
+        assert tools["ui_watch_history"]["_meta"]["ui"]["visibility"] == ["app"]
+        assert tools["ui_update_watchlist"]["_meta"]["ui"]["visibility"] == ["app"]
         assert tools["ui_project_snapshot"]["_meta"]["ui"]["visibility"] == ["app"]
         assert tools["ui_update_project"]["_meta"]["ui"]["visibility"] == ["app"]
         assert tools["ui_delete_project"]["_meta"]["ui"]["visibility"] == ["app"]
@@ -113,6 +173,13 @@ def smoke(binary, directory, *, live_ui=False, management=False):
             check_evidence(call, request, encoded, database)
             check_agent_git(call, directory, database)
             check_project_setup(call, directory, database)
+            check_watchlist(call, database)
+            check_watch_sync(call)
+            check_watch_links(call)
+            check_watch_remote(call)
+            check_watch_decisions(call)
+            check_watch_contributions(call)
+            check_prompts(call, tools)
             check_grouped_evidence(call, request)
             check_board_health(call, database)
             return
@@ -191,6 +258,36 @@ def smoke(binary, directory, *, live_ui=False, management=False):
         original_criteria_html = ["Check <strong>transport</strong> with <code>curl</code>."]
         preview = call("ui_preview_markdown", {"source": description})
         call("ui_preview_markdown", {"source": "x" * 16_001}, error=True)
+        assert preview["checklist"] == []
+        kinds = ["NOTE", "TIP", "IMPORTANT", "WARNING", "CAUTION"]
+        alerts = "\n\n".join(f"> [!{kind}]\n> **Read**\n> - [ ] example" for kind in kinds)
+        alerts += "\n\n> normal\n\n```md\n> [!WARNING]\n```\n\n<script>alert(1)</script>"
+        refs = call("ui_preview_markdown", {"source": "Cite[^signoff-boot]\n\n[^signoff-boot]:\n    - [ ] Quote"})
+        assert 'id="sb-note-1"' in refs["html"] and 'href="#sb-note-1"' in refs["html"]
+        assert refs["checklist"] == [None] and "signoff-boot" not in refs["html"]
+        for name in ("ui_record_label", "ui_diagram_source"):
+            assert tools[name]["_meta"]["ui"]["visibility"] == ["app"]
+        for bad in ("signoff://task/0", "signoff://task/01", "signoff://defect/-1", "signoff://attachment/2?download"):
+            call("ui_record_label", {"target": bad}, error=True)
+            assert "href" not in call("ui_preview_markdown", {"source": f"[name]({bad})"})["html"]
+        call("ui_diagram_source", {"offset": 9_000_000}, error=True)
+        blocks = call("ui_preview_markdown", {"source": alerts})
+        assert blocks["checklist"] == [None] * len(kinds)
+        for kind in kinds:
+            assert blocks["html"].count(f'class="markdown-alert-{kind.lower()}"') == 1
+        assert "<blockquote>\n<p>normal" in blocks["html"] and "[!WARNING]" in blocks["html"]
+        assert "<script>" not in blocks["html"] and "<strong>Read</strong>" in blocks["html"]
+        source = ("测试 👋\n\n- [ ] 重复\n  - [X] 重复\n\n> - [ ] 引用\n\n"
+                  "```md\n- [x] 示例\n```\n\n1.   [ ] 重复\n\n<input type=checkbox>")
+        rendered = call("ui_preview_markdown", {"source": source})
+        markers = rendered["checklist"]
+        assert len(markers) == 4 and markers[2] is None
+        assert rendered["html"].count('type="checkbox"') == 4
+        assert "<input type=checkbox>" not in rendered["html"]
+        for index, pos in [(0, source.index("[ ]")), (1, source.index("[X]")), (3, source.rindex("[ ]"))]:
+            assert markers[index] == {
+                "offset": len(source[:pos].encode("utf-16-le")) // 2,
+                "checked": "[X]" if index == 1 else "[x]", "unchecked": "[ ]"}
         assert call("ui_board_revision", {}) == initial_revision
         working_chat = f"codex://threads/{uuid.uuid4()}"
         project = call("ui_create_project", {
@@ -209,6 +306,8 @@ def smoke(binary, directory, *, live_ui=False, management=False):
         })
         assert updated_project["name"] == "Smoke Board"
         assert call("get_project", {"project_id": project["id"]})["project"]["notes"] == "**Updated** notes."
+        choices = call("list_projects", {"compact": True})["items"]
+        assert {"id": project["id"], "name": "Smoke Board", "archived": False} in choices
         project_html = call("ui_project_snapshot", {"project_id": project["id"]})["notes_html"]
         assert "<strong>Updated</strong>" in project_html
         assert call("ui_project_overview", {"project_id": project["id"]})["notes_excerpt"] == "Updated notes."
@@ -237,11 +336,12 @@ def smoke(binary, directory, *, live_ui=False, management=False):
         assert running["activity"][str(task_id)]["kind"] == "claimed"
         assert running["projects"][0]["id"] == project["id"]
         before_progress = call("ui_board_revision", {})
-        call("update_progress", {
-            **claim,
-            "request_id": str(uuid.uuid4()),
-            "note": "Ran acceptance checks.\n\n```sh\ncargo test\n```",
-        })
+        progress = {**claim, "request_id": str(uuid.uuid4()),
+                    "note": "Ran acceptance checks.\n\n```sh\ncargo test\n```"}
+        full = call("update_progress", progress)
+        assert call("update_progress", {**progress, "compact": True}) == {
+            key: full[key] for key in ("id", "status", "edit_revision")
+        }
         assert call("ui_board_revision", {}) != before_progress
         verification = {
             "summary": "**Acceptance check passed.**",
@@ -260,6 +360,11 @@ def smoke(binary, directory, *, live_ui=False, management=False):
         assert raw["task"]["description"] == description
         assert raw["task"]["criteria"] == original_criteria
         assert raw["latest_verification"]["verification_criteria"] == original_criteria
+        compact = call("get_task", {"task_id": task_id, "compact": True})
+        assert compact["latest_verification"]["verification"] == raw["latest_verification"]["verification"]
+        assert "events" not in compact and "comments" not in compact
+        older = {"task_id": task_id, "before_event_id": raw["latest_verification"]["id"]}
+        assert call("get_task", {**older, "compact": True}) == call("get_task", older)["events"]
         rendered = call("ui_get_task", {"task_id": task_id})
         assert rendered["task"]["description"] == preview["html"]
         assert rendered["project_notes_html"] == project_html
@@ -289,7 +394,8 @@ def smoke(binary, directory, *, live_ui=False, management=False):
         waiting = call("ui_dashboard_snapshot", dashboard_date)
         assert waiting["review"]["items"] == [pending] and waiting["agent"]["total"] == 0
         status = show("agent_status")
-        assert status == {key: waiting[key] for key in ("review", "agent", "interrupted", "activity")}
+        assert status == {key: waiting[key] for key in ("review", "agent", "interrupted", "activity",
+                                                        "running", "exceptions", "waiting_input")}
         decision_key = show("review", id=task_id)["decision_key"]
         assert [row["decision_key"] for row in show("queue")["items"]].count(decision_key) == 1
 
@@ -301,6 +407,9 @@ def smoke(binary, directory, *, live_ui=False, management=False):
         assert returned["task"]["status"] == "ready"
         assert returned["task"]["context"]["session_url"] == working_chat
         assert returned["latest_return"]["note"] == "Please include **fresh evidence**."
+        compact = call("get_task", {"task_id": task_id, "compact": True})
+        assert compact["latest_return"] == {"id": returned["latest_return"]["id"]}
+        assert compact["return_items"] == returned["return_items"]
         resume = call("get_resume_context", {"task_id": task_id})
         assert resume["next_step"] == "claim_task" and resume["return_items"] == returned["return_items"]
         assert resume["latest_return"]["id"] == returned["latest_return"]["id"]
@@ -395,10 +504,27 @@ def smoke(binary, directory, *, live_ui=False, management=False):
         call("update_progress", {**abandoned, "request_id": str(uuid.uuid4()), "note": "Stale update"}, error=True)
 
         cursor = call("get_resume_context", {"task_id": task_id})["change_cursor"]
-        call("ui_review_task", {
-            "task_id": task_id, "verification_id": passed["latest_verification_id"],
-            "decision": "approve", "note": "Reviewed.",
-        })
+        approval = {"task_id": task_id, "verification_id": passed["latest_verification_id"],
+                    "decision": "approve", "note": "Reviewed."}
+        session = request("tools/call", {"name": "ui_board_source", "arguments": {}})["_meta"]["signoff-board/ui-session"]
+        with client(binary, database) as (other, _):
+            foreign = other("tools/call", {"name": "ui_board_source", "arguments": {}})["_meta"]
+        review = signed_call(session, "ui_review_task", approval)
+        assert session not in json.dumps(review)
+        for invalid in (
+            signed_call(foreign["signoff-board/ui-session"], "ui_review_task", approval),
+            signed_call(session, "ui_review_task", approval, issued_at=0),
+            {**review, "name": "ui_board_revision"},
+            {**review, "arguments": {**review["arguments"], "payload": json.dumps({**approval, "note": "Changed"})}},
+            {**review, "arguments": {**review["arguments"], "nonce": str(uuid.uuid4())}},
+        ):
+            request("tools/call", invalid, error_code=-32600)
+        for params in ({"arguments": approval}, {"arguments": {**approval, "_meta": foreign, "confirm": True}},
+                       {"arguments": approval, "_meta": foreign}):
+            request("tools/call", {"name": "ui_review_task", **params}, error_code=-32600)
+        assert call("get_task", {"task_id": task_id})["task"]["status"] == "in_review"
+        assert not request("tools/call", review).get("isError")
+        request("tools/call", review, error_code=-32600)
         assert call("get_task", {"task_id": task_id})["task"]["status"] == "done"
         assert call("get_resume_context", {"task_id": task_id})["next_step"] == "closed"
         decision, = call("check_task_changes", {"task_id": task_id, "since": cursor})["notices"]
@@ -653,7 +779,8 @@ def smoke(binary, directory, *, live_ui=False, management=False):
         generated = call("ui_convert_defect", conversion)
         assert generated["status"] == "planned" and generated["defect_id"] == defect["id"]
         assert call("ui_convert_defect", conversion)["id"] == generated["id"]
-        assert "converted" not in tools["ui_list_defects"]["inputSchema"]["properties"]
+        inputs = tools["ui_list_defects"]["inputSchema"]["properties"]["payload"]["contentSchema"]
+        assert "converted" not in inputs["properties"]
         (converted,) = call("ui_list_defects", {"status": "converted"})["items"]
         assert converted["id"] == defect["id"] and converted["task_id"] == generated["id"]
         assert call("ui_list_defects", {"status": "converted", "query": "observed DEFECT"})["items"] == [converted]
@@ -744,6 +871,8 @@ def smoke(binary, directory, *, live_ui=False, management=False):
         draft = {"title": "Evidence", "description": "Sample"}
         report = call("ui_create_defect", {"draft": draft, "attachments": {"add": [screenshot], "remove": []}})
         (image,) = report["attachments"]
+        for kind, item, label in (("attachment", image, screenshot["name"]), ("defect", report, draft["title"])):
+            assert call("ui_record_label", {"target": f"signoff://{kind}/{item['id']}"}) == {"label": label}
         assert image["size"] == len(png) and image["name"] == screenshot["name"] and "data" not in image
         report = call("ui_edit_defect", {"defect_id": report["id"], "expected_revision": report["edit_revision"],
                                          "draft": draft, "attachments": {"add": [log], "remove": []}})
@@ -768,8 +897,12 @@ def smoke(binary, directory, *, live_ui=False, management=False):
 
         claim = {"task_id": own["id"], "claim_id": str(uuid.uuid4())}
         claimed = call("claim_task", {**claim, "agent": "Codex"})
-        new_draft = {"title": "Updated", "description": "**New**", "criteria": ["Updated check"]}
+        new_draft = {"title": "Updated", "description": "**New**\n\n- [x] checked", "criteria": ["Updated check"]}
         updated = call("ui_edit_task", {**edit, "expected_revision": claimed["edit_revision"], "draft": new_draft})
+        # A repeated submit or a stale draft must not overwrite the first edit.
+        for description in (new_draft["description"], "**New**\n\n- [ ] checked"):
+            call("ui_edit_task", {**edit, "expected_revision": claimed["edit_revision"],
+                                  "draft": {**new_draft, "description": description}}, error=True)
         change = call("get_task", {"task_id": own["id"]})["requirements_change"]
         assert change["fields"] == ["title", "description", "criteria"]
         check = {**claim, "request_id": str(uuid.uuid4()), "verification": verification}
@@ -780,10 +913,11 @@ def smoke(binary, directory, *, live_ui=False, management=False):
                                         "draft": {**draft, "criteria": ["Recheck"]}})
         assert returned["status"] == "ready" and returned["agent"] is None
         snapshot = call("get_task", {"task_id": own["id"]})["latest_verification"]
-        assert snapshot["verification_brief"] == {"title": "Updated", "description": "**New**"}
+        assert snapshot["verification_brief"] == {"title": "Updated", "description": "**New**\n\n- [x] checked"}
         assert snapshot["verification_criteria"] == ["Updated check"]
         rendered = call("ui_get_task", {"task_id": own["id"]})["latest_verification"]
         assert "<strong>New</strong>" in rendered["verification_description_html"]
+        assert '<input disabled="" type="checkbox" checked=""' in rendered["verification_description_html"]
         edits = call("ui_edit_history", {"target": {"task": own["id"]}})["items"]
         assert len(edits) == 3 and edits[1]["id"] == change["id"]
         batch = {"tasks": [{"task_id": own["id"], "expected_revision": returned["edit_revision"]}],
@@ -814,6 +948,8 @@ def smoke(binary, directory, *, live_ui=False, management=False):
         check_planning(call, tools)
         check_git_links(call, tools, directory)
         check_agent_status(call, show, database)
+        check_progress_checklist(call)
+        check_handoff_summary(call)
         check_task_changes(call)
         check_mcp_audit(call, tools, database)
         check_agent_transfer(call, database)
@@ -873,6 +1009,7 @@ def check_restore_generation(binary):
 if __name__ == "__main__":
     executable = sys.argv[1] if len(sys.argv) == 2 else "target/debug/signoff-mcp"
     with tempfile.TemporaryDirectory(prefix="signoff-mcp-") as directory:
+        check_request_capabilities(executable, pathlib.Path(directory) / "request.sqlite3")
         smoke(executable, directory)
         smoke(executable, directory, live_ui=True)
     with tempfile.TemporaryDirectory(prefix="signoff-management-") as directory:

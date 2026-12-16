@@ -1,12 +1,27 @@
 """Isolated stdio MCP session for integration tests."""
 from contextlib import contextmanager
+import base64
+import hmac
 import json
 import os
 import subprocess
+import time
+import uuid
+
+
+def signed_call(session, name, arguments, *, issued_at=None):
+    issued_at = int(time.time()) if issued_at is None else issued_at
+    nonce = str(uuid.uuid4())
+    payload = json.dumps(arguments, ensure_ascii=False)
+    message = f"{name}\n{issued_at}\n{nonce}\n{payload}".encode()
+    signature = base64.b64encode(hmac.digest(session.encode(), message, "sha256")).decode()
+    return {"name": name, "arguments": {
+        "issued_at": issued_at, "nonce": nonce, "payload": payload, "signature": signature,
+    }}
 
 
 @contextmanager
-def client(binary, database, *, source=None, management=False):
+def client(binary, database, *, source=None, management=False, apps=True, stateless=False):
     environment = {**os.environ, "SIGNOFF_BOARD_DB": str(database)}
     environment.pop("SIGNOFF_BOARD_UI_SOURCE", None)
     if source is not None:
@@ -20,10 +35,22 @@ def client(binary, database, *, source=None, management=False):
         encoding="utf-8",
     ) as server:
         next_id = 0
+        client_info = {"name": "signoff-smoke", "version": "0.1.0"}
+        capabilities = {"elicitation": {"form": {}}} if management else {}
+        if apps:
+            capabilities["extensions"] = {"io.modelcontextprotocol/ui": {}}
 
-        def request(method, params=None, *, notification=False, answer=None):
+        def request(method, params=None, *, notification=False, answer=None, error_code=None):
             nonlocal next_id
             message = {"jsonrpc": "2.0", "method": method}
+            if stateless:
+                params = dict(params or {})
+                params["_meta"] = {
+                    "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+                    "io.modelcontextprotocol/clientInfo": client_info,
+                    "io.modelcontextprotocol/clientCapabilities": capabilities,
+                    **params.get("_meta", {}),
+                }
             if params is not None:
                 message["params"] = params
             if not notification:
@@ -46,21 +73,40 @@ def client(binary, database, *, source=None, management=False):
                 reply = {"jsonrpc": "2.0", "id": response["id"], "result": answer}
                 print(json.dumps(reply), file=server.stdin, flush=True)
                 response = json.loads(server.stdout.readline())
-            assert response["id"] == next_id and "error" not in response, response
+            assert response["id"] == next_id, response
+            if error_code is not None:
+                assert response.get("error", {}).get("code") == error_code, response
+                return response["error"]
+            assert "error" not in response, response
             return response["result"]
 
+        session_key = "signoff-board/ui-session"
+        ui_session = None
+
         def call(name, arguments, *, error=False, answer=None):
-            result = request("tools/call", {"name": name, "arguments": arguments}, answer=answer)
+            nonlocal ui_session
+            params = {"name": name, "arguments": arguments}
+            if apps and name.startswith("ui_") and name != "ui_board_source":
+                if ui_session is None:
+                    call("ui_board_source", {})
+                params = signed_call(ui_session, name, arguments)
+            result = request("tools/call", params, answer=answer)
+            if name == "ui_board_source" and not error:
+                ui_session = result["_meta"][session_key]
+                assert ui_session and ui_session not in json.dumps([result["content"], result["structuredContent"]])
             assert bool(result.get("isError")) == error, result
             return result.get("structuredContent")
 
         try:
-            request("initialize", {
-                "protocolVersion": "2025-11-25",
-                "capabilities": {"elicitation": {"form": {}}} if management else {},
-                "clientInfo": {"name": "signoff-smoke", "version": "0.1.0"},
-            })
-            request("notifications/initialized", {}, notification=True)
+            if stateless:
+                request("server/discover")
+            else:
+                request("initialize", {
+                    "protocolVersion": "2025-11-25",
+                    "capabilities": capabilities,
+                    "clientInfo": client_info,
+                })
+                request("notifications/initialized", {}, notification=True)
             yield request, call
         finally:
             server.stdin.close()

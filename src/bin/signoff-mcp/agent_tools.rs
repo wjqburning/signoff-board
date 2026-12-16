@@ -1,7 +1,7 @@
 use super::{
-    AuditQuery, DefectDraft, Deserialize, Detail, Error, JsonSchema, List, Progress, Project,
-    Serialize, Server, TaskContext, TaskDraft, TaskId, TaskListPage, TaskPage, Verify, agents,
-    json, model_and_app, result,
+    AuditQuery, DefectDraft, Deserialize, Detail, Error, JsonSchema, List, Progress, Serialize,
+    Server, TaskContext, TaskDraft, TaskId, TaskListPage, TaskPage, Verify, agents, json,
+    model_and_app, result,
 };
 use rmcp::{handler::server::wrapper::Parameters, model::CallToolResult, tool, tool_router};
 
@@ -39,6 +39,8 @@ struct LinkCodexSession {
 
 #[derive(Deserialize, JsonSchema)]
 struct AgentComment {
+    /// Current claimant only. For a handoff, summarize confirmed facts, evidence sources and open questions in body. Never include credentials.
+    handoff: Option<signoff_board::HandoffStamp>,
     /// Your Agent name, displayed alongside the Agent label.
     agent: String,
     #[serde(flatten)]
@@ -94,8 +96,14 @@ struct LinkDeliveryReview {
 }
 
 #[derive(Serialize)]
-struct ProjectList {
-    items: Vec<Project>,
+struct ProjectList<T> {
+    items: Vec<T>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct ProjectQuery {
+    #[serde(default)]
+    compact: bool,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -113,9 +121,16 @@ struct ImportTask {
 #[tool_router(router = agent_tools_router, vis = "pub(super)")]
 impl Server {
     #[tool(
-        description = "List configured Signoff Board projects with their repository, default branch, environment branches, notes, and task counts."
+        description = "Select projects with compact=true (id, name, archived). Use get_project for settings. Omit compact for full projects."
     )]
-    async fn list_projects(&self) -> CallToolResult {
+    async fn list_projects(&self, Parameters(query): Parameters<ProjectQuery>) -> CallToolResult {
+        if query.compact {
+            return result(
+                self.store
+                    .project_choices()
+                    .map(|items| ProjectList { items }),
+            );
+        }
         result(
             self.store
                 .list_projects()
@@ -146,7 +161,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Resume a known task. Only the original claim_id proves ownership. Full read includes requirements, blockers, progress (possibly prior claim), feedback and comment previews. For deltas pass since=resume_cursor, merge changes.task by field, replace other sections, clear nulls and append new_comments. Page while has_more. Omit since if expired. Keep change_cursor separately."
+        description = "Resume a known task. Only the original claim_id proves ownership. Full read includes requirements, blockers, progress (possibly prior claim), feedback, comment previews and the latest handoff_summary. Recheck its sources if needs_review. For deltas pass since=resume_cursor, merge changes.task by field, replace other sections, clear nulls and append new_comments. Page while has_more. Omit since if expired. Keep change_cursor separately."
     )]
     async fn get_resume_context(
         &self,
@@ -156,9 +171,15 @@ impl Server {
     }
 
     #[tool(
-        description = "Read requirements, Git links, dependencies, comments, latest evidence, feedback, requirements_change and paged events with execution snapshots."
+        description = "Read task details and events. For verification rechecks compact=true returns task, relations, Git links, current round, requirements_change and return_items with latest_return.id. Compact with before_event_id returns only the older events page. Omit compact for comments, history and full delivery evidence."
     )]
     async fn get_task(&self, Parameters(input): Parameters<Detail>) -> CallToolResult {
+        if input.compact {
+            return match input.before_event_id {
+                Some(before) => result(self.store.earlier_events(input.task_id, before)),
+                None => result(self.store.verification_context(input.task_id)),
+            };
+        }
         result(self.store.detail(input.task_id, input.before_event_id))
     }
 
@@ -211,21 +232,26 @@ impl Server {
     }
 
     #[tool(
-        description = "Append Markdown progress for your claim. Explain questions, blockers or failures. Pass since=change_cursor for notices in changes. Does not release or verify."
+        description = "Append Markdown progress for your claim. Explain questions, blockers or failures. Use compact=true for id, status and edit_revision. Pass since=change_cursor for changes in either mode. Page check_task_changes while has_more. Does not release or verify."
     )]
     async fn update_progress(&self, Parameters(input): Parameters<Progress>) -> CallToolResult {
-        result(self.store.report_progress_since(
+        let receipt = self.store.report_progress_since(
             input.task_id,
             &input.claim_id,
             &input.request_id,
             &input.note,
             input.state,
             input.since,
-        ))
+        );
+        if input.compact {
+            result(receipt.map(agents::changes::ProgressReceipt::compact))
+        } else {
+            result(receipt)
+        }
     }
 
     #[tool(
-        description = "Submit an immutable round with Markdown summary and gaps. Cover each 1-based criterion once, grouping shared evidence. Only passing checks without conflicting CI reach human review. Use fresh request_id for corrections. Answer get_task.return_items with latest_return.id, 1-based item, Markdown and current evidence. Include defect_retest only after reproducing and passing, citing environment, steps, outcome and current get_defect revision. Only humans close defects."
+        description = "Submit an immutable round with Markdown summary and gaps. Refresh get_task first and pass requirements_change.id if present. Give each check criteria (1-based numbers), outcome (passed, failed, blocked or not_run) and Markdown evidence. Cover each number once, grouping shared evidence. Only passing checks without conflicting CI reach human review. Use fresh request_id for corrections. Answer get_task.return_items with latest_return.id, 1-based item, Markdown and current evidence. Include defect_retest only after reproducing and passing, citing environment, steps, outcome and current get_defect revision. Only humans close defects."
     )]
     async fn record_verification(&self, Parameters(input): Parameters<Verify>) -> CallToolResult {
         result(self.store.verify_current(
@@ -340,7 +366,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Suggest 1–30 subtasks for an unfinished parent. Use a fresh UUID v4 request_id. depends_on lists earlier 1-based child positions. No tasks are created until human approval."
+        description = "Suggest 1–30 subtasks only for separate claims, dependencies or reviews on an unfinished parent. Otherwise use a Markdown checklist. Use a fresh UUID v4 request_id. depends_on lists earlier 1-based child positions. No tasks are created until human approval."
     )]
     async fn propose_subtasks(
         &self,
@@ -378,13 +404,16 @@ impl Server {
     }
 
     #[tool(
-        description = "Append a Markdown comment as an Agent without claiming the task or changing its status. Optional files contain name and base64 data. Reference an event from get_task, an edit from list_task_edits or an earlier comment on this task. Reuse the request UUID v4 only for exact retries."
+        description = "Append a Markdown comment without changing status. Only handoff summaries require a current claim and edit revision. Optional files contain name and base64 data. Reference an event from get_task, an edit from list_task_edits or an earlier comment on this task. Reuse the request UUID v4 only for exact retries."
     )]
     async fn add_task_comment(
         &self,
         Parameters(input): Parameters<AgentComment>,
     ) -> CallToolResult {
-        result(self.store.add_task_comment(input.draft, Some(&input.agent)))
+        result(match input.handoff {
+            Some(stamp) => self.store.add_handoff(input.draft, &input.agent, stamp),
+            None => self.store.add_task_comment(input.draft, Some(&input.agent)),
+        })
     }
 
     #[tool(
@@ -408,7 +437,7 @@ impl Server {
     }
 
     #[tool(
-        description = "When the user asks to create a task from a Codex chat, GitHub Issue or pull request, create a Ready card with its source URL, a title, Markdown description and actionable acceptance criteria. Use the original source link and reuse the request ID only for an identical retry."
+        description = "When the user asks to create a task from a Codex chat, GitHub Issue, pull request or Codeup MR, create a Ready card with its source URL, a title, Markdown description and actionable acceptance criteria. Use the original source link and reuse the request ID only for an identical retry."
     )]
     async fn create_task_from_source(
         &self,

@@ -6,6 +6,16 @@ use super::{
 use rmcp::{handler::server::wrapper::Parameters, model::CallToolResult, tool, tool_router};
 
 #[derive(Deserialize, JsonSchema)]
+struct RecordLabel {
+    target: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct DiagramOffset {
+    offset: usize,
+}
+
+#[derive(Deserialize, JsonSchema)]
 struct BackupRequest {
     action: BackupAction,
 }
@@ -59,7 +69,7 @@ struct GlobalSearch {
 impl Server {
     #[tool(
         title = "验收卡片",
-        description = "Show one interactive card in chat. Use task/review, defect/verify_defect, project or task_batch with the corresponding id. Use plan with local YYYY-MM-DD, new_task with optional sentence, or ready, queue, agent_status. Read-only.",
+        description = "Show one interactive card in chat. Use task/review, defect/verify_defect, project, task_batch or watch (watch item ID for the latest Markdown summary and pending question). Supply the corresponding id. Use plan with local YYYY-MM-DD, new_task with optional sentence, or ready, queue, agent_status. Read-only.",
         meta = MetaObject(Map::from_iter([("ui".into(), json!({ "resourceUri": CARD_URI }))])),
         icons = vec![board_icon()]
     )]
@@ -84,11 +94,28 @@ impl Server {
 
     #[tool(description = "Read the board UI source for initial load or refresh.", meta = ui_only())]
     async fn ui_board_source(&self) -> CallToolResult {
-        result(board_ui::source().map(|source| {
+        let mut response = result(board_ui::source().map(|source| {
             json!({
                 "html": source.html, "draft_scope": self.revision.draft_scope(),
             })
-        }))
+        }));
+        if response.is_error != Some(true) {
+            response.meta = Some(self.ui_session.source_meta());
+        }
+        response
+    }
+
+    #[tool(description = "Resolve a local Markdown reference without loading file content.", meta = ui_only())]
+    async fn ui_record_label(&self, Parameters(input): Parameters<RecordLabel>) -> CallToolResult {
+        result(board_ui::record_label(&self.store, &input.target))
+    }
+
+    #[tool(description = "Load a chunk of the bundled offline diagram renderer.", meta = ui_only())]
+    async fn ui_diagram_source(
+        &self,
+        Parameters(input): Parameters<DiagramOffset>,
+    ) -> CallToolResult {
+        result(board_ui::diagram_source(input.offset))
     }
 
     #[tool(description = "Render Markdown for an unsaved board field preview.", meta = ui_only())]

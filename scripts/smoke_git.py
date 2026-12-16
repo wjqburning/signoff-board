@@ -186,10 +186,14 @@ def check_agent_git(call, directory, database):
         assert call("ui_get_task", key)["latest_verification"]["verification_outcome"] == outcome
     assert len(rounds) == 5
     delivery["ci"] = [ci]
-    sent = call("record_verification", {**fresh, "request_id": str(uuid.uuid4()), "verification": {
+    submission = {**fresh, "request_id": str(uuid.uuid4()), "verification": {
         "summary": "Review the committed result", "tests": ["Compared HEAD"], "references": [],
-        "checks": [{"criterion": 1, "passed": True, "evidence": "Checked"}], "deliveries": [delivery]}})
+        "checks": [{"criterion": 1, "passed": True, "evidence": "Checked"}], "deliveries": [delivery]}}
+    sent = call("record_verification", submission)
     assert sent["status"] == "in_review"
+    minimal = {k: v for k, v in delivery.items() if k not in ("dependencies", "outstanding_issues")}
+    assert call("record_verification", {**submission, "verification": {
+        **submission["verification"], "deliveries": [minimal]}}) == sent
     call("task_git", {**fresh, "action": sync_commits(fresh, linked["link_id"])}, error=True)
     audit = {"kind": "audit", "link_id": record["id"], "verification_id": sent["latest_verification_id"]}
     checked = call("task_git", {**fresh, "action": audit})
@@ -301,7 +305,7 @@ def check_agent_git(call, directory, database):
 def check_git_links(call, tools, directory):
     for name in ("ui_git_worktrees", "ui_worktree_status", "ui_git_summary", "ui_check_git_delivery"):
         assert tools[name]["_meta"]["ui"]["visibility"] == ["app"]
-    inputs = tools["ui_check_git_delivery"]["inputSchema"]
+    inputs = tools["ui_check_git_delivery"]["inputSchema"]["properties"]["payload"]["contentSchema"]
     assert inputs["additionalProperties"] is False
     assert set(inputs["properties"]) == {"task_id", "link_id", "verification_id"}
     root = pathlib.Path(directory).resolve()

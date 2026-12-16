@@ -255,7 +255,7 @@ impl Server {
         result(input.save(&self.store))
     }
 
-    #[tool(description = "Inspect a Codex chat or GitHub Issue/PR source URL. For public GitHub items, fetch the title and Markdown description for the new task form.", meta = ui_only())]
+    #[tool(description = "Inspect a Codex chat, GitHub Issue/PR or Codeup MR source URL. For public GitHub items, fetch the title and Markdown description for the new task form.", meta = ui_only())]
     async fn ui_preview_task_source(
         &self,
         Parameters(input): Parameters<SourceUrl>,

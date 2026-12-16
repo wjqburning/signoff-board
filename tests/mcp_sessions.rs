@@ -1,14 +1,18 @@
 #![cfg(all(feature = "mcp", feature = "desktop"))]
 
+use base64::{Engine, engine::general_purpose::STANDARD};
+use hmac::{Hmac, KeyInit, Mac};
 use serde_json::{Value, json};
+use sha2::Sha256;
 use signoff_board::Store;
 use std::{
     io::{BufRead, BufReader, Write},
     path::Path,
     process::{Child, ChildStdout, Command, Stdio},
     thread,
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
+use uuid::Uuid;
 
 struct Client {
     child: Child,
@@ -28,7 +32,8 @@ impl Client {
         let info = client.request(
             "initialize",
             json!({
-                "protocolVersion":"2025-11-25", "capabilities":{},
+                "protocolVersion":"2025-11-25",
+                "capabilities":{"extensions":{"io.modelcontextprotocol/ui":{}}},
                 "clientInfo":{"name":name,"version":"4.5.6"}
             }),
         );
@@ -101,14 +106,33 @@ fn stdio_connections_are_live_board_specific_and_ignore_revision_polls() {
     let unrelated = sessions.join("3037e851-5a82-47c7-9132-52adde79ef56.json");
     std::fs::write(&unrelated, "unrelated").unwrap();
     let mut first = Client::start(&db, "Client A");
+    let app = first.request(
+        "tools/call",
+        json!({"name":"ui_board_source","arguments":{}}),
+    );
     let initial = connections(&store, 1);
     let client = &initial[0]["client"];
     assert_eq!(client["name"], "Client A");
     assert_eq!(client["version"], "4.5.6");
     assert_eq!(client["server_version"], env!("CARGO_PKG_VERSION"));
     assert_eq!(client["pid"], first.child.id());
-    let poll = json!({"name":"ui_board_revision","arguments":{}});
-    let revision = first.request("tools/call", poll.clone());
+    let session = app["_meta"]["signoff-board/ui-session"].as_str().unwrap();
+    let poll = || {
+        let name = "ui_board_revision";
+        let issued_at = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_secs();
+        let nonce = Uuid::new_v4();
+        let payload = "{}";
+        let mut mac = Hmac::<Sha256>::new_from_slice(session.as_bytes()).unwrap();
+        mac.update(format!("{name}\n{issued_at}\n{nonce}\n{payload}").as_bytes());
+        json!({"name": name, "arguments": {
+            "issued_at": issued_at, "nonce": nonce, "payload": payload,
+            "signature": STANDARD.encode(mac.finalize().into_bytes())
+        }})
+    };
+    let revision = first.request("tools/call", poll());
     assert_eq!(connections(&store, 1), initial);
     thread::sleep(Duration::from_millis(30));
     first.request("tools/call", json!({"name":"list_projects","arguments":{}}));
@@ -116,7 +140,7 @@ fn stdio_connections_are_live_board_specific_and_ignore_revision_polls() {
         connections(&store, 1)[0]["active_ms"].as_u64().unwrap()
             > initial[0]["active_ms"].as_u64().unwrap()
     );
-    assert_eq!(first.request("tools/call", poll), revision);
+    assert_eq!(first.request("tools/call", poll()), revision);
     let second = Client::start(&db, "Client B");
     connections(&store, 2);
     connections(&other, 0);

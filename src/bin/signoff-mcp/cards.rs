@@ -33,6 +33,9 @@ pub(super) enum Card {
     TaskBatch {
         id: i64,
     },
+    Watch {
+        id: i64,
+    },
     Queue,
     AgentStatus,
     NewTask {
@@ -124,6 +127,9 @@ impl Card {
                     summary["decision_key"] = json!(QueueKind::TaskBatch.decision_key(*id, *id));
                 }
                 summary
+            }
+            Self::Watch { id } => {
+                json!(store.watch_summary::<signoff_board::watchlist::Snapshot>(*id)?)
             }
             Self::Queue => json!(store.review_queue(&QueueQuery::default())?),
             Self::AgentStatus => json!(store.agent_status()?),

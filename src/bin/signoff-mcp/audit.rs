@@ -47,6 +47,9 @@ fn write_target(request: &CallToolRequestParams) -> Option<Target> {
         }),
         "report_defect"
         | "report_defects"
+        | "manage_prompt"
+        | "sync_watch_items"
+        | "update_watch_links"
         | "create_task_from_source"
         | "create_project"
         | "propose_task_batch"

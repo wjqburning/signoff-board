@@ -177,7 +177,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Create a planned or ready task without a source link. Use placement.status=inbox to capture unscheduled ideas without a parent or project. Use Markdown in the description and inline Markdown in criteria. Supply placement for priority, dates, tags or parent. Use a fresh UUID v4 per new task."
+        description = "Create a planned or ready task without a source link. Use placement.status=inbox to capture unscheduled ideas without a parent or project. Use Markdown in the description. Each criteria array entry is one requirement and may span lines. Supply placement for priority, dates, tags or parent. Use a fresh UUID v4 per new task."
     )]
     async fn create_task(&self, Parameters(q): Parameters<CreateTask>) -> CallToolResult {
         let placement = q.placement.unwrap_or(TaskPlacement {
