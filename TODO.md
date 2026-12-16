@@ -2,9 +2,104 @@
 
 **English** · [简体中文](TODO.zh-CN.md) · [Home](README.md) · [User guide](docs/guide.md) · [Changelog](CHANGELOG.md)
 
-People decide scope, risk and acceptance. Within that scope, agents use MCP to update the original records, perform checks and summarize evidence. Manual workflows stay available. Detailed code review stays in an external IDE.
+**[Markdown first](docs/design.md#markdown-first)** applies to every item on this roadmap. People decide scope, risk and acceptance. Agents maintain working notes and evidence through MCP. The board checks state transitions and keeps the history. Manual workflows remain available. Detailed code review stays in an external IDE.
 
-## Next cycle
+## Review of items 37–66 · 2026-12-16
+
+- [x] Reuse comments and rendered text for handoffs. Share Markdown checklist rules.
+- [x] Use Markdown previews for watch notes and defect repair requests. Store source only. Retain structured fields for filters, relationships, concurrency and sign-off. This review requires no additional migration.
+- [x] Align MCP tool discovery and invocation. Check missing credentials, forged arguments, cross-connection replay, declined confirmation and successful sign-off on isolated boards.
+- [x] Check compact lists, responsive filters and keyboard focus. Verify the local macOS arm64 DMG, desktop startup and refresh, and bundled MCP against isolated databases.
+- [x] In Chrome with a simulated host, restart the bundled MCP while a card stays open. Verify manual refresh and signed requests without custom request metadata. Reject missing result metadata and a different database path. Verify recovery on the original board.
+- [x] Verify project, queue and completed review cards after restarting Antigravity. All three rendered and signed calls succeeded. Sign-off writes were tested only on isolated boards.
+- [x] After reconnecting Codex, verify app capabilities and signed requests. The project, queue and review queries succeeded. The user confirmed that task #7’s review card rendered correctly and that refresh, details and back navigation worked.
+
+## Implemented · 58–66 · Simpler agent collaboration
+
+The [design proposal](docs/design.md#simpler-agent-collaboration) borrows FreeHand’s approach to loading information on demand. The development version preserves multiline criteria across edits, templates and drafts. Default workflow responses and approval rules remain in force.
+
+### P0 · Reduce default instructions and repeated reads
+
+- [x] 58 **Shorter startup and handoff instructions** — Remove repeated guidance from MCP initialization and handoffs. Keep task identity, authorization limits and required revision and claim checks. Omit multi-environment delivery guidance from ordinary tasks.
+- [x] 59 **On-demand tool discovery** — Distinguish client-loaded schemas from instructions sent by the board. Let clients that support discovery request details as needed. Verify full tool listing, existing calls and app-only permissions.
+- [x] 60 **Context on demand** — Reuse incremental reads from items 29 and 30. Test unchanged tasks, revised requirements, paged comments and expired cursors. Avoid repeating history and keep the original evidence accessible.
+- [x] 61 **Manage work in Markdown** — Agents maintain steps, results and evidence. Follow the [Markdown implementation plan](#markdown-implementation-plan) for checklists and reading improvements. State shared evidence once, retain criterion mapping and keep sign-off separate.
+
+### P1 · Let agents choose how to work
+
+- [x] 62 **Goal-oriented templates** — Describe goals, constraints, criteria and human decisions. Let agents choose lists, tables and sections. Avoid deriving business state from prescribed headings. Preserve user edits and version history.
+- [x] 63 **Markdown handoff summaries** — Let agents summarize confirmed facts, evidence sources and open questions. The board identifies the author and task revision. Flag changed requirements for review. Preserve original records and keep claim credentials out of summaries.
+- [x] 64 **Reduce manual upkeep** — Review claims, reports, rework and transfers. Record state from actions, let agents maintain the narrative and ask users only for key decisions. Propose a subtask when a step needs independent ownership, dependencies or review. Test concurrent claims, stale writes, duplicate submissions and human approvals.
+
+### P2 · Measure results and check client support
+
+- [x] 65 **Call and context costs** — Compare MCP calls, bytes transferred and token usage reported by the client on the same tasks before and after changes. Check review outcomes and evidence completeness alongside cost.
+- [x] 66 **General client compatibility** — Test discovery, reads, claims, reporting and session recovery with FreeHand on an isolated board. Document text, interactive cards and human confirmation separately. Verify that users can finish decisions on the board when the client lacks confirmation support.
+
+**2026-12-16 · Items 65–66**　The [FreeHand replay](scripts/check_freehand.py) checked reads, claims, unchanged resumes, revised requirements, restart recovery, return and resubmission, and both rounds of evidence on isolated boards. Requests plus results for 15 workflow calls fell from 41,715 to 32,214 bytes. FreeHand 0.1.5 supplied text. It did not provide card rendering, confirmation forms or model token counts. The board handled confirmation. After the access review, ordinary clients receive only the 64 model tools. See [measurement details](docs/design.md#how-to-evaluate-the-change).
+
+**Earlier isolated measurements.** Serialized MCP results in a scratch database, excluding transport framing. Ten progress updates on a task with an 8,000-character description used 169,966 bytes in full and 2,776 in compact mode. A separate review read went from 8,510 bytes and 11 queries to 2,218 bytes and 5 queries. Separately, `tools/list` used 146,237 bytes, the tool name index used 1,420 and reading the `get_task` definition used 773. These are different requests. A client may still preload all definitions.
+
+### Markdown implementation plan
+
+Item 61 was implemented in seven steps in the development branch. Items 61.1–61.6 reuse `pulldown-cmark` without new dependencies. Item 61.7 adds Mermaid for diagram rendering. See [Markdown implementation choices](docs/design.md#markdown-implementation-choices) for acceptance checks.
+
+1. **61.1 Done · Interactive checklists** — Support keyboard and pointer input in editable drafts. Change only the selected marker. Test permissions, revision conflicts and duplicate saves. Leave submitted progress, comments and review snapshots read-only.
+2. **61.2 Done · Nested lists and progress** — Count steps and filter unfinished items in the latest progress for the current claim. Exclude history, quotations and code examples.
+3. **61.3 Done · GitHub alerts** — Distinguish notes, tips, important information, warnings and cautions.
+4. **61.4 Done · Outline and folding** — Navigate and collapse sections in long reports without editing the source.
+5. **61.5 Done · Footnotes** — Follow evidence references and return within the same record.
+6. **61.6 Done · Record and attachment references** — Support tasks, defects and attachments. Check how inaccessible targets appear.
+7. **61.7 Done · Mermaid diagrams** — Render flowcharts, sequence diagrams and state diagrams offline in the desktop app and MCP conversation cards. Let readers view and copy the source. Explain syntax errors and preserve the original text. See the [flowchart example](docs/guide.md#mermaid-example).
+
+Evaluate table sorting and filtering and Markdown version comparisons as needed in phase two. Defer a WYSIWYG editor.
+
+## Implemented · 50–57 · Workspace and navigation
+
+Items 50–57 are in the development version. The [design notes](docs/design.md) cover navigation, shared data and a handoff example. Source tests cover Dashboard and both conversation cards refreshing together. Verification in the installed app and a live client awaits a build. See the [changelog](CHANGELOG.md) for release status.
+
+### P0 · Make decisions easier to find
+
+- [x] 50 **Application layout and navigation** — The collapsible sidebar lists ten main destinations, pinned views and active favorite projects. Search and quick creation stay in the top bar. In narrow windows, open the menu by keyboard and press Esc to return focus to the menu button.
+- [x] 51 **Unified Tasks entry** — Bring board, list, Today, This week, Calendar, custom views and archived tasks under Tasks. Preserve filters across layout changes and restore page, scroll and focus on return. Keep archived watch items in Watchlist.
+- [x] 52 **Dashboard and review queue** — Highlight decisions, work in progress, exceptions and recent activity. Provide direct access to the queue. Verify that a decision for one round updates Dashboard, queue and conversation cards, with no duplicate decision on retry.
+
+### P1 · Connect agent handoff and review
+
+- [x] 53 **Dedicated agent status** — Open progress, blockers, input requests and interruptions directly from the sidebar. Show the last report time and handoff summary. Require confirmation before transfer.
+- [x] 54 **Use prompts in context** — Select a template, supply missing values and preview within a project, task or defect. Discard stale previews when switching records. Copying or prefilling never sends, claims or bypasses confirmation.
+- [x] 55 **Detail views and reports** — Share panel and full-page layouts for projects, tasks and defects. Prioritize summaries, evidence and next actions while retaining manual editing. Give reports a dedicated destination with persistent date and project filters.
+
+### P2 · Align interfaces and navigation state
+
+- [x] 56 **Shared components and responsive layout** — Align cards, lists, focus, empty states and errors. Check wide and narrow desktop windows, the full MCP board and conversation cards. Keep cards focused on the current interaction.
+- [x] 57 **Navigation and page state** — Centralize destinations, return paths and page state. Retire duplicate branches. Check shortcuts, draft recovery, nested detail navigation, refresh and stale responses. Navigation must not write business records.
+
+## Implemented · 45–49 · Prompt library
+
+- [x] 45 **Library** — Manage global and project Markdown templates with categories, tags, search, preview, duplication, favorites, archiving and restoration.
+- [x] 46 **Variables and use** — Fill project, task and defect context, supply custom values and review before copying or opening an unsent agent draft.
+- [x] 47 **History** — Attribute edits, inspect and restore versions, reject stale writes and include prompts in backups.
+- [x] 48 **MCP management** — Let agents find, read, render and maintain prompts on request. Audit writes.
+- [x] 49 **Starter templates** — Provide editable prompts for planning, development, quality, delivery, watchlists, reports and operations. Execution and authorization stay with the agent and the user.
+
+## Implemented · 37–42 · Cross-repository watchlist
+
+The board stores personal follow-up records. Authorized agents interact with GitHub, Codeup and other services through their MCP servers or CLIs, then report results through Signoff MCP. The board needs no provider tokens, plugin loader or background polling of those services. Watching an item creates no task or remote subscription. Comments, pushes, merges and deployments require separate authorization under project rules.
+
+### P0 · Watch and link
+
+- [x] 37 **Watchlist** — Start with GitHub issues and PRs. Add and deduplicate links, edit titles, personal stages, priority, relationship and notes, favorite and archive items. Search and filter across repositories in cards or a compact list.
+- [x] 38 **Batch registration and incremental updates** — Let agents page through records and report remote snapshots, Markdown summaries and check times idempotently via Signoff MCP. Keep change history and preserve personal fields.
+- [x] 39 **Two-way links** — Create a task when needed or link existing tasks and defects. Show both ends and preserve the source.
+
+### P1 · Changes and decisions
+
+- [x] 40 **Agent checks for remote changes** — Incorporate 08.7 and 14. Agents check issue status, maintainer replies, PR or MR reviews, conflicts, CI, merge state and merge commits. Preserve human decisions and identify unknowns.
+- [x] 41 **Change summaries and reminders** — Show Markdown updates and route human decisions to the queue and conversation cards without duplicate alerts.
+- [x] 42 **Personal contribution history and archives** — Distinguish items I opened, participated in, follow or depend on. Count only my own completed items and allow archiving others when closed.
+
+## Implemented · 29–36
 
 ### P0 · Keep agents up to date
 
@@ -61,14 +156,6 @@ See [current responsibilities](docs/guide.md#current-responsibilities) for what 
 - [x] 27 **Agent performance** — Compare completed tasks, mean delivery time, review pass rates and rework in daily and weekly reports by project. Distinguish review returns from defect retest returns in the dashboard, MCP and Markdown.
 - [x] 28 **Task import and export** — Exchange Markdown, JSON and CSV files. Export by project in batches. Preview project matches and duplicates before creating Planning tasks.
 
-## Deferred · Direct Codeup and GitHub integration
-
-Authorized agents check remote status, perform operations and report results and evidence through MCP. Pushes, merges and deployments still require separate project authorization. Revisit these two items only if the board needs to refresh remote status automatically while agents are offline.
-
-- [ ] 08 **Git delivery and change tracking** — Items 08.1–08.6 and partial environment updates are implemented. Only 08.7 remains deferred.
-  - [ ] 08.7 **Optional read-only Codeup and GitHub sync** — Retrieve reviews, merge status and merge SHAs for linked Codeup MRs and GitHub PRs. Preserve manual records and explain conflicts.
-- [ ] 14 **GitHub status sync** — Reuse PR and merge data from 08.7 and add issue status and CI results to linked tasks.
-
 ## Features implemented in the previous cycle
 
 - [x] 13 **Compare submissions** — Task details and review cards show replies to returned items, evidence changes, outdated material and open questions. A reviewer can approve and close a defect when a passing check explicitly covers its current revision.
@@ -93,6 +180,8 @@ Authorized agents check remote status, perform operations and report results and
 The [user guide](docs/guide.md) covers earlier planning, templates, tags, bulk changes, personal workflows, defect triage, project overviews and local drafts. Earlier test notes retain their original numbering.
 
 ## Verification requirements
+
+For changes to record content, check the same example on the desktop and through MCP. Preserve the Markdown source across reads. Test a short note, reordered sections and a checklist inside a code sample. Confirm that text alone cannot change business state or grant permission. Any new required field must have a documented purpose that prose alone cannot serve.
 
 Before upgrading, stop the old desktop and MCP processes, back up the database and replace both clients together. See [Upgrade an existing board](docs/data.md#upgrade-an-existing-board) for the schema version and upgrade steps. Use an isolated database to check migrations, restore, month-end recurrence, drag restrictions and pagination. Check repository shortcuts, delegation to a real Codex conversation and macOS inactivity reminders.
 

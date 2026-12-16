@@ -7,7 +7,9 @@
 [![Download the latest release](https://img.shields.io/badge/Download-Latest%20release-1d634d)](https://github.com/wjqburning/signoff-board/releases/latest)
 [![CI on main](https://github.com/wjqburning/signoff-board/actions/workflows/ci.yml/badge.svg?branch=main&event=push)](https://github.com/wjqburning/signoff-board/actions/workflows/ci.yml)
 
-Signoff Board is a local task manager for individual developers. Define the goal and acceptance criteria. A coding agent can claim the task through MCP, post progress and submit Markdown evidence. Review the results and approve or return the work, or start and finish tasks yourself. The desktop app and connected MCP clients share a local SQLite board.
+Signoff Board is a local workspace for individual developers to collaborate with AI agents and review their work. You decide the goal, scope and acceptance criteria. Agents claim tasks over MCP, choose how to work and submit evidence. Approve or return the result on the board or in a conversation card. You can also manage tasks yourself. The desktop app and connected MCP clients share a local SQLite board.
+
+**[Markdown first](docs/design.md#markdown-first).** Agents can use a sentence for a quick update, a checklist for steps or a table for test evidence. The board tracks ownership, state and review decisions separately. A completed checklist leaves the final decision to you.
 
 [Quick start](#quick-start) · [Connect an agent](#connect-an-agent) · [User guide](docs/guide.md) · [Backups and upgrades](docs/data.md) · [Changelog](CHANGELOG.md) · [Roadmap](TODO.md)
 
@@ -152,6 +154,7 @@ The desktop window can be closed while the MCP server is running.
 
 ## Documentation
 
+- [Product and architecture design](docs/design.md) covers navigation, the review queue and agent handoffs in the development version. See the [agent collaboration workflow](docs/design.md#simpler-agent-collaboration) and [Markdown implementation choices](docs/design.md#markdown-implementation-choices).
 - [Using the board](docs/guide.md) covers [current responsibilities](docs/guide.md#current-responsibilities), daily planning, projects, tasks, defects and attachments.
 - [Agent workflow](docs/guide.md#agent-workflow) explains claims, progress, verification and human review.
 - [Manage the board through MCP](docs/guide.md#manage-the-board-through-mcp) lists editing, planning, search, attachment and confirmation tools.
@@ -161,7 +164,7 @@ The desktop window can be closed while the MCP server is running.
 ## Development
 
 The desktop and Codex sidebar share a React and TypeScript UI in `frontend/src/`.
-Vite builds `frontend/dist/board.html` before Rust embeds it. Both hosts load it
+Vite builds `frontend/dist/board.html` and the on-demand offline renderer `mermaid.min.js`. Rust embeds both. The hosts load the UI
 through `assets/board-shell.html`. The Rust library in `src/` implements the
 workflow and database operations. The desktop and MCP entry points live in `src/bin/`.
 

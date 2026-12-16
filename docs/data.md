@@ -17,7 +17,7 @@ absolute path for both processes to use a separate data file.
 
 ## Upgrade an existing board
 
-**v0.1.0 uses schema 17. v0.2.0 uses schema 31. The development version uses schema 35.** Either the desktop app or MCP server can migrate a board on open. To try a development build, set `SIGNOFF_BOARD_DB` for both processes to the same separate absolute path. Use a new path for an empty board. For a migration rehearsal, use a working copy of a backup and keep the original untouched.
+**v0.1.0 uses schema 17. v0.2.0 uses schema 31. The development version uses schema 42.** Either the desktop app or MCP server can migrate a board on open. To try a development build, set `SIGNOFF_BOARD_DB` for both processes to the same separate absolute path. Use a new path for an empty board. For a migration rehearsal, use a working copy of a backup and keep the original untouched.
 
 1. Pause agent writes. Submit or copy important drafts and close other views. Each client upgrades its own local drafts on first open. Older clients may be unable to read the new drafts.
 2. Export current data from **Settings → Backup and restore** in the old app. Verify the backup, quit the app and stop every MCP server using that file. Alternatively use SQLite's backup facility after stopping both processes. Keep the previous binaries and pre-upgrade snapshot.
@@ -27,6 +27,18 @@ absolute path for both processes to use a separate data file.
 Restart each connected agent client so it launches the updated MCP server. Check the executable path and `SIGNOFF_BOARD_DB` if you see different records. A test board can contain the same task IDs as your regular board. Verify the project name and latest evidence before reviewing a submission.
 
 **Older backups and rollback.** Import checks both schema and version. To recover an older export, restore it to an isolated board using the matching binaries, then upgrade as above. To roll back, preserve any new work separately, stop both processes and restore the pre-upgrade copy with the old binaries.
+
+## Markdown and records
+
+[Markdown first](design.md#markdown-first) applies to the contents of a record. The same syntax can appear in different places with different effects.
+
+| Where it appears | Meaning of `- [x]` |
+| --- | --- |
+| Description or progress update | The author marked a step as done. Task state, dependencies and review outcomes stay unchanged. |
+| Comment or evidence from a previous round | The mark belongs to that record. Report corrections in a new comment or submission. |
+| Top-level entry in a Markdown import file | A task to preview. After confirmation, newly imported tasks start in Planning regardless of the mark. |
+
+A review preserves its own evidence and criteria snapshot. Use the saved record to check a previous round, even if the current description has changed. The format below applies only to files submitted through [task import](guide.md#task-import-and-export). The same field names in ordinary notes cannot create tasks or change priority.
 
 ## Task file formats
 
@@ -146,12 +158,19 @@ client's drafts for that board.
 | 33 | Add `task_git_links.commits_json` and a repository/branch index. Check that the link count and baselines are unchanged and all snapshots start as NULL. No Git history is read during migration. On an isolated copy, sync a branch, confirm a commit and verify that a schema 33 backup restores the saved HEAD and decisions. |
 | 34 | Add `task_batch_proposals`, an index for pending proposals and a trigger that rejects pending batches when their project is deleted. Check that the table starts empty and existing tasks and subtask proposals are unchanged. On a test copy, restore pending and approved batches from a matching-schema backup. Check that an approved proposal retains its task IDs and cannot be approved again. |
 | 35 | Add the single-row `board_generation` table. Check that it contains one row. A successful restore rotates its token and invalidates previous agent cursors and project edits. A failed restore must leave the token unchanged. |
+| 36 | Add an empty `watch_items` table and ordering index. Existing task sources stay unchanged. Verify the watchlist count after restore and that edits opened before restore are rejected. |
+| 37 | Create an empty `watch_snapshots` table with an index on item and snapshot ID. Check that existing items keep their personal fields and have no inferred checks. Same-version restore replaces snapshots and watch items together. |
+| 38 | Create an empty `watch_links` table and indexes. No links are inferred from existing source URLs. Check that original sources and defect remediation tasks are unchanged. Same-version restore reinstates links after both endpoints. |
+| 39 | Separate watch items by provider, repository path and number. Existing records were GitHub-only. Keep their IDs, personal fields, snapshots and links, and leave `checks` empty on historical snapshots. Compare row counts for all three tables, foreign keys and source URLs before and after migration. |
+| 40 | Add an empty `watch_decisions` table for questions and handling times. Existing snapshots have a NULL `decision_id`. Verify unchanged snapshot counts and zero watch reminders. Backup restores include questions, handling times and snapshot links. |
+| 41 | Add `prompts` and `prompt_history`. Immediately after migration expect 19 global templates in 7 categories and no history. Seeds run once, leaving projects, tasks and defects untouched. Restore checks variables, tags and version continuity, preserves history and rotates edit tokens. Upgrade desktop and MCP together. Use the pre-upgrade backup to roll back. |
+| 42 | Add indexed `task_comments.handoff_revision`. Historical comments keep their text with a null revision. Only active, untouched global starters gain a new version. Preserve version history, favorites and custom prompts. A fresh board has 19 version-two prompts and 19 history rows. Back up first, then upgrade desktop and MCP together. The versioned transaction runs once and rolls back on failure. To downgrade, restore the pre-upgrade backup with matching binaries. |
 
 For integrations crossing schema 18, read and write `context.session_url` and `changes.session_url`. Read `session_linked` on task summaries. The Codex-specific callback still uses `link_codex_session`.
 
 ### Verify an upgrade
 
-Run these read-only checks on the upgraded copy using a SQLite client. A development board should report `35`, then `ok`. For v0.2.0 the version is `31`. The last two queries should return no rows. The final query requires schema 21 or later.
+Run these read-only checks on the upgraded copy using a SQLite client. A development board should report `42`, then `ok`. For v0.2.0 the version is `31`. The last two queries should return no rows. The final query requires schema 21 or later.
 
 ```sql
 PRAGMA user_version;

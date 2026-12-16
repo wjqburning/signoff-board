@@ -7,7 +7,9 @@
 [![下载最新版](https://img.shields.io/badge/下载-最新版-1d634d)](https://github.com/wjqburning/signoff-board/releases/latest)
 [![主分支构建状态](https://github.com/wjqburning/signoff-board/actions/workflows/ci.yml/badge.svg?branch=main&event=push)](https://github.com/wjqburning/signoff-board/actions/workflows/ci.yml)
 
-验收看板是个人开发者用的本地任务管理工具。你定目标和验收条件，编程 Agent 通过 MCP 领取任务、更新进度、提交 Markdown 证据。你可以逐项核对结果，通过或退回，也可以自己开始和完成任务。桌面应用和接入同一看板的 MCP 客户端共用本机 SQLite 数据库。
+验收看板是个人开发者在本机与 AI Agent 协作、验收成果的工作台。你定目标、授权范围和验收条件。Agent 通过 MCP 领取任务，自行安排步骤并提交证据。你可以在看板或会话卡片上通过或退回，也可以自己完成任务。桌面应用与接入同一看板的 MCP 客户端共用本机 SQLite 数据库。
+
+**[Markdown 优先](docs/design.zh-CN.md#markdown-优先)**　简短进度可以只写一句话。步骤多时，Agent 可以用清单跟进，用表格对比测试结果。看板单独记录领取关系、状态和验收决定。即使清单已经全部勾选，最终仍由你验收。
 
 [快速开始](#快速开始) · [连接 Agent](#连接-agent) · [使用指南](docs/guide.zh-CN.md) · [备份与升级](docs/data.zh-CN.md) · [更新日志](CHANGELOG.zh-CN.md) · [开发计划](TODO.zh-CN.md)
 
@@ -132,6 +134,7 @@ codex mcp add signoff-board -- "$PWD/target/debug/signoff-mcp"
 
 ## 文档
 
+- [产品与架构设计](docs/design.zh-CN.md)介绍开发版的导航、待处理中心与 Agent 交接流程。另见[精简 Agent 协作流程](docs/design.zh-CN.md#精简-agent-协作流程)和 [Markdown 技术选型](docs/design.zh-CN.md#markdown-技术选型)。
 - [使用指南](docs/guide.zh-CN.md)介绍[当前分工](docs/guide.zh-CN.md#当前分工)、日常计划、项目、任务、缺陷和附件。
 - [Agent 协作流程](docs/guide.zh-CN.md#agent-协作流程)介绍领取、进度更新、提交证据和人工验收。
 - [通过 MCP 管理看板](docs/guide.zh-CN.md#通过-mcp-管理看板)介绍编辑、日程、搜索、附件和人工确认。
@@ -140,7 +143,7 @@ codex mcp add signoff-board -- "$PWD/target/debug/signoff-mcp"
 
 ## 开发
 
-桌面端和 Codex 侧栏共用 `frontend/src/` 下的 React 和 TypeScript 界面。Vite 先生成 `frontend/dist/board.html`，Rust 再将其嵌入程序。两端都通过 `assets/board-shell.html` 加载界面。`src/` 下的 Rust 库负责任务流程和数据库操作，桌面端与 MCP 的入口位于 `src/bin/`。
+桌面端和 Codex 侧栏共用 `frontend/src/` 下的 React 和 TypeScript 界面。Vite 先生成 `frontend/dist/board.html` 和按需加载的离线图表组件 `mermaid.min.js`，Rust 再将两者嵌入程序。两端都通过 `assets/board-shell.html` 加载界面。`src/` 下的 Rust 库负责任务流程和数据库操作，桌面端与 MCP 的入口位于 `src/bin/`。
 
 ### 开发时刷新共享界面
 

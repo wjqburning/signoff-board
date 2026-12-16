@@ -4,11 +4,40 @@
 
 ## Unreleased
 
+- Switch between cards and compact rows in the prompt library. Keep watch titles readable, scroll wide Markdown inside notes and size review filters to the card.
+- Refresh a conversation card after an MCP restart to reconnect to the same board. Block reuse of an open card when the database path changes.
+
+- Navigate and fold Markdown sections, follow footnotes and look up task, defect and attachment labels. Render three types of Mermaid diagrams offline.
+- Update built-in prompts around goals and decisions. Current claimants can append Markdown handoffs. Flag stale summaries after edits. Upgrade to [schema 42](docs/data.md#migration-notes).
+- Restore the return path from a defect card through its linked task back to the original defect.
+
+- Filter unfinished steps from the latest update for the current claim in task details, task cards and handoff summaries. Markdown now displays all five GitHub alert types.
+
+- Toggle checkboxes in Markdown draft previews by click or Space. Quotes, history and review snapshots stay read-only.
+- Read individual MCP tool definitions by name. Ordinary clients receive only model tools. Interactive cards [sign private requests](docs/guide.md) so hosts can omit custom request metadata. The app still needs private result metadata and Web Crypto.
+- Preview watch notes and defect repair requests as Markdown. Reuse loaded handoff comments in task details.
+
+- Preserve multiline Markdown criteria and numbering when editing dates, restoring drafts or applying templates. Shorten agent handoffs and offer compact responses for project lists, progress reports and task details.
+
+- See pending decisions, running work, agent issues, input requests and the five latest task events on Dashboard. Open Review queue, Agent status and Statistics & reports directly from the sidebar. Find task views and archived tasks under Tasks.
+- Open a project, task or defect beside its compact list in wide windows. Select a prompt from the record, fill in missing values and preview before copying or opening an unsent draft.
+
+- Move board navigation to a collapsible sidebar with favorite projects and pinned views. Narrow windows use a keyboard-accessible menu. Filters adapt to the space available beside the sidebar.
+
+- Add a prompt library with 19 editable Markdown templates. Scope prompts to projects, favorite, archive or restore a version. Fill task or defect details and review before copying or opening an unsent Codex draft. Agents can manage templates through MCP. Back up the board before upgrading to schema 41.
+
+- See watchlist totals by relationship and count your own closed issues and merged PRs or MRs. Archive a page of finished items opened by others with no pending decisions. Agents can read the totals with `get_watch_contributions`.
+- Review Markdown watch updates and agent questions in the queue and conversation cards. Repeat checks and new evidence keep the same reminder. Marking it as handled affects only the local board.
+- Track Codeup merge requests alongside GitHub issues and PRs. Agents can report maintainer replies, reviews, conflicts, CI and commits. Checks reset when the source commit changes.
+- Track GitHub issues and pull requests in a local watchlist. Search across repositories, record your next step and favorite or archive items.
+- Link GitHub watch items to tasks and defects in either direction. Convert a watch item to a Planning task with its original URL.
+- Agents can register or refresh watched GitHub items in batches. Expand **Watch history** for Markdown evidence. Repeat checks preserve personal edits and do not duplicate snapshots.
+
 - Stale views can no longer overwrite or delete an updated project or rearchive a restored task. After a backup restore, agents must fetch the full task context again.
 
 - Reduced MCP instructions and tool descriptions. Task details reuse events, change polling skips unchanged streams, and full resume responses omit absent optional sections. Deltas still clear removed values explicitly.
 - Ask an agent to run `check_board_health` for a read-only report of errors, warnings, affected records and suggested actions. Checking a project’s local Git metadata requires separate confirmation.
-- Review an agent’s task batch in chat or the review queue. See the order of work and approve all tasks and dependencies together. Back up the board before upgrading to database schema 35.
+- Review an agent’s task batch in chat or the review queue. See the order of work and approve all tasks and dependencies together.
 - Sync local commits in task details or with the `sync_commits` action of `task_git`. Review uncertain matches and see linked commits during handoff.
 - Review a handoff from Agent status on the dashboard or in chat. Check the last progress update, blockers, verification results and Git references before confirming a transfer.
 - Inspect agent writes and failures in task details or with `list_mcp_audit`.
