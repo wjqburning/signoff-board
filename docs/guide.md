@@ -74,9 +74,20 @@ Open **Statistics & reports** to select a daily or weekly report, date and proje
 - **Review pass rate** divides approvals by decided review rounds. The fraction shows both counts. A dash means there are no samples.
 - **Tasks returned** counts distinct tasks. **Returns** counts each event, including failed defect retests and reopened defects. Two returns and one approval on a single task give a 33.3% pass rate (1/3) and one task returned. A subsequent failed retest raises the return count to three while preserving the pass rate.
 
-**Copy Markdown** copies the current page of up to 20 records. Totals cover the whole period. To get a complete narrative, select **Copy report request** and paste it into a connected agent chat. For example, ask the agent to call `get_work_report` with `{"period":"week","date":"2026-12-14","locale":"en"}`, read pages 1 through `pages`, take `totals` and `agent_performance` once and summarize outcomes, commits, feedback and blockers in Markdown. Optionally specify `project_id`. The board does not send reports automatically.
+Select **Copy report request** and paste it into a connected agent chat. The board uses the active project prompt named **日报** (daily) or **周报** (weekly), then the global prompt of the same name. The date is the first day of the period. If a template was renamed, archived or needs extra variables, use the prompt library. The board never sends the request automatically. **Copy Markdown** and the draft preview generate Markdown on demand for the current page of up to 20 records, with period totals.
+
+For facts, call `get_work_report` with `{"period":"week","date":"2026-12-14","locale":"en"}` and an optional `project_id`. Keep `totals`, `agent_performance` and `pages` from the first response. Keep the same filters and set `after` to the preceding page’s last `resource_uri`, omitting `page`. These calls return only `items`. Stop after `pages` pages or on an empty page. If records change, refresh the first page. Set `include_markdown: true` only to export a numbered page as a Markdown draft.
 
 Local citations use MCP resources `signoff://task/ID` and `signoff://defect/ID`. Clients can read current records with `resources/read`. In a regular browser, look up the ID in the board. External source and review links come from recorded HTTP(S) URLs. Summaries are excerpts. When `truncated` is true, open the task for additional commits or references.
+
+### On-demand analysis
+
+Choose one prompt and substitute the IDs, scope or date. Use existing records in read-only mode and return evidence, recommendations and open questions in Markdown.
+
+- **Possible duplicate**　“Use `get_defect` to compare defect #12 with relevant candidates. Check reproduction conditions, expected and actual results. Identify signals from the same stack trace. Show evidence for and against merging and leave the decision to me.”
+- **What to do first**　“Use `get_task_graph` for task #42. Separate parent links from prerequisites. Recommend a blocker to resolve first and show which tasks it would immediately unblock and which would still have to wait. Flag partial coverage and query boundary tasks if needed.”
+- **Weekly rework**　“Use `get_work_report` for project #1 for the week containing 2026-12-14. Show approved and reviewed rounds. Separate distinct rework tasks, returns and failed retests. If a summary omits return feedback, check the relevant task history with `get_task`. Cite the feedback and mark unsupported causes as unknown.”
+- **Personal contributions**　“Use `get_watch_contributions` for `owner/repo`. Show separate counts of closed issues, merged PRs and merged MRs that I authored. Explain the scope and limits of the local snapshots. Keep current totals separate from weekly changes.”
 
 ### Custom views
 
@@ -118,7 +129,9 @@ Open **Prompts** in the sidebar to manage templates. Select **Use prompt** in a 
 
 When writing a template, give the agent the goal, limits and any decisions to bring back to you. Suggest a table or checklist only if it helps review the result. A heading such as “Approved” does not authorize an action.
 
-The 19 editable Chinese starters cover tasks, development, quality, delivery, watchlists, reports and operations. Search names, categories, tags and text. Filter by project, category or tag. Use **Duplicate prompt** to tailor a global template to a project. Project filters include global templates. Scope organizes templates and matches context. It grants no access rights. Keep credentials out and check local paths and record contents before sharing.
+The 20 editable Chinese starters cover tasks, development, quality, delivery, watchlists, reports and operations. Search names, categories, tags and text. Filter by project, category or tag. Use **Duplicate prompt** to tailor a global template to a project. Project filters include global templates. Scope organizes templates and matches context. It grants no access rights. Keep credentials out and check local paths and record contents before sharing.
+
+**Agent usage analysis**　Choose **Agent 使用效率分析** under **报告** (reports). Fill `{{分析范围}}` with a scope such as “both rounds of task #18 from claim to sign-off” or “two test runs for the same project this week.” Preview the prompt and send it to your agent. It uses authorized records, client usage data or existing measurements to produce a Markdown report on avoidable calls and how to verify improvements. The write audit alone cannot establish total calls. Token counts unavailable from the client stay unknown.
 
 Names are unique within each scope, including archived prompts. Archived prompts can be viewed, duplicated or unarchived. Before deleting a project, move its prompts, including archived ones. Version history distinguishes human and agent edits. Restoring older content keeps the current scope and saves changes as a new version. Favorites and archiving leave content history unchanged.
 
@@ -157,7 +170,11 @@ Open **Watchlist → Add to watchlist**, paste a GitHub issue, pull request or C
 
 Search across repositories by title, repository or `#number`. Enter a full `owner/repo` in **Repository** to narrow the results. Combine filters for type, stage, relationship and favorites. Switch between cards and the compact list. To bring back an archived entry, select **Archived → Restore to watchlist**. Each provider, repository and number combination appears only once, including archived entries.
 
+Cards put the source, stage, remote status, check time and pending question first. The remote summary previews up to 160 plain-text characters and can carry over from an earlier check. Open **Watch history** to verify changed fields and full evidence. Expand **Reason for watching** to see personal notes.
+
 ### Personal contributions and archives
+
+Expand **Personal contributions** in the watchlist to calculate totals on demand.
 
 **Personal contributions** counts items you opened, participated in, follow or depend on. Totals span all pages and include archived items. Only the exact repository filter changes the totals. **My completions** and **Ready to archive** open matching lists and retain the repository while clearing other filters. Refine the list further as needed.
 
@@ -419,6 +436,8 @@ Expand **Task dependency graph**. Arrows run from a prerequisite to a dependent 
 
 Agents can call the read-only `get_task_graph` with `task_id`. Each graph includes up to 80 connected tasks, including the selected task. When `truncated` is true, impact counts cover visible paths only. Open a task on the edge of the graph to explore further.
 
+Keep steps that share an owner and review in a Markdown checklist. Propose tasks only for separate claims, dependencies or reviews. Choose subtasks under one parent or a batch for independent outcomes. Both require human approval. Retrying the same request ID and content returns the original proposal ID even after a decision.
+
 An Agent can use `propose_subtasks` with `task_id`, `agent`, a UUID v4
 `request_id` and 1–30 `children`. Each child contains a `draft` with
 `title`, `description` and `criteria`, plus optional `depends_on` referencing
@@ -432,7 +451,7 @@ Ask the agent to propose a batch with `propose_task_batch`. Supply `agent`, a fr
 
 For example, if task 1 is integration testing and tasks 2 and 3 are the API and UI, give task 1 `"depends_on": [2, 3]`. Both implementation tasks can start together. Testing becomes claimable when both are done.
 
-Pass the returned `proposal_id` as `id` to the `task_batch` card, or open **Review queue → Task batch**. Review the stages and dependency graph. Task numbers are proposal positions until approval. One confirmation creates all top-level Ready tasks and prerequisites together. Rejection or a failed write creates none. Approval does not start an agent. Deleting the project rejects pending batches.
+Pass the returned `proposal_id` as `id` to the `task_batch` card, or open **Review queue → Task batch**. Stages and the dependency graph appear only when tasks have dependencies. Task numbers are proposal positions until approval. One confirmation creates all top-level Ready tasks and prerequisites together. Rejection or a failed write creates none. Approval does not start an agent. Deleting the project rejects pending batches.
 
 Reuse the original request ID for an identical retry. A pending duplicate in the same project is blocked even with another request ID. Refresh the card to check the decision and created task IDs in the original order.
 
@@ -782,6 +801,15 @@ The client asks the person to confirm the plan and changes together. Approval sa
 
 **Discovering tools (development version)**　Clients that support MCP resources can read `signoff://board/tools` via `resources/read` for tool names and a URI template. If you know the name, read `signoff://board/tools/get_task` directly for its full `tools/list` definition. Both resources exclude app-only tools. All clients receive the sidebar icon on `open_board`. Only clients that declare MCP Apps support also receive it on `show_card`. Reading a definition grants no permissions and runs no actions. Invoke tools through `tools/call`. The host decides whether to preload the full list. Reuse definitions that are already loaded.
 
+**Choose one read for the current step**
+
+| Goal | Recommended call |
+| --- | --- |
+| Start | Call `get_task` and keep `change_cursor`. |
+| Resume | Call `get_resume_context`. Pass `since=resume_cursor` only with the previous context retained. Ownership checks require the original claim ID. |
+| Check changes | Pass `since=change_cursor` to `update_progress` to avoid a separate poll. Use `check_task_changes` for a read alone. |
+| Review before submitting | Call `get_task(compact=true, since=change_cursor)` once for requirements, feedback and changes. Only if `changes.has_more` is true, page through `check_task_changes` until `has_more` is false. Pass the final reviewed cursor to `record_verification`. |
+
 **Read only what you need (development version)**. Pass `"compact": true` to the following MCP tools. Omit the parameter to keep the full response.
 
 | Goal | Usage |
@@ -806,6 +834,8 @@ The client asks the person to confirm the plan and changes together. Approval sa
 - Merge `changes.task` by field. Keep omitted fields and clear values marked `null`. Replace other changed sections such as `blockers`, `git_links` and `latest_verification` as a whole. An empty array clears the list.
 - `changes.new_comments` contains up to ten new previews in ascending ID order. Deduplicate by ID and save the new `resume_cursor` after processing the page. While `has_more` is true, repeat with the new cursor. Progress and verification reflect the latest state. Consult task history for intervening events.
 - The MCP process keeps the last 128 checkpoints and field digests in memory. Omit `since` for a full read after a restart, an expired cursor, a board or task mismatch, or loss of the previous context. Cursors do not grant ownership. Keep the separate `change_cursor` below for notices.
+
+Full `get_task` responses and task citations include shared evidence once. When `event_order` is present, resolve its IDs in order from `events.items`, `latest_verification`, `latest_return` and `latest_release`. The latest verification retains delivery reminders. Otherwise read `events.items` directly.
 
 **Check for changes during work (development version)**. Keep the `change_cursor` from the first full `get_task` read. It shares the task snapshot and remains usable after claiming. When resuming, a full `get_resume_context` also provides a cursor. Pass the latest cursor as `since` to `update_progress` and to the compact `get_task` recheck before verification. Read notices and the next cursor under `changes`. Use `check_task_changes` for independent checks. Omitting `since` skips comment checks. For `get_task`, use `since` only with `compact=true` and without `before_event_id`. The board does not wake idle sessions.
 
@@ -950,6 +980,8 @@ Choose **Check commits and CI** on a delivery. An authorized agent with an activ
 
 To add an MR or PR later, call `link_delivery_review` with `task_id`, the same `claim_id`, the latest `verification_id` from `task.latest_verification_id`, the reported `link_id` and an HTTP(S) `review_url`. This works while the original claim still owns the unarchived task. Repeating the same URL is safe. It cannot replace a URL, change the push status or create a new round. View deliveries in the review card or the task’s verification history, even after unlinking a branch.
 
+The delivery summary shows the source branch, push status, result commit, review link, CI, dependencies and outstanding issues. Expand the result commit for full SHAs and feature commits. Rollback and dependency reports expand on demand. Warnings about baseline changes or earlier rounds remain visible.
+
 ### Track delivery by environment
 
 The project supplies the initial target branch for a new delivery. You can override it when recording the actual branch. Changing or removing a mapping leaves existing delivery records intact. Saving a branch name does not query Git or detect merges.
@@ -995,7 +1027,7 @@ Prefer `patch_delivery_environments`. After `record_verification` read `get_task
 
 #### Replace one environment record
 
-Configure the project’s target environments. In the latest verification on the task details page, find a Git delivery and choose **Record delivery** next to an environment. Enter its feature or adaptation branch and, if known, the full target baseline SHA. Add the target branch, MR or PR and merge commit when known. Record push, merge and deployment independently. For example, a test environment may run the feature branch directly while production still awaits a merge. Recording a delivery never modifies Git, triggers deployments or infers a merge path from environment order.
+Configure the project’s target environments. In the latest verification on the task details page, find a Git delivery, expand **Delivery by environment** and choose **Record delivery** next to an environment. With the same source branch and a blank URL, select the round’s MR or PR. If the round has no link, choose a task source PR or MR or a manually linked review. Check the target branch before saving. Enter its feature or adaptation branch and, if known, the full target baseline SHA. Add the target branch, MR or PR and merge commit when known. Record push, merge and deployment independently. For example, a test environment may run the feature branch directly while production still awaits a merge. Recording a delivery never modifies Git, triggers deployments or infers a merge path from environment order.
 
 For a complete replacement of one environment, call `set_delivery_environment`. This example records a push and merge to beta with deployment still pending. Replace the sample claim, task, verification event, Git link and environment values.
 
@@ -1095,7 +1127,7 @@ Preview and correct the draft before creating a task in Planning. An identical r
 
 Agents can match `decision_key` across summaries to avoid repeating a prompt for the same round. Users can still request the card again.
 
-**If a card fails to load**, check that the client can still reach the MCP server that originally displayed it. A saved conversation can retain the text summary even when its card can no longer load. After an upgrade, restart the client and request a fresh card from the intended board.
+**After an upgrade**, restart the client and check that it connects to the original board. Refresh V1 cards and the full board in place without clearing the cache. If a card had already stopped working, the conversation may retain only its text summary. Ask the agent to display it again with `show_card`.
 
 **If approval or return is disabled**, check the client's tool allowlist. The card uses `ui_review_task` for a person's decision. Keep this tool restricted to the app. On a read-only connection, use the desktop app on the same board to review the submission.
 

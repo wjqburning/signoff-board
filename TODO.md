@@ -4,6 +4,43 @@
 
 **[Markdown first](docs/design.md#markdown-first)** applies to every item on this roadmap. People decide scope, risk and acceptance. Agents maintain working notes and evidence through MCP. The board checks state transitions and keeps the history. Manual workflows remain available. Detailed code review stays in an external IDE.
 
+## Conversation cards
+
+- [x] 83 **Keep saved cards usable across upgrades**　The current card and board addresses are fixed as V1. Routine UI updates stay on V1. Introduce V2 when the shell or startup protocol next changes. Cards that had already stopped working are out of scope. [Design and acceptance](docs/design.md#card-addresses-and-caching)
+
+MCP stdio tests verified V1 addresses, resource reads and permission checks. A simulated host in Chrome kept the cached shells and reopened the saved project, queue and review cards and the full board across two UI updates. Live upgrade checks in Codex and Antigravity remain pending for future upgrades.
+
+## 74–82 · Simpler collaboration
+
+Reviewed items 74–82 and built the macOS arm64 desktop app and MCP server. All 142 Rust tests (including the separately run performance test), 28 frontend suites, type checks, formatting checks and Clippy passed. Tests with temporary databases covered desktop startup and refresh, MCP over stdio, cards in a simulated Chrome host and FreeHand reads. This round did not include live Codex or Antigravity sessions, Windows or Linux.
+
+### P0 · Reduce routine reads and repeated instructions
+
+- [x] 74 **On-demand reports**　Reuse daily and weekly prompts. Keep period totals, sources and manual Markdown export. Read facts on demand and avoid recomputing totals across pages.
+- [x] 75 **Send evidence once**　Reference events already on the timeline by ID. Preserve paging, snapshots, reminders and return feedback.
+- [x] 76 **Load visible data**　Select dashboard details by view and retain shared counts and filters. Compute contributions on expansion and recheck archive eligibility.
+- [x] 77 **Shared agent instructions**　Share claim, recheck, paging, submission and authorization guidance. Keep session steps client-specific and working methods in prompts.
+
+### P1 · Simplify actions
+
+- [x] 78 **Tool selection**　Recommend paths for initial reads, resume and change checks. Use one contract for related MCP operations and update callers together.
+- [x] 79 **Watchlist**　Prioritize links, status, changes and decisions. Preserve evidence freshness checks.
+- [x] 80 **Delivery**　Reuse Git and PR links. Show a short summary with environment and rollback evidence on demand.
+- [x] 81 **Planning**　Use Markdown checklists for shared steps. Create tasks for independent claims or reviews. Share proposal validation and preserve dependency checks and human decisions.
+
+### P2 · Evaluate with evidence
+
+- [x] 82 Evaluate duplicate suggestions, dependency graphs and advanced statistics against existing samples. Keep deterministic rules and let [agents analyze on demand](docs/guide.md#on-demand-analysis) without continuous collection.
+
+| Sample | Observation | Decision |
+| --- | --- | --- |
+| [Duplicate suggestions](tests/workflow/defects.rs) | Editing removed the original description match. The same `Session.fetch` trace matched both the description and the function name. | Keep match reasons and human confirmation. Signals can share a source. The sample cannot establish real-world false positive rates or justify changing weights. |
+| [Dependencies](tests/workflow/graph.rs) | Three tasks were blocked in a diamond and one remained blocked after the root finished. The 82-node chain showed 80 nodes with the boundary task still blocked. | Keep blocking checks, distinct impact counts and truncation warnings. Let agents suggest an order based on business goals. |
+| [Review metrics](src/reports/tests.rs) | A passed 1/3 rounds with two returns on one task. B passed 1/1. The next day had only a failed retest and no new review sample. | Keep attribution to the submitter, denominators and separate retest counts. These samples are too small to rank agents. |
+| [Personal contributions](scripts/smoke_projects.py) | Of nine items marked done locally, three counted as personal completions using the latest snapshots. Archiving preserved all three. Reopening an authored issue reduced the total to two. | Keep counts based on participation and upstream outcomes. Let agents explain context on demand. |
+
+These results use repository fixtures. Rust tests covered term extraction, dependency impact counts and report aggregation. MCP smoke tests covered personal contribution counts after archiving and reopening items.
+
 ## 67–73 · Agent experience
 
 The macOS build, Rust and frontend tests, MCP end-to-end checks and FreeHand 0.1.5 replay passed. An isolated v42 backup was restored and upgraded to v43. All 28 tables retained their data. Both Codex and Antigravity opened the full board after restarting.
@@ -20,7 +57,7 @@ The macOS build, Rust and frontend tests, MCP end-to-end checks and FreeHand 0.1
 
 - Backed up the app and database before reinstalling. The signature check passed and both installed executables matched the local build. The live database stayed at v43 with unchanged project and task records.
 - Both clients connected to the updated MCP server. Codex loaded the review card for task #7 and the full board in the conversation. Both clients opened the dashboard from the sidebar on the first try without a manual refresh. The custom sidebar icon appeared gray in Codex and green in Antigravity.
-- Reproduced unsigned requests from a cached page on an isolated board. Versioning each resource by its contents avoided the stale cache on first load. Saved resource addresses still resolved and the server still rejected unsigned review requests.
+- Reproduced unsigned requests from a cached page on an isolated board. Versioning each resource by its contents avoided the stale cache on first load. At the time, direct reads of saved addresses succeeded and the server rejected unsigned review requests. Antigravity also checks resource registration before opening saved cards. See item 83.
 
 ## Review of items 37–66 · 2026-12-16
 

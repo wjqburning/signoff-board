@@ -4,6 +4,12 @@
 
 ## Unreleased
 
+- Conversation cards and the full board retain their current addresses as V1. Refresh saved cards in place after routine UI updates. Request a fresh card for entries that had already stopped working.
+
+- MCP guidance distinguishes initial reads, resume and change checks. Watch items preview remote summaries. Delivery evidence expands on demand, with reusable review links and safe reloads of stale records. Subtask and batch proposals share request checks. Only dependent batches show execution stages.
+- Daily and weekly requests use library prompts. `get_work_report` returns facts by default. Set `include_markdown: true` to export a draft. Task details and cited tasks return shared evidence once. Use [`event_order`](docs/guide.md#agent-workflow) to reconstruct the timeline when present. The dashboard defaults to the overview. Contribution totals load on expansion. MCP and handoffs share claim and verification guidance.
+
+- The new **Agent 使用效率分析** prompt brings the library to 20 starter templates. Use it to request a Markdown report on demand. The [schema 44 upgrade](docs/data.md#migration-notes) preserves existing global prompts with the same name.
 - Track changes from the first task read, check comments during compact rechecks and pass the cursor at submission to catch later comments. Request concise claim and verification receipts. Flag unanswered feedback. Keep the sidebar icon in the standard tool catalog and omit the duplicate card icon.
 - Show comments added since submission and expand long evidence in review cards. Upgrade to [schema 43](docs/data.md#migration-notes).
 
