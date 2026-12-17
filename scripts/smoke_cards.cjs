@@ -66,7 +66,12 @@ async function smoke() {
   }
   try {
     await connect(env.SIGNOFF_BOARD_DB);
-    let html = (await request("resources/read", {uri: "ui://signoff-board/card.html"})).contents[0].text;
+    const {tools} = await request("tools/list", {});
+    async function readShell(name) {
+      const uri = tools.find(tool => tool.name === name)._meta.ui.resourceUri;
+      return (await request("resources/read", {uri})).contents[0].text;
+    }
+    let html = await readShell("show_card");
     const repo = join(dir, "test repo");
     const git = (...args) => execFileSync("git", ["-c", "user.name=Smoke", "-c", "user.email=test@example.invalid",
       "-c", "commit.gpgsign=false", "-c", "core.hooksPath=" + join(dir, "empty-hooks"), ...args], {encoding:"utf8"}).trim();
@@ -714,7 +719,7 @@ async function smoke() {
     await wait("exceeds the rendering limit");
     assert.equal((await call("get_task", {task_id: reading.id})).task.description, description);
     assert.deepEqual(errors, []);
-    html = (await request("resources/read", {uri: "ui://signoff-board/board.html"})).contents[0].text;
+    html = await readShell("open_board");
     const output = await request("tools/call", {name: "open_board", arguments: {}});
     await page.evaluate(result => {
       window.output = result;

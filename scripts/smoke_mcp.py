@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Exercise the installed stdio entrypoint with a scratch database."""
 import base64
+import hashlib
 from mcp_client import client, signed_call
 from contextlib import closing
 import json
@@ -85,7 +86,6 @@ def smoke(binary, directory, *, live_ui=False, management=False):
         assert not {"dependencies", "outstanding_issues"}.intersection(schema["GitDelivery"]["required"])
         assert tools["open_board"]["title"] == "验收看板"
         board = tools["open_board"]["_meta"]
-        assert board["ui"]["resourceUri"] == "ui://signoff-board/board.html"
         assert {"type": "global"} in board["openai/ui"]["entrypoints"]
         ag_entrypoints = board["com.google.antigravity/ui"]["entrypoints"]
         assert {"type": "aux_pane", "title": "验收看板"} in ag_entrypoints
@@ -159,7 +159,7 @@ def smoke(binary, directory, *, live_ui=False, management=False):
         assert "create_task_from_source" in tools
         resources = {r["uri"] for r in request("resources/list")["resources"]}
         uri = board["ui"]["resourceUri"]
-        card_uri = "ui://signoff-board/card.html"
+        card_uri = tools["show_card"]["_meta"]["ui"]["resourceUri"]
         assert uri in resources and card_uri in resources
         assert tools["show_card"]["_meta"] == {"ui": {"resourceUri": card_uri}}
         inline = request("resources/read", {"uri": card_uri})["contents"][0]
@@ -170,9 +170,20 @@ def smoke(binary, directory, *, live_ui=False, management=False):
         for name in ("ui_editor_options", "ui_project_overview", "ui_card_task"):
             assert tools[name]["_meta"]["ui"]["visibility"] == ["app"]
         resource = request("resources/read", {"uri": uri})["contents"][0]
+        assert resource["uri"] == uri
         assert "<html data-inline" not in resource["text"]
         assert resource["mimeType"] == "text/html;profile=mcp-app"
         assert "ui_board_source" in resource["text"] and "tools/call" in resource["text"]
+        for name, page in (("board", resource), ("card", inline)):
+            base = f"ui://signoff-board/{name}.html"
+            digest = hashlib.sha256(page["text"].encode()).digest()
+            version = base64.urlsafe_b64encode(digest).decode().rstrip("=")
+            assert page["uri"] == f"{base}?v={version}"
+            assert base not in resources
+            for saved_uri in (base, base + "?v=" + "A" * 43):
+                saved, = request("resources/read", {"uri": saved_uri})["contents"]
+                assert saved == {**page, "uri": saved_uri}
+            request("resources/read", {"uri": base + "?v=bad"}, error_code=-32002)
 
         if management:
             check_management(call, tools, encoded, database)

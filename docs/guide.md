@@ -858,6 +858,8 @@ The development server restricts UI tools such as `ui_review_task` per connectio
 
 Interactive hosts must declare `extensions["io.modelcontextprotocol/ui"]` in the client capabilities. With MCP 2026-07-28, send those capabilities on each request in `_meta["io.modelcontextprotocol/clientCapabilities"]`. With the initialization handshake, send them in `initialize.params.capabilities`. Hosts must deliver the `_meta` from `ui_board_source` only to the app and provide a secure context with Web Crypto. The app signs each private request using an in-memory key. Hosts can omit custom request metadata. After reconnecting to the same board, refresh the card to renew the credential. Use the desktop app if these features are unavailable. Keep app tools and credentials away from the model. Give only trusted hosts and local processes direct access to the server or database.
 
+After an upgrade, if conversation cards work but the standalone board in Codex shows `This action requires the interactive Signoff Board`, right-click the board in the Codex sidebar and choose **Refresh** to reload the page. **Retry** inside the page reuses the loaded startup script.
+
 **Review cards**　Polling a conversation card does not generate recurring tasks. Choose **Show all evidence** to expand a long report. Open **New comments since submission** to read the latest page. Earlier comments remain on the task timeline. Older snapshots show recent comments without inferring when they arrived relative to submission. Discussion cannot change the criteria or sign off a task.
 
 ### Verification example

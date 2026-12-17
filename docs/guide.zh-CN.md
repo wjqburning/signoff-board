@@ -701,6 +701,8 @@ flowchart TD
 
 交互宿主需要在客户端能力中声明 `extensions["io.modelcontextprotocol/ui"]`。MCP 2026-07-28 通过每次请求的 `_meta["io.modelcontextprotocol/clientCapabilities"]` 传递能力。使用初始化握手的客户端通过 `initialize.params.capabilities` 传递。宿主必须将 `ui_board_source` 返回的 `_meta` 仅交给应用，并提供支持 Web Crypto 的安全上下文。卡片用内存中的密钥为每次界面专用请求签名，无需宿主转发自定义请求元数据。重连原看板后，刷新卡片即可获取新凭据。若宿主不支持，请使用桌面端，勿将界面工具或凭据提供给模型。只允许可信宿主和本地进程直接访问服务或数据库。
 
+升级后，如果会话卡片正常，但 Codex 左侧的独立看板提示 `This action requires the interactive Signoff Board`，请右键点击左侧的「验收看板」，选择「刷新」来重新加载页面。页面内的「重试」会继续使用已加载的启动脚本。
+
 ### 提交验收示例
 
 使用分组证据前，请一起升级桌面端和 MCP 服务。旧版无法读取分组记录，请保留升级前的备份以便回退。
