@@ -1,6 +1,23 @@
 // Run directly with Node 22.18+ (native TypeScript stripping).
 const assert = require("node:assert/strict");
-const { appendPage, refreshPage, timeline } = require("../frontend/src/task-timeline.ts");
+const { appendPage, readTaskDetail, refreshPage, timeline } = require("../frontend/src/task-timeline.ts");
+
+async function sharedEvents() {
+  const detail = { events: { items: [{ id: 6 }], next_before_id: 2 },
+    latest_verification: { id: 5, delivery_reminders: ["pending"] }, latest_return: { id: 4 },
+    earlier_verifications: { items: [{ id: 3 }] }, latest_release: { id: 2 } };
+  const task = await readTaskDetail(async (name, args) => {
+    assert.equal(name, "ui_get_task");
+    assert.deepEqual(args, { task_id: 7 });
+    return { ...detail, event_order: [6, 5, 4, 3, 2] };
+  }, { task_id: 7 });
+  assert.deepEqual(task.events.items.map(e => e.id), [6, 5, 4, 3, 2]);
+  assert.equal(task.events.items[1], task.latest_verification);
+  assert.equal(task.events.next_before_id, 2);
+  await assert.rejects(readTaskDetail(async () => ({ ...detail, event_order: [8] }), { task_id: 7 }), /#8/);
+  assert.deepEqual(await readTaskDetail(async () => detail, { task_id: 7 }), detail);
+}
+sharedEvents().catch(error => { console.error(error); process.exitCode = 1; });
 
 function records(count, interval) {
   return Array.from({ length: count }, (_, i) => ({

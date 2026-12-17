@@ -52,6 +52,7 @@ struct StartAgentTask {
 }
 
 #[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct BoardDetail {
     task_id: i64,
     before_event_id: Option<i64>,

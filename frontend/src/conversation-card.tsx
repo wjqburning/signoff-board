@@ -1,3 +1,4 @@
+import { readTaskDetail } from "./task-timeline";
 import { BatchReview } from "./task-planning";
 import { AgentProgress } from "./agent-activity";
 import { PreparationPrompt } from "./agents";
@@ -78,11 +79,11 @@ export async function readCard(tool: Tool, card: Exclude<CardTarget, { kind: "qu
       return readDecision(tool, card.kind, card.id);
     case "task":
     case "review":
-      return { kind: "task", detail: await tool("ui_get_task", { task_id: card.id }),
+      return { kind: "task", detail: await readTaskDetail(tool, { task_id: card.id }),
         verificationId: card.kind === "review" ? card.verificationId : undefined };
     case "new_task": {
       const { task_id } = await tool("ui_card_task", { request_id: card.requestId });
-      if (task_id !== null) return { kind: "task", detail: await tool("ui_get_task", { task_id }) };
+      if (task_id !== null) return { kind: "task", detail: await readTaskDetail(tool, { task_id }) };
       return { kind: "new_task", card, ...await tool("ui_editor_options", {}) };
     }
     case "defect":

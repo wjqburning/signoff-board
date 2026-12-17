@@ -54,18 +54,18 @@ fn prompt(launch: &AgentLaunch, locale: BoardLocale, client: Client) -> String {
     let agent = client.name();
     let AgentLaunch { task, launch_id } = launch;
     let id = task.id;
-    let revision = task.edit_revision;
+    let check = launch.initial_check(locale);
     let reporting = super::reporting_instructions(locale);
     match locale {
         BoardLocale::English => format!(
-            "{agent}, work on Signoff Board task #{id}. Call get_task with task_id {id}. Stop unless Ready, unblocked and edit_revision is {revision}.\n\
+            "{agent}, work on Signoff Board task #{id}. {check}\n\
              If this session has a real HTTP(S) link, call link_agent_session with task_id {id}, launch_id {launch_id} and session_url before claiming. Never invent a link. Stop on failure.\n\
-             Read the current requirements and latest feedback. Use claim_task with launch_id {launch_id}, a fresh UUID v4 for claim_id and your agent name. Record progress, recheck requirements_change and submit verification with evidence for every criterion. {reporting}"
+             {reporting}"
         ),
         BoardLocale::Chinese => format!(
-            "{agent}，请处理验收看板任务 #{id}。用 task_id {id} 调用 get_task，确认任务待领取、无阻塞且 edit_revision 为 {revision}，否则停止。\n\
+            "{agent}，请处理验收看板任务 #{id}。{check}\n\
              如果当前会话有真实的 HTTP(S) 链接，在领取前调用 link_agent_session，传入 task_id {id}、launch_id {launch_id} 和 session_url。不要编造链接。关联失败则停止。\n\
-             阅读最新要求和反馈，调用 claim_task，传入 launch_id {launch_id}、新生成的 UUID v4 作为 claim_id 和自己的 Agent 名称。记录进度，复查 requirements_change，按每条验收条件提交验证证据。{reporting}"
+             {reporting}"
         ),
     }
 }

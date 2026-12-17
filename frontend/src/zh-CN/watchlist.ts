@@ -37,6 +37,7 @@ export const watchlist = {
   "Source commit": "源提交",
   "Changed fields": "变化项",
   "Remote state": "远端状态",
+  "Reason for watching": "关注原因",
   "Remote summary": "远端摘要",
   "CI": "CI",
   "Watch link": "关注关联",

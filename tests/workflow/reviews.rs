@@ -344,6 +344,21 @@ fn review_comparison_keeps_returned_baseline_and_validates_each_reply() {
     {
         let ui = signoff_board::board_ui::task_detail(&store, task.id, None, None, None).unwrap();
         let ui = serde_json::to_value(ui).unwrap();
+        let latest = ui["latest_verification"]["id"].as_i64().unwrap();
+        assert!(
+            ui["event_order"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|id| *id == latest)
+        );
+        assert!(
+            ui["events"]["items"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|event| event["id"] != latest)
+        );
         assert!(
             ui["return_items"][0]
                 .as_str()

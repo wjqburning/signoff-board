@@ -49,6 +49,7 @@ struct AgentComment {
 }
 
 #[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
 struct GetTask {
     /// With compact=true, check changes since this task's change_cursor.
     since: Option<ChangeCursor>,
@@ -243,7 +244,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Resume a known task. Only the original claim_id proves ownership. Full read includes requirements, blockers, progress (possibly prior claim), feedback, comment previews and the latest handoff_summary. Recheck its sources if needs_review. For deltas pass since=resume_cursor, merge changes.task by field, replace other sections, clear nulls and append new_comments. Page while has_more. Omit since if expired. Keep change_cursor separately."
+        description = "Resume instead of rereading get_task. Only the original claim_id proves ownership. Progress may predate it. Recheck handoff sources if needs_review. With retained context pass since=resume_cursor. Merge changes.task fields, replace other sections, clear nulls and append new_comments. Page while has_more. Omit since if expired. Keep change_cursor separately."
     )]
     async fn get_resume_context(
         &self,
@@ -253,7 +254,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Read task, comments and change_cursor. Before submitting, use compact=true with since=change_cursor for current requirements, evidence, return_items and changes. Read notices and page check_task_changes while changes.has_more. For older events use compact with before_event_id alone."
+        description = "Keep change_cursor. If present, event_order lists timeline IDs from events.items and latest_*. Before submitting use compact=true and since=change_cursor for requirements, evidence, return_items and changes in one call. Read notices. Page check_task_changes only while changes.has_more. Older events: compact=true with before_event_id alone."
     )]
     async fn get_task(&self, Parameters(input): Parameters<GetTask>) -> CallToolResult {
         let id = input.task_id;
@@ -261,7 +262,11 @@ impl Server {
             (true, None, since) => result(self.store.verification_context(id, since)),
             (true, Some(before), None) => result(self.store.earlier_events(id, before)),
             (false, None, None) => result(self.store.agent_detail(id)),
-            (false, before, None) => result(self.store.detail(id, before)),
+            (false, before, None) => result(
+                self.store
+                    .detail(id, before)
+                    .map(signoff_board::TaskDetail::deduplicate_events),
+            ),
             (_, _, Some(_)) => result::<()>(Err(Error::Invalid(
                 "Use since with compact=true and no before_event_id.".into(),
             ))),
@@ -323,7 +328,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Poll comments, requirements, decisions and assignment with since=change_cursor. Page while has_more. Follow notices after reading full records."
+        description = "Changes only or next page: since=change_cursor. Follow notices and page while has_more. Skip this poll when passing since to update_progress or compact get_task."
     )]
     async fn check_task_changes(
         &self,
@@ -333,7 +338,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Append Markdown progress for your claim. Explain questions, blockers or failures. Use compact=true for id, status and edit_revision. Pass since=change_cursor for changes in either mode. Page check_task_changes while has_more. Does not release or verify."
+        description = "Append Markdown progress for your claim. Explain questions, blockers or failures. Use compact=true for id, status and edit_revision. Pass since=change_cursor for changes in either mode. Page check_task_changes while changes.has_more. Does not release or verify."
     )]
     async fn update_progress(&self, Parameters(input): Parameters<Progress>) -> CallToolResult {
         let receipt = self.store.report_progress_since(
@@ -406,7 +411,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Replace one configured environment on the latest Git verification. Read get_task.latest_verification.delivery_environments first. On creation use revision 0 and default target from project.environment_branches. Report push, merge and deployment independently."
+        description = "For partial updates prefer patch_delivery_environments. Use this to replace one environment on the latest Git verification. Read get_task.latest_verification.delivery_environments first. On creation use revision 0 and default target from project.environment_branches. Report push, merge and deployment independently."
     )]
     async fn set_delivery_environment(
         &self,
@@ -434,7 +439,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Daily/weekly Markdown and statistics by local date. Count totals and agent_performance once across pages. Cite IDs and source links. Use get_task for full evidence. Task spans do not measure hours worked.",
+        description = "Daily/weekly statistics by local date. Use after=last resource_uri without page for items only, up to pages. Set include_markdown=true only for numbered page exports. Count totals once. Cite IDs and source links. Use get_task for full evidence. Task spans do not measure hours worked.",
         meta = model_and_app(),
     )]
     async fn get_work_report(
@@ -445,7 +450,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Report a defect for human review with Markdown reproduction steps, environment, observations, evidence and known severity. Check possible_duplicates."
+        description = "One defect with full result. For compact results use report_defects even for one item. Include Markdown reproduction steps, environment, observations, evidence and known severity. Check possible_duplicates."
     )]
     async fn report_defect(&self, Parameters(input): Parameters<ReportDefect>) -> CallToolResult {
         result(
@@ -482,7 +487,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Suggest 1–30 subtasks only for separate claims, dependencies or reviews on an unfinished parent. Otherwise use a Markdown checklist. Use a fresh UUID v4 request_id. depends_on lists earlier 1-based child positions. No tasks are created until human approval."
+        description = "Use a Markdown checklist for shared steps. Propose 1–30 subtasks of an unfinished parent only for separate claims, dependencies or reviews. Use a fresh UUID v4 request_id. depends_on lists earlier 1-based child positions. No tasks are created until human approval."
     )]
     async fn propose_subtasks(
         &self,
@@ -496,7 +501,7 @@ impl Server {
     }
 
     #[tool(
-        description = "Propose 1–30 top-level Ready tasks in one optional project. Each draft needs acceptance criteria. depends_on references other 1-based positions, including later ones. Use a fresh UUID v4 request_id, reusing it on retry. Show task_batch with the returned proposal_id for human approval. Creates no tasks."
+        description = "Use Markdown checklists for shared steps. Propose 1–30 independent top-level Ready tasks in one optional project. Each needs distinct title and acceptance criteria. depends_on references other 1-based positions, including later ones. Use a fresh UUID v4 request_id, reusing it on retry. Show task_batch with the returned proposal_id for human approval. Creates no tasks."
     )]
     async fn propose_task_batch(
         &self,

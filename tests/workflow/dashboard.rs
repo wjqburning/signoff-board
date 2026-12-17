@@ -178,6 +178,7 @@ fn dashboard_queue_filters_before_paging_and_finds_the_next_remaining_item() {
             .dashboard_snapshot(
                 "2028-02-29",
                 &DashboardPages {
+                    view: signoff_board::DashboardView::Queue,
                     queue: Some(query),
                     ..Default::default()
                 },
@@ -284,7 +285,33 @@ fn dashboard_tracks_agent_work_through_review_and_approval() {
             .unwrap()
     };
     let waiting = overview();
-    assert_eq!(waiting.queue.unwrap().group.items[0].id, task.id);
+    assert!(waiting.queue.unwrap().group.items.is_empty());
+    assert_eq!(
+        store.review_queue(&Default::default()).unwrap().group.items[0].id,
+        task.id
+    );
+    // Saved pagination can include sections that are hidden on the current tab.
+    use signoff_board::DashboardView::{Agent, Overview, Queue, Report};
+    for view in [Overview, Agent, Queue, Report] {
+        let selected = store
+            .dashboard_snapshot(
+                "2028-02-29",
+                &DashboardPages {
+                    view,
+                    recent: true,
+                    queue: Some(Default::default()),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        let queue = selected.queue.unwrap().group;
+        assert_eq!((queue.total, selected.review.total), (1, 1));
+        assert_eq!(!queue.items.is_empty(), view == Queue);
+        assert_eq!(!selected.recent.is_empty(), view == Overview);
+        let shows_agent = matches!(view, Overview | Agent);
+        assert_eq!(!selected.review.items.is_empty(), shows_agent);
+        assert_eq!(selected.activity.contains_key(&task.id), shows_agent);
+    }
     assert_eq!(
         waiting.recent[0].id,
         submitted.latest_verification_id.unwrap()

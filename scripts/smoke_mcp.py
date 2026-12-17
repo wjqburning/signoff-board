@@ -2,7 +2,7 @@
 """Exercise the installed stdio entrypoint with a scratch database."""
 import base64
 import hashlib
-from mcp_client import client, signed_call
+from mcp_client import client, signed_call, timeline
 from contextlib import closing
 import json
 import pathlib
@@ -21,7 +21,12 @@ from smoke_agents import check_handoff_summary, check_progress_checklist, check_
 def check_discovery(request, tools):
     uri = "signoff://board/tools"
     template = uri + "/{name}"
-    assert uri in {r["uri"] for r in request("resources/list")["resources"]}
+    index, = [r for r in request("resources/list")["resources"] if r["uri"] == uri]
+    for name in ("get_task", "get_resume_context", "check_task_changes"):
+        assert name in index["description"] and name in tools
+    assert "since=change_cursor" in index["description"]
+    assert "resume_cursor" in tools["get_resume_context"]["description"]
+    assert "changes.has_more" in tools["get_task"]["description"]
     assert template in {r["uriTemplate"] for r in request("resources/templates/list")["resourceTemplates"]}
 
     def read(url):
@@ -81,7 +86,11 @@ def smoke(binary, directory, *, live_ui=False, management=False):
                 for name in ("ui_board_source", "ui_review_task", "ui_backup", "ui_plan", "ui_manage_prompt"):
                     plain("tools/call", {"name": name, "arguments": {}}, error_code=-32600)
         ui_detail = tools["ui_get_task"]["inputSchema"]["properties"]["payload"]["contentSchema"]
-        assert set(ui_detail["properties"]) == {"task_id", "before_event_id", "activity_pages", "verification_pages"}
+        assert set(ui_detail["properties"]) == {
+            "task_id", "before_event_id", "activity_pages", "verification_pages",
+        }
+        assert ui_detail["required"] == ["task_id"]
+        assert set(tools["get_task"]["inputSchema"]["properties"]) == {"task_id", "compact", "since", "before_event_id"}
         for name in ("get_task", "update_progress", "record_verification"):
             assert {"compact", "since"} <= tools[name]["inputSchema"]["properties"].keys()
         schema = tools["record_verification"]["inputSchema"]["$defs"]
@@ -355,6 +364,13 @@ def smoke(binary, directory, *, live_ui=False, management=False):
         running = call("ui_dashboard_snapshot", dashboard_date)
         assert running["agent"]["items"][0]["id"] == task_id
         assert running["activity"][str(task_id)]["kind"] == "claimed"
+        for view in ("report", "queue", "agent"):
+            selected = call("ui_dashboard_snapshot", {**dashboard_date, "pages": {"view": view}})
+            for group in ("agent", "review", "interrupted", "planned", "overdue", "defects"):
+                assert selected[group]["total"] == running[group]["total"]
+            assert selected["agent"]["items"] == (running["agent"]["items"] if view == "agent" else [])
+            if view != "agent":
+                assert not selected["activity"]
         assert running["projects"][0]["id"] == project["id"]
         before_progress = call("ui_board_revision", {})
         progress = {**claim, "request_id": str(uuid.uuid4()),
@@ -458,7 +474,7 @@ def smoke(binary, directory, *, live_ui=False, management=False):
         for _ in range(50):
             call("update_progress", {**new_claim, "request_id": str(uuid.uuid4()), "note": "Retesting."})
         current = call("ui_get_task", {"task_id": task_id})
-        assert all(event["kind"] != "returned" for event in current["events"]["items"])
+        assert all(event["kind"] != "returned" for event in timeline(current))
         assert "<strong>fresh evidence</strong>" in current["latest_return"]["note"]
 
         assert returned["return_items"] == ["Please include **fresh evidence**."]
@@ -503,7 +519,7 @@ def smoke(binary, directory, *, live_ui=False, management=False):
         })
         assert expanded["comparison"] == comparison["comparison"]
         assert "<strong>fresh evidence</strong>" in expanded["latest_verification"]["verification"]["responses"][0]["note"]
-        assert any(event["kind"] == "returned" for event in expanded["events"]["items"])
+        assert any(event["kind"] == "returned" for event in timeline(expanded))
         assert [event["id"] for event in expanded["earlier_verifications"]["items"]] == list(reversed(history_ids))
         assert "<strong>failure</strong>" in expanded["earlier_verifications"]["items"][0]["verification"]["checks"][0]["evidence"]
 
@@ -567,9 +583,14 @@ def smoke(binary, directory, *, live_ui=False, management=False):
         assert project_page["defect_count"] == 0
         archived_detail = call("ui_get_task", {"task_id": task_id, "activity_pages": 2, "verification_pages": 2})
         with closing(sqlite3.connect(database)) as db:
+            event_ids = [row[0] for row in db.execute(
+                "SELECT id FROM task_events WHERE task_id=? ORDER BY id DESC", (task_id,))]
             day, = db.execute("SELECT date(created_at,'localtime') FROM task_events WHERE task_id=? "
                               "AND kind='approved' ORDER BY id DESC LIMIT 1", (task_id,)).fetchone()
-        work = call("get_work_report", {"period": "week", "date": day, "project_id": project["id"], "locale": "zh-CN"})
+        query = {"period": "week", "date": day, "project_id": project["id"], "locale": "zh-CN"}
+        facts = call("get_work_report", query)
+        work = call("get_work_report", {**query, "include_markdown": True})
+        assert "markdown" not in facts and facts["items"] == work["items"]
         entry = next(item for item in work["items"] if item["kind"] == "task" and item["id"] == task_id)
         assert entry["completed"] and entry["review_note"] == "Reviewed."
         codex = next(row for row in work["agent_performance"] if row["agent"] == "Codex")
@@ -577,7 +598,14 @@ def smoke(binary, directory, *, live_ui=False, management=False):
         assert codex["average_delivery_seconds"] >= 0 and "Agent 效能统计" in work["markdown"]
         assert entry["resource_uri"] in work["markdown"] and "开发周报" in work["markdown"]
         source, = request("resources/read", {"uri": entry["resource_uri"]})["contents"]
-        assert json.loads(source["text"])["task"]["id"] == task_id
+        cited = json.loads(source["text"])
+        assert cited["task"]["id"] == task_id
+        for shared in (cited, archived_detail, call("get_task", {"task_id": task_id}), call("ui_get_task", {"task_id": task_id})):
+            assert shared["latest_verification"]["id"] == passed["latest_verification_id"]
+            assert shared["latest_verification"] in timeline(shared)
+            before = shared["events"]["next_before_id"]
+            assert shared["event_order"] == [i for i in event_ids if before is None or i >= before]
+            assert all(event["id"] != shared["latest_verification"]["id"] for event in shared["events"]["items"])
         assert archived_detail["task"]["archived_at"] == archived["archived_at"]
         assert archived_detail["latest_verification"]["id"] == passed["latest_verification_id"]
         assert archived_detail["events"]["items"][0]["kind"] == "approved"

@@ -60,10 +60,10 @@ export interface WorkReport {
     timed_rounds: number;
   }>;
   items: Array<ReportSpans & {
-    kind: "task" | "defect"; id: number; title: string; event_label: string;
+    kind: "task" | "defect"; id: number; title: string; event_label: string; resource_uri: string;
     completed: boolean; late: boolean; returns: number; summary: string; review_note: string;
   }>;
-  markdown: string;
+  markdown?: string;
 }
 export interface QueueKey {
   attention: boolean;
@@ -102,7 +102,7 @@ export interface DashboardSnapshot {
 
 export type DashboardSection = { [K in keyof DashboardSnapshot]: DashboardSnapshot[K] extends DashboardGroup<unknown> ? K : never }[keyof DashboardSnapshot];
 export type PageDepths<Key extends string> = Partial<Record<Key, number>>;
-export type DashboardPages = PageDepths<DashboardSection> & { recent?: boolean; queue?: QueueQuery & { after?: QueueKey } };
+export type DashboardPages = PageDepths<DashboardSection> & { view?: DashboardTab; recent?: boolean; queue?: QueueQuery & { after?: QueueKey } };
 
 interface Lane {
   status: Status;

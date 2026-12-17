@@ -7,6 +7,7 @@ WITH spans AS (
                   - max(unixepoch(e.created_at), unixepoch(:start))) AS seconds
     FROM tasks t CROSS JOIN task_events e
     WHERE (:project IS NULL OR t.project_id = :project)
+      AND (:before IS NULL OR t.id < :before)
       AND e.task_id = t.id AND e.created_at < :end AND unixepoch(e.created_at) <= :now
       AND e.id >= coalesce((SELECT prior.id FROM task_events prior
                            WHERE prior.task_id = t.id AND prior.created_at < :start
@@ -30,7 +31,8 @@ SELECT t.id, t.title, t.source_url, t.pr_url, e.kind, s.in_period, s.seconds,
 FROM spans s JOIN tasks t ON t.id = s.task_id JOIN task_events e ON e.id = s.id
 -- Resolve only human decisions, including submissions before the reporting window.
 -- A failed defect retest follows an approval, not a new submission.
-LEFT JOIN task_events previous ON previous.id = CASE WHEN e.kind IN ('approved','returned') THEN
+-- Cursor pages need review notes but no per-agent attribution or delivery timing.
+LEFT JOIN task_events previous ON previous.id = CASE WHEN :before IS NULL AND e.kind IN ('approved','returned') THEN
     (SELECT max(id) FROM task_events WHERE task_id = e.task_id AND id < e.id) END
 LEFT JOIN task_events v ON v.id = CASE
     WHEN e.kind = 'returned' AND previous.kind = 'approved' THEN

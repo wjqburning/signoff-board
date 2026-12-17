@@ -7,7 +7,11 @@ const INDEX: &str = "signoff://board/tools";
 pub(super) fn index() -> Resource {
     Resource::new(INDEX, "signoff-tools")
         .with_description(
-            "Model-visible tool names. Read signoff://board/tools/{name} for one definition.",
+            concat!(
+                "Read signoff://board/tools/{name} for one definition. ",
+                "Start with get_task or resume with get_resume_context. ",
+                "For changes only use check_task_changes. Before submission use get_task (compact=true, since=change_cursor)."
+            ),
         )
         .with_mime_type("application/json")
 }

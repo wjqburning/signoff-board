@@ -41,10 +41,22 @@ pub(crate) fn pending_counts(db: &rusqlite::Connection) -> Result<PendingCounts>
     )?)
 }
 
+#[derive(Clone, Copy, Default, Deserialize, PartialEq, Eq)]
+#[cfg_attr(feature = "mcp", derive(schemars::JsonSchema))]
+#[serde(rename_all = "lowercase")]
+pub enum DashboardView {
+    #[default]
+    Overview,
+    Agent,
+    Queue,
+    Report,
+}
+
 #[derive(Default, Deserialize)]
 #[cfg_attr(feature = "mcp", derive(schemars::JsonSchema))]
 #[serde(default)]
 pub struct DashboardPages {
+    pub view: DashboardView,
     pub planned: u32,
     pub overdue: u32,
     pub review: u32,
@@ -229,7 +241,11 @@ fn parse_column<T: serde::de::DeserializeOwned>(
     .map_err(|error| super::column_error(index, error))
 }
 
-fn review_queue(db: &rusqlite::Connection, query: &QueueQuery) -> Result<ReviewQueue> {
+fn review_queue(
+    db: &rusqlite::Connection,
+    query: &QueueQuery,
+    view: DashboardView,
+) -> Result<ReviewQueue> {
     const SIZE: i64 = 12;
     // A task can have both a review and a proposal. Each is an independent decision.
     let pending = format!(
@@ -273,7 +289,7 @@ fn review_queue(db: &rusqlite::Connection, query: &QueueQuery) -> Result<ReviewQ
     // Locate the successor in the fresh snapshot, even if other items were added
     // or removed while the user was reading the detail page. Wrap at the end.
     let (total, rank): (i64, i64) = db.query_row(
-        &format!("{pending} SELECT COUNT(*), COUNT(*) FILTER (WHERE (-attention, id, kind) <= (-?6, ?3, ?4)) FROM ranked"),
+        &format!("{pending} SELECT COUNT(*), COUNT(*) FILTER (WHERE ?3 IS NOT NULL AND (-attention, id, kind) <= (-?6, ?3, ?4)) FROM ranked"),
         params![kind, query.project_id, after.map(|k| k.id), after.map(|k| k.kind.key()), major, after.map(|k| k.attention)],
         |row| Ok((row.get(0)?, row.get(1)?)),
     )?;
@@ -284,6 +300,9 @@ fn review_queue(db: &rusqlite::Connection, query: &QueueQuery) -> Result<ReviewQ
         query.page.into()
     };
     let group = group(total, page, SIZE, |offset| {
+        if view != DashboardView::Queue {
+            return Ok(Vec::new());
+        }
         let mut statement = db.prepare(&format!(
             "{pending} SELECT kind, id, title, project_id, round, attention, blocked, substr(coalesce(nullif(risk,''), note),1,180)
              FROM ranked ORDER BY attention DESC, id, kind LIMIT ?3 OFFSET ?4"
@@ -320,11 +339,15 @@ fn task_group(
     tx: &rusqlite::Connection,
     total: i64,
     page: u32,
+    visible: bool,
     selector: &str,
     order: &str,
     date: Option<&str>,
 ) -> Result<DashboardGroup<TaskSummary>> {
     group(total, i64::from(page), GROUP_SIZE, |offset| {
+        if !visible {
+            return Ok(Vec::new());
+        }
         let mut statement = tx.prepare(&format!(
             "{TASK_SUMMARY_SQL} {selector} ORDER BY {order} LIMIT :limit OFFSET :offset"
         ))?;
@@ -375,6 +398,7 @@ fn agent_status(tx: &rusqlite::Connection, pages: &DashboardPages) -> Result<Age
             tx,
             total,
             page,
+            matches!(pages.view, DashboardView::Overview | DashboardView::Agent),
             &format!("JOIN current_agent_activity a ON a.task_id=t.id WHERE a.section='{name}'"),
             order,
             None,
@@ -419,6 +443,9 @@ pub(crate) fn activities(
     tx: &rusqlite::Connection,
     ids: &[i64],
 ) -> Result<BTreeMap<i64, AgentActivity>> {
+    if ids.is_empty() {
+        return Ok(BTreeMap::new());
+    }
     let mut statement = tx.prepare(
         "SELECT task_id, kind, created_at, substr(note,1,180), agent, verification_json,
                 event_id, state, quiet_at, decision_kind
@@ -470,7 +497,7 @@ impl Store {
     pub fn review_queue(&self, query: &QueueQuery) -> Result<ReviewQueue> {
         let mut db = self.connect()?;
         let tx = db.transaction()?;
-        review_queue(&tx, query)
+        review_queue(&tx, query, DashboardView::Queue)
     }
 
     pub fn dashboard_snapshot(
@@ -498,8 +525,9 @@ impl Store {
             activity,
         } = agent_status(&tx, pages)?;
         // Read the overview and its activity in the same transaction, including completed work.
+        let overview = pages.view == DashboardView::Overview;
         let mut recent = Vec::new();
-        if pages.recent {
+        if overview && pages.recent {
             let mut statement = tx.prepare(
                 "SELECT e.id, e.task_id, t.title, e.kind, e.actor, e.created_at
                  FROM task_events e JOIN tasks t ON t.id=e.task_id ORDER BY e.id DESC LIMIT 5",
@@ -527,12 +555,13 @@ impl Store {
             queue: pages
                 .queue
                 .as_ref()
-                .map(|query| review_queue(&tx, query))
+                .map(|query| review_queue(&tx, query, pages.view))
                 .transpose()?,
             planned: task_group(
                 &tx,
                 plan_count,
                 pages.planned,
+                overview,
                 &format!("WHERE {planned}"),
                 PRIORITY_SORT,
                 Some(date),
@@ -541,6 +570,7 @@ impl Store {
                 &tx,
                 overdue_count,
                 pages.overdue,
+                overview,
                 &format!("WHERE {overdue}"),
                 DEADLINE_SORT,
                 Some(date),
@@ -550,6 +580,9 @@ impl Store {
             interrupted,
             activity,
             defects: group(defect_count, pages.defects.into(), GROUP_SIZE, |offset| {
+                if !overview {
+                    return Ok(Vec::new());
+                }
                 let mut statement = tx.prepare(&format!(
                     "SELECT {} {NEW_DEFECTS} ORDER BY id DESC LIMIT ?1 OFFSET ?2",
                     defects::SUMMARY_COLUMNS

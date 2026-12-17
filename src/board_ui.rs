@@ -288,6 +288,8 @@ pub struct BoardTaskDetail {
     pub relations: TaskRelations,
     pub raw_description: String,
     pub criteria_html: Vec<String>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub event_order: Vec<i64>,
     pub events: Page<BoardEvent>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub earlier_progress: Option<BoardEvent>,
@@ -649,6 +651,7 @@ pub fn task_detail(
         attachments,
         mut task,
         relations,
+        event_order,
         events,
         earlier_progress,
         latest_verification,
@@ -660,12 +663,14 @@ pub fn task_detail(
         requirements_change,
         active_claim_event_id,
         earlier_verifications,
-    } = store.detail_at_depth(
-        task_id,
-        before_event_id,
-        activity_pages.unwrap_or(1),
-        verification_pages.unwrap_or(0),
-    )?;
+    } = store
+        .detail_at_depth(
+            task_id,
+            before_event_id,
+            activity_pages.unwrap_or(1),
+            verification_pages.unwrap_or(0),
+        )?
+        .deduplicate_events();
     if let Some(delta) = &mut comparison {
         for entry in &mut delta.previous_evidence {
             entry.evidence = markdown::to_html(&entry.evidence);
@@ -726,6 +731,7 @@ pub fn task_detail(
         relations,
         raw_description,
         criteria_html,
+        event_order,
         events,
         earlier_progress: earlier_progress.map(activity),
         latest_verification: latest_verification.map(render_event),
@@ -998,9 +1004,13 @@ mod tests {
         assert!(prompt.contains(&format!("edit_revision is {}", task.edit_revision)));
         assert!(prompt.find("get_task").unwrap() < prompt.find("link_codex_session").unwrap());
         assert!(!prompt.contains("patch_delivery_environments"));
+        assert_eq!(prompt.matches("requirements_change").count(), 1);
+        assert!(prompt.contains(&format!("get_task with task_id {}.", task.id)));
+        assert!(prompt.contains("changes.has_more"));
         assert!(query["prompt"].contains(&launch.launch_id));
         let chinese = codex_launch_url(&launch, BoardLocale::Chinese).unwrap();
         let chinese: HashMap<_, _> = chinese.query_pairs().collect();
+        assert!(chinese["prompt"].contains(&format!("task_id {} 调用 get_task", task.id)));
         assert!(chinese["prompt"].contains("## 任务描述"));
         assert!(chinese["prompt"].contains("## 验收条件\n1. 检查 ✅"));
         assert!(chinese["prompt"].contains(&draft.description));

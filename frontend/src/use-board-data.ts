@@ -84,7 +84,7 @@ export function useBoardData(
           currentTab.current === "queue" ? { ...groups, queue: queue ?? initialQueue } : groups;
         result = await readBoardSnapshot(host.tool, {
           ...requestedFilters, scope: currentScope, date, after,
-          dashboard, today: todayPages.current, week: weekPages.current,
+          dashboard: { ...dashboard, view: currentTab.current }, today: todayPages.current, week: weekPages.current,
           calendar: calendar.current, lanes: pages.current,
         });
       }

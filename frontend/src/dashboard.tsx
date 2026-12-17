@@ -156,13 +156,16 @@ export function Dashboard({ data, report, reportView, onReportView, onCardRefres
     }));
   }
 
-  const decisions = tab === "queue" ? (data.queue
+  function decisions() {
+    if (tab === "queue") return data.queue
       ? <Queue queue={data.queue} projects={data.projects} onQuery={onQuery} onItem={onItem} />
-      : <p role="status">{t("Loading…")}</p>) : <div className="dashboard-columns">
+      : <p role="status">{t("Loading…")}</p>;
+    return <div className="dashboard-columns">
       {taskPanel("review")}{taskPanel("interrupted")}{taskPanel("agent")}
     </div>;
+  }
   if (onCardRefresh) return <CardFrame title={t(tab === "queue" ? "Review queue" : "Agent status")}
-    refresh={onCardRefresh} pending={controls.pending}>{decisions}</CardFrame>;
+    refresh={onCardRefresh} pending={controls.pending}>{decisions()}</CardFrame>;
 
   const title = { overview: "Personal dashboard", agent: "Agent status", queue: "Review queue", report: "Statistics & reports" } as const;
   return <AppPage id="dashboard" title={t(title[tab])}
@@ -175,7 +178,7 @@ export function Dashboard({ data, report, reportView, onReportView, onCardRefres
       </button>
     </div>}
     {tab === "report" ? <ReportPanel report={report} reportView={reportView} onReportView={onReportView}
-      projects={data.projects} today={today} onTask={onTask} onDefect={onDefect} /> : tab !== "overview" ? decisions : <>
+      projects={data.projects} today={today} onTask={onTask} onDefect={onDefect} /> : tab !== "overview" ? decisions() : <>
     <div className="dashboard-metrics workspace-metrics">
       <button type="button" onClick={() => onTab("queue", null)}>
         <CheckIcon /><span>{t("Review queue")}</span><strong>{data.queue?.total ?? 0}</strong>

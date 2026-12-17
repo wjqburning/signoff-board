@@ -14,8 +14,10 @@ testBoard(`
   const checks = { maintainer_reply: "https://github.com/owner/repo/pull/123#issuecomment-4",
     ci: "passed", review: "approved", conflicts: "clear", head_sha: "a".repeat(40), merge_sha: "b".repeat(40) };
   window.asMR = () => Object.assign(item, {provider: "codeup", url: "https://codeup.aliyun.com/owner/repo/merge_requests/123",
-    latest: { ...item.latest, id: 5, state: "open", checks: { review: "changes_requested", conflicts: "conflicting", ci: "failed" } }});
-  window.check = () => item.latest = { id: 4, state: "merged", checks, checked_at: "2025-01-02T11:00:00Z" };
+    latest: { ...item.latest, id: 5, state: "open", decision: {id: 8, question: "Review failed CI?", acknowledged_at: null},
+      checks: { review: "changes_requested", conflicts: "conflicting", ci: "failed" } }});
+  window.check = () => Object.assign(item, {summary_preview: "Fix landed <script>untrusted</script>",
+    latest: { id: 4, state: "merged", checks, checked_at: "2025-01-02T11:00:00Z" }});
   window.writes = [];
   window.view = window.mount({
     root, draftScope: "watch-test", openLink: async url => { window.opened = url; },
@@ -81,6 +83,8 @@ testBoard(`
     kind: "add", url: "https://github.com/owner/repo/pull/123/files",
     fields: { title: "Review this change", relation: "following", stage: "watching", priority: "normal", reason: "**Reason**" },
   });
+  assert.equal(await card.locator(".watch-reason").getAttribute("open"), null);
+  await card.getByText("Reason for watching").click();
   await card.locator("strong").filter({hasText: "Reason"}).waitFor();
   await card.getByRole("link").click();
   assert.equal(await page.evaluate(() => window.opened), "https://github.com/owner/repo/pull/123");
@@ -99,6 +103,8 @@ testBoard(`
   await button("Favorite").click();
   await button("Unfavorite").waitFor();
   await card.getByText("Merged on GitHub").waitFor();
+  await card.getByText("Remote summary · Fix landed <script>untrusted</script>").waitFor();
+  assert.equal(await card.locator(".watch-preview script").count(), 0);
   assert.deepEqual(await page.evaluate(() => window.historyReads), []);
   await card.getByText("CI · Passed").waitFor();
   await card.getByText("bbbbbbbbbb").waitFor();
@@ -132,6 +138,9 @@ testBoard(`
   await card.waitFor();
   await card.getByText("MR #123").waitFor();
   await card.getByText("Open on Codeup").waitFor();
+  await card.locator(".watch-question").getByText(/Review failed CI/).waitFor();
+  assert.equal(await card.locator(".watch-history details[open]").count(), 0);
+  assert.equal(await page.evaluate(() => window.historyReads.length), 2);
   assert.equal(await card.locator('.watch-checks [data-alert="true"]').count(), 3);
   await card.getByText("Maintainer reply · Unknown").waitFor();
   await page.setViewportSize({ width: 360, height: 800 });

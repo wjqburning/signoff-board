@@ -1,4 +1,5 @@
 from contextlib import closing
+from mcp_client import timeline
 import json
 import pathlib
 import sqlite3
@@ -619,7 +620,7 @@ def check_deliveries(call, key, links, head, release_head):
         assert latest_round["verification"]["deliveries"] == linked
         assert detail["latest_verification"]["delivery_environments"] == records
         assert detail["task"]["status"] == "in_review" and not detail["task"]["context"]["pr_url"]
-        assert [e["id"] for e in detail["events"]["items"] if e["kind"] == "agent_verification"] == [
+        assert [e["id"] for e in timeline(detail) if e["kind"] == "agent_verification"] == [
             round_id, failed["latest_verification_id"]]
     assert rendered_notes is not None
     assert "<code>migration</code>" in rendered_notes["dependencies"][0]

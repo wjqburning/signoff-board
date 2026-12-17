@@ -111,7 +111,7 @@ export interface Commands {
   render_prompt: [RenderRequest, Rendered];
   ui_manage_prompt: [{ action: PromptAction }, PromptSummary];
   ui_open_prompt_draft: [{ request: RenderRequest; preview: string }, { opened: true }];
-  ui_list_watch_items: [WatchQuery, WatchPage];
+  ui_list_watch_items: [WatchQuery & { include_contributions: boolean }, WatchPage];
   ui_watch_summary: [{ watch_id: number }, WatchSummary];
   ui_watch_history: [{ watch_id: number; before_id?: number }, Page<WatchHistoryEntry>];
   ui_update_watchlist: [{ action: WatchAction }, { ok: boolean }];
@@ -129,7 +129,9 @@ export interface Commands {
     checklist: ({ offset: number; checked: string; unchecked: string } | null)[];
   }];
   ui_board_snapshot: [Filters & { lane_pages?: PageDepths<Status>; scope?: BoardScope }, BoardSnapshot];
-  get_work_report: [Required<ReportView> & { locale: Exclude<LanguagePreference, "system"> }, WorkReport];
+  get_work_report: [Omit<Required<ReportView>, "page"> & { locale: Exclude<LanguagePreference, "system"> } & (
+    { include_markdown?: boolean; page: number; after?: never } | { include_markdown?: never; after: string; page?: never }
+  ), WorkReport | Pick<WorkReport, "items">];
   ui_dashboard_snapshot: [{ date: string; pages: DashboardPages }, DashboardSnapshot];
   ui_today_snapshot: [{ date: string; filters: Filters["filters"]; pages: PageDepths<DuePeriod> }, TodaySnapshot];
   ui_week_snapshot: [{ date: string; filters: Filters["filters"]; pages: PageDepths<string> }, WeekSnapshot];
@@ -144,7 +146,7 @@ export interface Commands {
   ui_start_agent_task: [AgentLaunch, Handoff];
   ui_transfer_agent_task: [{ transfer: AgentLaunch & TransferDetails }, { revision: number; handoff: Handoff; open_error: string | null }];
   ui_open_codex_draft: [{ url: string; prompt: string }, { opened: true }];
-  ui_get_task: [{ task_id: number; before_event_id?: number; activity_pages?: number; verification_pages?: number }, TaskDetail];
+  ui_get_task: [{ task_id: number; before_event_id?: number; activity_pages?: number; verification_pages?: number }, TaskDetail & { event_order?: number[] }];
   ui_add_task_comment: [{ task_id: number; request_id: string; body: string; reference?: CommentReference;
     files: AttachmentChanges["add"] }, { id: number }];
   ui_list_task_comments: [{ task_id: number; before_id: number }, Page<TaskComment>];

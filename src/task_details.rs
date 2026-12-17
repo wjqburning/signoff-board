@@ -9,6 +9,37 @@ use super::{
 use crate::agents::changes::{ChangeCursor, TaskChanges};
 use rusqlite::{Connection, OptionalExtension, params};
 
+impl TaskDetail {
+    // The dedicated latest verification also carries current delivery reminders.
+    // Keep that version and reference it from the timeline, never the reverse.
+    pub fn deduplicate_events(mut self) -> Self {
+        let shared: std::collections::HashSet<_> = self
+            .latest_verification
+            .iter()
+            .chain(&self.latest_return)
+            .chain(&self.latest_release)
+            .chain(
+                self.earlier_verifications
+                    .iter()
+                    .flat_map(|page| &page.items),
+            )
+            .map(|event| event.id)
+            .collect();
+        if self
+            .events
+            .items
+            .iter()
+            .any(|event| shared.contains(&event.id))
+        {
+            self.event_order = self.events.items.iter().map(|event| event.id).collect();
+            self.events
+                .items
+                .retain(|event| !shared.contains(&event.id));
+        }
+        self
+    }
+}
+
 impl Store {
     pub fn detail(&self, id: i64, before_event_id: Option<i64>) -> Result<TaskDetail> {
         self.detail_at_depth(id, before_event_id, 1, 0)
@@ -36,8 +67,9 @@ impl Store {
         }
         let mut connection = self.connect()?;
         let tx = connection.transaction()?;
+        let detail = Self::read_detail(&tx, id, None, 1, 0)?;
         Ok(AgentDetail {
-            detail: Self::read_detail(&tx, id, None, 1, 0)?,
+            detail: detail.deduplicate_events(),
             change_cursor: ChangeCursor::read(self, &tx, id, None)?.0,
         })
     }
@@ -110,6 +142,7 @@ impl Store {
             requirements_change: history::latest_change(tx, active_claim_event_id)?,
             task,
             relations: task_relations(tx, id)?,
+            event_order: Vec::new(),
             events,
             earlier_progress,
             latest_verification,

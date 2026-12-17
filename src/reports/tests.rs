@@ -2,6 +2,15 @@ use super::*;
 use rusqlite::Connection;
 use serde_json::json;
 
+impl Store {
+    fn full_report(&self, query: &ReportQuery) -> Result<WorkReport> {
+        let ReportOutput::Report(report) = self.work_report(query)? else {
+            panic!("Expected a report with period totals");
+        };
+        Ok(report)
+    }
+}
+
 fn query() -> ReportQuery {
     ReportQuery {
         date: "2024-01-01".into(),
@@ -9,6 +18,8 @@ fn query() -> ReportQuery {
         locale: Some(BoardLocale::Chinese),
         project_id: None,
         page: None,
+        include_markdown: true,
+        after: None,
     }
 }
 
@@ -86,7 +97,7 @@ fn splits_at_local_midnight_and_counts_only_waiting_for_passed_reviews() {
         Some(&pass),
     );
     event(&db, id, "2024-01-02 00:00", "approved", None);
-    let day = store.work_report(&query()).unwrap();
+    let day = store.full_report(&query()).unwrap();
     let t = day.totals;
     assert_eq!((t.completed, t.returns, t.fixed), (0, 1, 0));
     assert_eq!(t.spans.execution_seconds, 3 * 3600);
@@ -98,7 +109,7 @@ fn splits_at_local_midnight_and_counts_only_waiting_for_passed_reviews() {
     assert!(day.markdown.contains("开发日报") && day.markdown.contains("signoff://task/"));
     assert!(!day.markdown.contains("[title](bad)") && !day.markdown.contains("javascript:"));
     let week = store
-        .work_report(&ReportQuery {
+        .full_report(&ReportQuery {
             date: "2024-01-07".into(),
             period: Period::Week,
             locale: None,
@@ -135,20 +146,36 @@ fn uses_deadline_at_completion_and_counts_verified_defects_separately() {
     "#).unwrap();
     event(&db, 1, "2024-01-01 10:00", "manual_started", None);
     event(&db, 1, "2024-01-01 10:30", "manual_completed", None);
-    let day = store.work_report(&query()).unwrap();
+    let day = store.full_report(&query()).unwrap();
     assert_eq!(
         (day.totals.completed, day.totals.late, day.totals.fixed),
         (1, 1, 0)
     );
     assert_eq!(day.totals.spans.execution_seconds, 1800);
     let report = store
-        .work_report(&ReportQuery {
+        .full_report(&ReportQuery {
             project_id: Some(1),
             period: Period::Week,
             ..query()
         })
         .unwrap();
     assert_eq!(report.totals.fixed, 1);
+    for (uri, count) in [("signoff://task/1", 1), ("signoff://defect/1", 0)] {
+        let more = store
+            .work_report(&ReportQuery {
+                project_id: Some(1),
+                period: Period::Week,
+                include_markdown: false,
+                after: Some(uri.into()),
+                ..query()
+            })
+            .unwrap();
+        let more = serde_json::to_value(more).unwrap();
+        assert_eq!(more["items"].as_array().unwrap().len(), count);
+        if count > 0 {
+            assert_eq!(more["items"][0]["resource_uri"], "signoff://defect/1");
+        }
+    }
     assert!(report.markdown.contains("Orchid") && report.markdown.contains("signoff://defect/1"));
     #[cfg(feature = "mcp")]
     {
@@ -189,7 +216,7 @@ fn paging_keeps_full_totals_and_rejects_invalid_filters() {
         event(&db, id, "2024-01-01 10:00", "manual_completed", None);
     }
     let report = store
-        .work_report(&ReportQuery {
+        .full_report(&ReportQuery {
             page: Some(2),
             ..query()
         })
@@ -199,10 +226,34 @@ fn paging_keeps_full_totals_and_rejects_invalid_filters() {
         (2, 1, PAGE_SIZE + 1)
     );
     assert_eq!(report.items[0].id, 1);
-    assert!(report.agent_performance.is_empty());
+    let facts = ReportQuery {
+        include_markdown: false,
+        ..query()
+    };
+    let first = store.full_report(&facts).unwrap();
+    assert!(first.markdown.is_empty());
+    assert_eq!(first.totals.completed, report.totals.completed);
+    let after = first.items.last().unwrap().resource_uri.clone();
+    let more = store
+        .work_report(&ReportQuery {
+            after: Some(after),
+            ..facts
+        })
+        .unwrap();
+    let more = serde_json::to_value(more).unwrap();
+    assert_eq!(more, json!({ "items": report.items }));
     assert!(
         store
             .work_report(&ReportQuery {
+                after: Some("signoff://task/2".into()),
+                ..query()
+            })
+            .is_err()
+    );
+    assert!(report.agent_performance.is_empty());
+    assert!(
+        store
+            .full_report(&ReportQuery {
                 page: Some(0),
                 ..query()
             })
@@ -210,7 +261,7 @@ fn paging_keeps_full_totals_and_rejects_invalid_filters() {
     );
     assert!(
         store
-            .work_report(&ReportQuery {
+            .full_report(&ReportQuery {
                 date: "2024-02-30".into(),
                 ..query()
             })
@@ -218,7 +269,7 @@ fn paging_keeps_full_totals_and_rejects_invalid_filters() {
     );
     assert!(
         store
-            .work_report(&ReportQuery {
+            .full_report(&ReportQuery {
                 project_id: Some(999),
                 ..query()
             })
@@ -329,7 +380,7 @@ fn reviews_follow_the_submitting_agent_across_claims_projects_and_days() -> Resu
         project_id: Some(project.id),
         ..query()
     };
-    let day = store.work_report(&scoped)?;
+    let day = store.full_report(&scoped)?;
     assert_eq!(day.agent_performance.len(), 2);
     let first = &day.agent_performance[0];
     assert_eq!(first.agent, a);
@@ -351,10 +402,23 @@ fn reviews_follow_the_submitting_agent_across_claims_projects_and_days() -> Resu
     assert_eq!(second.agent, "B");
     assert_eq!(second.pass_rate_pct, Some(100.0));
     assert_eq!(second.average_delivery_seconds, Some(1800));
+    let continued = store.work_report(&ReportQuery {
+        project_id: Some(project.id),
+        include_markdown: false,
+        after: Some(format!("signoff://task/{}", other.id)),
+        ..query()
+    })?;
+    assert_eq!(day.items.len(), 2);
+    assert_eq!(day.items[1].returns, 2);
+    assert_eq!(day.items[1].review_note, "Review");
+    assert_eq!(
+        serde_json::to_value(continued)?,
+        json!({ "items": &day.items[1..] })
+    );
     assert!(day.markdown.contains(r"A\|\*\*bot\*\*"));
     assert!(day.markdown.contains("33.3% (1/3)"));
-    assert_eq!(store.work_report(&query())?.agent_performance.len(), 3);
-    let next = store.work_report(&ReportQuery {
+    assert_eq!(store.full_report(&query())?.agent_performance.len(), 3);
+    let next = store.full_report(&ReportQuery {
         date: "2024-01-02".into(),
         ..scoped
     })?;

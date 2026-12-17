@@ -1,4 +1,20 @@
-import type { ActivitySource, Edit, Page, TaskDetail, TimelineFilter } from "./contract";
+import type { ActivitySource, Commands, Edit, Page, TaskDetail, TimelineFilter, Tool } from "./contract";
+
+export async function readTaskDetail(tool: Tool, query: Commands["ui_get_task"][0]): Promise<TaskDetail> {
+  const { event_order, ...detail } = await tool("ui_get_task", query);
+  if (!event_order) return detail;
+  const events = new Map(detail.events.items.map(event => [event.id, event]));
+  for (const event of [detail.latest_verification, detail.latest_return, detail.latest_release,
+    ...(detail.earlier_verifications?.items ?? [])]) {
+    if (event) events.set(event.id, event);
+  }
+  const items = event_order.map(id => {
+    const event = events.get(id);
+    if (!event) throw new Error(`Missing task event #${id}`);
+    return event;
+  });
+  return { ...detail, events: { ...detail.events, items } };
+}
 
 type Streams = Pick<TaskDetail, "events" | "comments"> & { edits: Page<Edit> };
 export type TimelineDetail = TaskDetail & { edits: Page<Edit> | { error: string } };

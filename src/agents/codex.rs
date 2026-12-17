@@ -63,12 +63,15 @@ pub(super) fn draft(launch: &AgentLaunch, locale: BoardLocale) -> (String, Strin
             format!(
                 concat!(
                     "Work on Signoff Board task #{} — {}\n\n",
-                    "Read get_task first. Stop unless Ready, unblocked and edit_revision is {}. Read this chat’s UUID from CODEX_THREAD_ID. ",
+                    "{} Read this chat’s UUID from CODEX_THREAD_ID. ",
                     "Call the Signoff Board MCP tool link_codex_session with task_id {}, launch_id {}, and thread_id set to that UUID. ",
-                    "Stop if linking fails. Use the task returned by the tool as the current brief. ",
-                    "Call claim_task with the same launch_id and a fresh claim_id (UUID v4). Before verification check get_task for requirements_change.\n"
+                    "Stop if linking fails. Use the task returned by the tool as the current brief.\n"
                 ),
-                task.id, task.title, task.edit_revision, task.id, launch_id
+                task.id,
+                task.title,
+                launch.initial_check(locale),
+                task.id,
+                launch_id
             ),
             "Task description",
             "Acceptance criteria",
@@ -78,12 +81,15 @@ pub(super) fn draft(launch: &AgentLaunch, locale: BoardLocale) -> (String, Strin
             format!(
                 concat!(
                     "处理 Signoff Board 任务 #{}：{}\n\n",
-                    "先调用 get_task，确认待领取、无阻塞且 edit_revision 为 {}，否则停止。用 CODEX_THREAD_ID 读取当前会话的 UUID。",
+                    "{}用 CODEX_THREAD_ID 读取当前会话的 UUID。",
                     "调用 Signoff Board MCP 工具 link_codex_session，传入 task_id {}、launch_id {}，并将 thread_id 设为这个 UUID。",
-                    "如果关联失败，请停止。以工具返回的任务内容为准。",
-                    "调用 claim_task，沿用 launch_id，并用新的 UUID v4 作为 claim_id。验收前用 get_task 核对 requirements_change。\n"
+                    "如果关联失败，请停止。以工具返回的任务内容为准。\n"
                 ),
-                task.id, task.title, task.edit_revision, task.id, launch_id
+                task.id,
+                task.title,
+                launch.initial_check(locale),
+                task.id,
+                launch_id
             ),
             "任务描述",
             "验收条件",

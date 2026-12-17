@@ -537,6 +537,7 @@ fn restore_replaces_watchlist_and_invalidates_old_editors() -> crate::Result<()>
     };
     let list = || {
         store.list_watch_items(WatchQuery {
+            include_contributions: false,
             page: 1,
             archived: false,
             favorites_only: false,

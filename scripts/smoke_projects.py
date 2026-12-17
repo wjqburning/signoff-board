@@ -276,6 +276,8 @@ def check_watch_sync(call):
     html, = call("ui_watch_history", key)["items"]
     assert "<strong>Verified</strong>" in html["summary_html"] and "<script>" not in html["summary_html"]
     assert "summary" not in html
+    assert personal()["summary_preview"].startswith("Verified")
+    assert "summary_preview" not in agent_item
     for stale in [existing, {**checked, "checked_at": "2025-02-14T12:01:00Z",
                              "remote_updated_at": "2025-02-01T00:00:00Z"}]:
         assert submit(stale)[0]["status"] == "stale"
@@ -300,7 +302,8 @@ def check_watch_sync(call):
                     "before_id": changes["next_before_id"]})["items"]
     assert earlier["summary"] == "**Change 2**" and earlier["state"] == "open"
     current = personal()
-    assert {**current, "latest": None} == original
+    assert current["summary_preview"] == "Change 10"
+    assert {**current, "latest": None, "summary_preview": ""} == original
     archive = {"kind": "archive", "id": current["id"], "revision": original["revision"], "archived": True}
     call("ui_update_watchlist", {"action": archive})
     assert submit({**checked, "checked_at": "2025-02-14T10:00:00Z"})[0]["status"] == "archived"
@@ -439,7 +442,7 @@ def check_watch_decisions(call):
         return None if error else result["results"][0]
 
     def queue():
-        dashboard = call("ui_dashboard_snapshot", {"date": "2025-04-03", "pages": {"queue": {"kind": "watch"}}})
+        dashboard = call("ui_dashboard_snapshot", {"date": "2025-04-03", "pages": {"view": "queue", "queue": {"kind": "watch"}}})
         assert dashboard["watch_decisions"] == dashboard["queue"]["total"]
         return dashboard["queue"]["items"]
 
@@ -519,11 +522,13 @@ def check_watch_contributions(call):
         change("add", url=url, fields={"title": title, "priority": "normal", "relation": relation,
                                        "stage": "done", "reason": ""})
         observations.append({"url": url, "title": title, "state": state, "checked_at": "2025-05-01T10:00:00Z"})
-    assert listing()["contributions"]["completed"] == 0
+    assert listing(include_contributions=True)["contributions"]["completed"] == 0
+    assert "contributions" not in listing()
+    assert "contributions" not in listing(include_contributions=False)
     observations[7]["decision"] = "Publish the response?"
     submit(observations)
     stats = call("get_watch_contributions", {"repository": repo.upper()})
-    assert stats == listing()["contributions"] == {
+    assert stats == listing(include_contributions=True)["contributions"] == {
         "author": 5, "participant": 1, "dependency": 1, "following": 2,
         "completed": 3, "closed_issues": 1, "merged_prs": 1, "merged_mrs": 1, "archive_ready": 2,
     }
@@ -538,7 +543,7 @@ def check_watch_contributions(call):
     submit([{**observations[5], "state": "open", "checked_at": "2025-05-01T11:00:00Z"},
             {**observations[0], "state": "open", "checked_at": "2025-05-01T11:00:00Z"}])
     change("archive_page", items=page, error=True)
-    assert listing(archived=True)["total"] == 1 and listing()["contributions"]["completed"] == 2
+    assert listing(archived=True)["total"] == 1 and listing(include_contributions=True)["contributions"]["completed"] == 2
     submit([{**observations[5], "checked_at": "2025-05-01T12:00:00Z"}])
     change("archive_page", items=page, error=True)
     assert len(candidates()) == 2

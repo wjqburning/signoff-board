@@ -9,6 +9,22 @@ import time
 import uuid
 
 
+def timeline(detail):
+    items = detail["events"]["items"]
+    if "event_order" not in detail:
+        return items
+    shared = [detail.get(key) for key in ("latest_verification", "latest_return", "latest_release")]
+    shared.extend((detail.get("earlier_verifications") or {}).get("items", []))
+    events = {event["id"]: event for event in shared if event}
+    for event in items:
+        assert event["id"] not in events
+        events[event["id"]] = event
+    order = detail["event_order"]
+    assert order == sorted(set(order), reverse=True)
+    assert all(event["id"] in order for event in items)
+    return [events[key] for key in order]
+
+
 def signed_call(session, name, arguments, *, issued_at=None):
     issued_at = int(time.time()) if issued_at is None else issued_at
     nonce = str(uuid.uuid4())

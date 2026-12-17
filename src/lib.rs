@@ -85,7 +85,8 @@ pub use comments::{
 };
 pub use dashboard::{
     AgentActivity, AgentState, AgentStatus, DashboardGroup, DashboardPages, DashboardSnapshot,
-    PendingCounts, QueueItem, QueueKey, QueueKind, QueueQuery, RecentTaskEvent, ReviewQueue,
+    DashboardView, PendingCounts, QueueItem, QueueKey, QueueKind, QueueQuery, RecentTaskEvent,
+    ReviewQueue,
 };
 pub use defects::matching::{DuplicateCandidate, MatchReason};
 pub use defects::{
@@ -660,6 +661,9 @@ pub struct TaskDetail {
     pub task: Task,
     #[serde(default)]
     pub relations: TaskRelations,
+    /// Event IDs in timeline order when entries are shared with the review or return panels.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub event_order: Vec<i64>,
     pub events: Page<TaskEvent>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub earlier_progress: Option<TaskEvent>,

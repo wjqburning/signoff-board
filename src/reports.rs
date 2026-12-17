@@ -30,6 +30,11 @@ pub struct ReportQuery {
     /// One-based. Totals cover the full period on every page.
     pub page: Option<u32>,
     pub locale: Option<BoardLocale>,
+    /// Generate a Markdown draft for manual export.
+    #[serde(default)]
+    pub include_markdown: bool,
+    /// Continue after the last resource_uri for items only. Omit page and include_markdown.
+    pub after: Option<String>,
 }
 
 #[derive(Default, Serialize)]
@@ -50,6 +55,18 @@ struct Totals {
 }
 
 #[derive(Serialize)]
+#[serde(untagged)]
+pub enum ReportOutput {
+    Report(WorkReport),
+    Continuation(ReportItems),
+}
+
+#[derive(Serialize)]
+pub struct ReportItems {
+    items: Vec<Record>,
+}
+
+#[derive(Serialize)]
 pub struct WorkReport {
     start_date: String,
     end_date: String,
@@ -58,6 +75,7 @@ pub struct WorkReport {
     items: Vec<Record>,
     page: usize,
     pages: usize,
+    #[serde(skip_serializing_if = "String::is_empty")]
     markdown: String,
 }
 
@@ -125,7 +143,7 @@ impl Record {
         }
     }
 
-    fn event(&mut self, row: &Row<'_>, agents: &mut agents::Reviews) -> Result<()> {
+    fn event(&mut self, row: &Row<'_>, summary: Option<&mut Summary>) -> Result<()> {
         let kind: String = row.get("kind")?;
         let current = row.get::<_, bool>("in_period")?;
         let seconds: i64 = row.get("seconds")?;
@@ -172,7 +190,9 @@ impl Record {
             _ => {}
         }
         if matches!(kind.as_str(), "approved" | "returned") {
-            agents.record(row, self.id, kind == "approved")?;
+            if let Some(summary) = summary {
+                summary.agents.record(row, self.id, kind == "approved")?;
+            }
             self.review_note = markdown::excerpt(&row.get::<_, String>("note")?, 240);
         }
         // A paused interval alone is not activity on every subsequent day.
@@ -190,15 +210,11 @@ impl Record {
 struct Summary {
     totals: Totals,
     count: usize,
-    offset: usize,
-    items: Vec<Record>,
+    agents: agents::Reviews,
 }
 
 impl Summary {
-    fn add(&mut self, record: Record) {
-        if record.last_event.is_empty() {
-            return;
-        }
+    fn add(&mut self, record: &Record) {
         self.totals.completed += usize::from(record.completed);
         self.totals.late += usize::from(record.late);
         self.totals.fixed += usize::from(record.kind == "defect");
@@ -206,34 +222,72 @@ impl Summary {
         self.totals.spans.execution_seconds += record.spans.execution_seconds;
         self.totals.spans.input_seconds += record.spans.input_seconds;
         self.totals.spans.review_seconds += record.spans.review_seconds;
-        if self.count >= self.offset && self.items.len() < PAGE_SIZE {
-            self.items.push(record);
-        }
         self.count += 1;
     }
+}
+
+struct ReportPage {
+    summary: Option<Summary>,
+    offset: usize,
+    items: Vec<Record>,
+}
+
+impl ReportPage {
+    fn add(&mut self, record: Record) {
+        if record.last_event.is_empty() {
+            return;
+        }
+        if let Some(summary) = &mut self.summary {
+            summary.add(&record);
+            if summary.count <= self.offset {
+                return;
+            }
+        }
+        if self.items.len() < PAGE_SIZE {
+            self.items.push(record);
+        }
+    }
+
+    // Numbered pages still need the entire period for totals.
+    fn finished(&self) -> bool {
+        self.summary.is_none() && self.items.len() == PAGE_SIZE
+    }
+}
+
+fn record_key(uri: &str) -> Result<(&str, i64)> {
+    let missing = || Error::Conflict("Unknown report record.");
+    let (kind, key) = uri
+        .strip_prefix(RESOURCE_PREFIX)
+        .and_then(|path| path.split_once('/'))
+        .ok_or_else(missing)?;
+    let id = key.parse::<i64>().map_err(|_| missing())?;
+    if !matches!(kind, "task" | "defect") || id <= 0 || key != id.to_string() {
+        return Err(missing());
+    }
+    Ok((kind, id))
 }
 
 impl Store {
     /// Report citations have the same read scope as get_task and get_defect.
     #[cfg(feature = "mcp")]
     pub fn report_source(&self, uri: &str) -> Result<String> {
-        let missing = || Error::Conflict("Unknown report record.");
-        let (kind, key) = uri
-            .strip_prefix(RESOURCE_PREFIX)
-            .and_then(|path| path.split_once('/'))
-            .ok_or_else(missing)?;
-        let id = key.parse::<i64>().map_err(|_| missing())?;
-        if id <= 0 || key != id.to_string() {
-            return Err(missing());
-        }
+        let (kind, id) = record_key(uri)?;
         match kind {
-            "task" => Ok(serde_json::to_string(&self.detail(id, None)?)?),
+            "task" => Ok(serde_json::to_string(
+                &self.detail(id, None)?.deduplicate_events(),
+            )?),
             "defect" => Ok(serde_json::to_string(&self.get_defect(id)?)?),
-            _ => Err(missing()),
+            _ => Err(Error::Conflict("Unknown report record.")),
         }
     }
 
-    pub fn work_report(&self, query: &ReportQuery) -> Result<WorkReport> {
+    pub fn work_report(&self, query: &ReportQuery) -> Result<ReportOutput> {
+        let after = query.after.as_deref().map(record_key).transpose()?;
+        if after.is_some() && (query.include_markdown || query.page.is_some()) {
+            return Err(Error::Invalid(
+                "Use after without page or Markdown export.".into(),
+            ));
+        }
         let page = query.page.unwrap_or(1) as usize;
         if page == 0 {
             return Err(Error::Invalid("Page numbers start at 1.".into()));
@@ -251,65 +305,92 @@ impl Store {
                 (&query.date, matches!(query.period, Period::Week)),
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?, r.get(4)?)),
             )?;
-        let bounds =
-            named_params! {":project":query.project_id, ":start":start, ":end":end, ":now":now};
-        let mut summary = Summary {
-            offset: (page - 1).saturating_mul(PAGE_SIZE),
-            ..Default::default()
+        // Tasks precede defects, each in descending ID order. Never scan tasks again
+        // after the first defect. The project and date constraints apply on every page.
+        let (task_before, defect_before) = match after {
+            Some(("task", id)) => (Some(id), None),
+            Some((_, id)) => (None, Some(id)),
+            None => (None, None),
         };
-        let mut stmt = tx.prepare(include_str!("reports/activity.sql"))?;
-        let mut rows = stmt.query(bounds)?;
-        let mut agents = agents::Reviews::default();
-        let mut task = Record::default();
-        while let Some(row) = rows.next()? {
-            let id = row.get::<_, i64>("id")?;
-            if task.id != id {
-                summary.add(task);
-                task = Record {
-                    id,
-                    kind: "task",
-                    title: row.get("title")?,
-                    ..Default::default()
-                };
-                for field in ["source_url", "pr_url"] {
-                    if let Some(url) = row.get::<_, Option<String>>(field)? {
-                        task.link(&url);
+        let mut output = ReportPage {
+            summary: after.is_none().then(Summary::default),
+            offset: (page - 1).saturating_mul(PAGE_SIZE),
+            items: Vec::with_capacity(PAGE_SIZE),
+        };
+        if defect_before.is_none() {
+            let mut stmt = tx.prepare(include_str!("reports/activity.sql"))?;
+            let mut rows = stmt.query(named_params! {
+                ":project": query.project_id, ":start": start, ":end": end, ":now": now,
+                ":before": task_before,
+            })?;
+            let mut task = Record::default();
+            while let Some(row) = rows.next()? {
+                let id = row.get::<_, i64>("id")?;
+                if task.id != id {
+                    output.add(std::mem::take(&mut task));
+                    if output.finished() {
+                        break;
+                    }
+                    task = Record {
+                        id,
+                        kind: "task",
+                        title: row.get("title")?,
+                        ..Default::default()
+                    };
+                    for field in ["source_url", "pr_url"] {
+                        if let Some(url) = row.get::<_, Option<String>>(field)? {
+                            task.link(&url);
+                        }
                     }
                 }
+                task.event(row, output.summary.as_mut())?;
             }
-            task.event(row, &mut agents)?;
+            output.add(task);
         }
-        summary.add(task);
-        let mut fixes = tx.prepare(include_str!("reports/fixes.sql"))?;
-        let mut rows = fixes.query(bounds)?;
-        while let Some(row) = rows.next()? {
-            summary.add(Record {
-                id: row.get(0)?,
-                title: row.get(1)?,
-                kind: "defect",
-                last_event: "closed".into(),
-                ..Default::default()
-            });
+        if !output.finished() {
+            let mut fixes = tx.prepare(include_str!("reports/fixes.sql"))?;
+            let mut rows = fixes.query(named_params! {
+                ":project": query.project_id, ":start": start, ":end": end, ":now": now,
+                ":before": defect_before,
+            })?;
+            while let Some(row) = rows.next()? {
+                output.add(Record {
+                    id: row.get(0)?,
+                    title: row.get(1)?,
+                    kind: "defect",
+                    last_event: "closed".into(),
+                    ..Default::default()
+                });
+                if output.finished() {
+                    break;
+                }
+            }
         }
-        let mut report = WorkReport {
-            agent_performance: agents.finish(),
-            start_date,
-            end_date,
-            totals: summary.totals,
-            items: summary.items,
-            page,
-            pages: summary.count.div_ceil(PAGE_SIZE).max(1),
-            markdown: String::new(),
-        };
-        for item in &mut report.items {
+        for item in &mut output.items {
             item.resource_uri = format!("{RESOURCE_PREFIX}{}/{}", item.kind, item.id);
             item.event_label = render::event_label(
                 &item.last_event,
                 matches!(query.locale, Some(BoardLocale::Chinese)),
             );
         }
-        report.markdown = render::markdown(&report, query, project.as_ref());
-        Ok(report)
+        let items = output.items;
+        let Some(summary) = output.summary else {
+            return Ok(ReportOutput::Continuation(ReportItems { items }));
+        };
+        let mut report = WorkReport {
+            agent_performance: summary.agents.finish(),
+            start_date,
+            end_date,
+            totals: summary.totals,
+            items,
+            page,
+            pages: summary.count.div_ceil(PAGE_SIZE).max(1),
+            markdown: String::new(),
+        };
+        if query.include_markdown {
+            report.markdown = render::markdown(&report, query, project.as_ref());
+        }
+        Ok(ReportOutput::Report(report))
     }
 }
 

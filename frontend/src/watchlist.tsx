@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
 import { errorMessage, priorityLabels, type OpenLink, type Tool } from "./contract";
 import {
   codeupStates, remoteStates, type AcknowledgeWatch, type WatchSummary, type RemoteChecks, watchRelations, watchStages, type WatchHistoryEntry, type WatchAction, type WatchItem, type WatchPage, type WatchQuery,
@@ -165,9 +165,10 @@ function WatchHistory({ item, tool, ...controls }: DecisionControls & { item: Wa
       <strong>{t(states[latest.state ?? "unknown"])}</strong>
       <span>{t("Last checked")} <Time timestamp={latest.checked_at} /></span>
     </div>
-    <CheckResults checks={latest.checks} isReview={item.is_pr} merged={latest.state === "merged"} />
     {!item.archived && latest.decision && !latest.decision.acknowledged_at &&
       <div className="watch-question"><strong>{t("Watch decision")}</strong> · {latest.decision.question}</div>}
+    {item.summary_preview && <div className="watch-preview">{t("Remote summary")} · {item.summary_preview}</div>}
+    <CheckResults checks={latest.checks} isReview={item.is_pr} merged={latest.state === "merged"} />
     <HistoryList<WatchHistoryEntry> key={latest.id + "-" + (latest.decision?.acknowledged_at ?? "")} title="Watch history"
       empty="No snapshots yet." older="Load earlier snapshots"
       read={before_id => tool("ui_watch_history", { watch_id: item.id, before_id })}
@@ -189,7 +190,6 @@ function WatchCard({ item, tool, pending, edit, save, openLinks }: {
     </div>
     <div className="watch-context">
       <a href={item.url} className="watch-repository">{item.repository}</a>
-      {item.reason_html && <Markdown html={item.reason_html} />}
     </div>
     <div className="card-meta">
       {archived && <span className="card-chip">{t("Archived")}</span>}
@@ -197,6 +197,11 @@ function WatchCard({ item, tool, pending, edit, save, openLinks }: {
       <span className="card-chip">{t(watchRelations[fields.relation])}</span>
       <span className="card-chip">{t(priorityLabels[fields.priority])}</span>
     </div>
+    <WatchHistory item={item} tool={tool} pending={pending} acknowledge={save} />
+    {item.reason_html && <details className="watch-reason">
+      <summary>{t("Reason for watching")}</summary>
+      <Markdown html={item.reason_html} />
+    </details>}
     <div className="project-item-actions">
       <button type="button" className="compact-button" disabled={pending} onClick={() => openLinks(id)}>
         {t("Linked records")}{item.link_count > 0 && <span className="lane-count">{item.link_count}</span>}
@@ -215,7 +220,6 @@ function WatchCard({ item, tool, pending, edit, save, openLinks }: {
         <ArchiveIcon className="icon icon-xs" />{t(archived ? "Restore to watchlist" : "Archive")}
       </button>
     </div>
-    <WatchHistory item={item} tool={tool} pending={pending} acknowledge={save} />
   </li>;
 }
 
@@ -226,6 +230,7 @@ function WatchContributions({ result, query, change, pending, save }: {
   const { t } = useI18n();
   const { contributions: counts, items } = result;
   const [confirming, setConfirming] = useState<WatchItem[]>();
+  if (!counts) return null;
   const select = (focus: WatchQuery["focus"]) => change({
     ...emptyWatchQuery, repository: query.repository, focus: query.focus === focus ? undefined : focus,
   });
@@ -274,8 +279,12 @@ export function Watchlist({ tool, openLink, version, query, setQuery, editor, se
 }) {
   const { t } = useI18n();
   const [result, setResult] = useState<WatchPage>();
+  const [expanded, setExpanded] = useState(false);
+  const contributions = expanded || !!query.focus;
   const [error, setError] = useState("");
-  const [mutation, setMutation] = useState(0);
+  const [reload, setReload] = useState(0);
+  // Only the next list read needs to know whether the panel is open.
+  const includeContributions = useEffectEvent(() => contributions);
   const position = useRef(0);
   const editing = editor !== null;
   const item = editor && editor !== "new" ? editor : undefined;
@@ -293,7 +302,7 @@ export function Watchlist({ tool, openLink, version, query, setQuery, editor, se
     setError("");
     let live = true;
     const timer = window.setTimeout(() => {
-      void tool("ui_list_watch_items", query).then(page => {
+      void tool("ui_list_watch_items", { ...query, include_contributions: includeContributions() }).then(page => {
         if (live) setResult(page);
       }, (cause: unknown) => {
         if (live) {
@@ -303,7 +312,7 @@ export function Watchlist({ tool, openLink, version, query, setQuery, editor, se
       });
     }, query.query || query.repository ? 180 : 0);
     return () => { live = false; window.clearTimeout(timer); };
-  }, [query, editing, version, tool, mutation]);
+  }, [query, editing, version, tool, reload]);
 
   function change(next: Partial<WatchQuery>) {
     setError("");
@@ -323,7 +332,7 @@ export function Watchlist({ tool, openLink, version, query, setQuery, editor, se
         change(emptyWatchQuery);
       } else if (action.kind !== "edit") {
         setResult(undefined);
-        setMutation(value => value + 1);
+        setReload(value => value + 1);
       }
       setEditor(null);
     } catch (cause) {
@@ -363,7 +372,13 @@ export function Watchlist({ tool, openLink, version, query, setQuery, editor, se
         <WatchChoice label="Relationship" labels={watchRelations} value={query.relation} change={relation => change({ relation })}
           all={{ label: "All relationships", clear: () => change({ relation: null }) }} />
       </FilterPanel>
-      {result && <WatchContributions result={result} query={query} change={change} save={save} pending={pending} />}
+      <button type="button" className="compact-button" aria-expanded={contributions} disabled={pending}
+        onClick={() => {
+          setExpanded(!contributions);
+          if (query.focus) change({ focus: undefined });
+          else if (!contributions && !result?.contributions) setReload(value => value + 1);
+        }}>{t("Personal contributions")}</button>
+      {contributions && result && <WatchContributions result={result} query={query} change={change} save={save} pending={pending} />}
       {!result ? !error && <p role="status">{t("Loading…")}</p> : result.total === 0 ?
         <EmptyState>{t(filtered ? "No matching watch items." : query.archived ?
           "No archived watch items." : "Follow a GitHub issue, PR or Codeup MR here without creating a task.")}</EmptyState> :

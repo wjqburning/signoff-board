@@ -1,4 +1,5 @@
 from contextlib import closing
+from mcp_client import timeline
 import json
 import sqlite3
 import uuid
@@ -69,7 +70,7 @@ def check_agent_transfer(call, database):
     def transfer_input():
         data = detail()
         return {"transfer": {**key, "expected_revision": data["task"]["edit_revision"],
-                "claim_event_id": data.get("active_claim_event_id"), "expected_event_id": data["events"]["items"][0]["id"],
+                "claim_event_id": data.get("active_claim_event_id"), "expected_event_id": timeline(data)[0]["id"],
                 "reason": "Continue **testing**", "locale": "en", "mode": {"copy": "cursor"}}}
 
     call("ui_start_agent_task", {**key, "expected_revision": task["edit_revision"], "mode": {"copy": "codex"}})
@@ -211,7 +212,7 @@ def check_agent_status(call, show, database):
         return call("get_task", key)["agent_activity"]
 
     def pending(kind):
-        queue = call("ui_dashboard_snapshot", {"date": "2028-02-29", "pages": {"queue": {"kind": kind}}})["queue"]
+        queue = call("ui_dashboard_snapshot", {"date": "2028-02-29", "pages": {"view": "queue", "queue": {"kind": kind}}})["queue"]
         return [item for item in queue["items"] if item["id"] == task["id"]]
 
     def age(event_id):

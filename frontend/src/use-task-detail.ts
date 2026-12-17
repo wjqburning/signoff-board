@@ -1,6 +1,6 @@
 import { useRef, useState } from "react";
 import { errorMessage, initialDetailView, type BoardHost, type DetailView, type ReviewDraft } from "./contract";
-import { appendPage, refreshPage, type TimelineDetail } from "./task-timeline";
+import { appendPage, readTaskDetail, refreshPage, type TimelineDetail } from "./task-timeline";
 import { type DetailPage } from "./task-detail-types";
 import { useBoardRequest } from "./board-request";
 
@@ -32,7 +32,7 @@ export function useTaskDetail(host: BoardHost, setError: (message: string) => vo
     const { activityPages, verificationPages } = detailViewRef.current;
     await request.run(async commit => {
       const [next, edits] = await Promise.all([
-        host.tool("ui_get_task", { task_id: id, activity_pages: activityPages, verification_pages: verificationPages }),
+        readTaskDetail(host.tool, { task_id: id, activity_pages: activityPages, verification_pages: verificationPages }),
         host.tool("ui_edit_history", { target: { task: id } })
           .catch((cause: unknown) => ({ error: errorMessage(cause) })),
       ]);
@@ -76,7 +76,7 @@ export function useTaskDetail(host: BoardHost, setError: (message: string) => vo
         if (epoch !== request.epoch.current) return;
         setDetail({ ...detail, edits: appendPage(detail.edits, page) });
       } else if (kind === "events") {
-        const { events } = await host.tool("ui_get_task", { task_id: id, before_event_id: before });
+        const { events } = await readTaskDetail(host.tool, { task_id: id, before_event_id: before });
         if (epoch !== request.epoch.current) return;
         changeDetailView({ activityPages: detailViewRef.current.activityPages + 1 });
         setDetail({ ...detail, events: appendPage(detail.events, events) });

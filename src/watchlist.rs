@@ -174,6 +174,8 @@ pub struct WatchQuery {
     pub archived: bool,
     pub favorites_only: bool,
     pub focus: Option<WatchFocus>,
+    #[serde(default)]
+    pub include_contributions: bool,
     pub page: u32,
 }
 
@@ -241,6 +243,7 @@ pub struct WatchItem {
     pub is_pr: bool,
     pub fields: WatchFields,
     pub reason_html: String,
+    pub summary_preview: String,
     pub latest: Option<WatchCheck>,
     pub link_count: u32,
     pub favorite: bool,
@@ -249,7 +252,8 @@ pub struct WatchItem {
 
 #[derive(Serialize)]
 pub struct WatchPage {
-    pub contributions: Contributions,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub contributions: Option<Contributions>,
     pub items: Vec<WatchItem>,
     pub total: u32,
     pub page: u32,
@@ -264,6 +268,7 @@ fn read_item(row: &Row<'_>) -> rusqlite::Result<WatchItem> {
     let reason: String = row.get(9)?;
     Ok(WatchItem {
         reason_html: crate::markdown::to_html(&reason),
+        summary_preview: crate::markdown::excerpt(&row.get::<_, String>("summary")?, 160),
         id: row.get(0)?,
         revision: row.get(1)?,
         provider,
@@ -291,7 +296,10 @@ impl Store {
         let repository = crate::context_field(query.repository, "Repository", 2000)?;
         let mut db = self.connect()?;
         let tx = db.transaction()?;
-        let contributions = contributions::totals(&tx, repository.as_deref())?;
+        let contributions = query
+            .include_contributions
+            .then(|| contributions::totals(&tx, repository.as_deref()))
+            .transpose()?;
         let latest = snapshots::LATEST;
         let (count_join, scope) = match query.focus {
             None => ("", "w.archived=:archived".to_owned()),
@@ -324,7 +332,8 @@ impl Store {
         let mut stmt = tx.prepare(&format!(
             "SELECT w.id,w.revision,w.repository,w.number,w.is_pr,w.title,w.stage,w.relation,
                     w.priority,w.reason,w.favorite,w.archived,w.provider,s.id,s.state,s.checked_at,s.checks,
-                    (SELECT count(*) FROM watch_links WHERE watch_id=w.id),s.decision_id,d.question,d.acknowledged_at
+                    (SELECT count(*) FROM watch_links WHERE watch_id=w.id),s.decision_id,d.question,d.acknowledged_at,
+                    coalesce(s.summary,'') AS summary
              FROM watch_items w {latest} {filter}
              ORDER BY w.favorite DESC, w.priority DESC, w.id DESC LIMIT {PER_PAGE} OFFSET {offset}"
         ))?;

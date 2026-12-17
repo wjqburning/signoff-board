@@ -67,6 +67,7 @@ export interface WatchItem {
   is_pr: boolean;
   fields: WatchFields;
   reason_html: RenderedHtml;
+  summary_preview: string;
   favorite: boolean;
   archived: boolean;
 }
@@ -94,7 +95,7 @@ export interface WatchQuery {
 }
 
 export interface WatchPage {
-  contributions: Record<WatchFields["relation"], number> & {
+  contributions?: Record<WatchFields["relation"], number> & {
     completed: number;
     closed_issues: number;
     merged_prs: number;

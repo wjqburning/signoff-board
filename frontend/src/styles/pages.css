@@ -560,7 +560,7 @@
 }
 .watch-link-row .card-chip { max-width: 100%; }
 
-.watch-history {
+.watch-reason, .watch-history {
   grid-column: 1 / -1;
   min-width: 0;
   border-top: 1px solid var(--line);
@@ -594,7 +594,8 @@
   overflow-wrap: anywhere;
 }
 .watch-snapshot .watch-checks { margin-top: 0; }
-.watch-question { margin-top: 8px; overflow-wrap: anywhere; }
+.watch-reason summary { cursor: pointer; }
+.watch-preview, .watch-question { margin-top: 8px; overflow-wrap: anywhere; }
 .watch-decision {
   border-top: 1px solid var(--line);
   padding-top: 10px;

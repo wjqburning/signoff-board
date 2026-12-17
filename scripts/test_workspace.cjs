@@ -144,6 +144,7 @@ testBoard(`
   await click("#toggle-agent");
   await page.locator("#dashboard-agent").waitFor();
   await click("#toggle-report");
+  await page.waitForFunction(() => window.calls.some(c => c.name === "ui_dashboard_snapshot" && c.args.pages.view === "report"));
   await page.locator(".work-report input").fill("2026-12-11");
   await page.getByRole("combobox",{name:"Project",exact:true}).click();
   await page.getByRole("option",{name:"Signoff",exact:true}).click();

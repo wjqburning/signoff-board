@@ -128,7 +128,7 @@ fn ui_project_snapshot(
 fn get_work_report(
     store: State<'_, Store>,
     request: tauri::ipc::Request<'_>,
-) -> Result<signoff_board::reports::WorkReport, String> {
+) -> Result<signoff_board::reports::ReportOutput, String> {
     store
         .work_report(&parse_request(&request)?)
         .map_err(|error| error.to_string())

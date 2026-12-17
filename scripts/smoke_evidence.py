@@ -71,7 +71,7 @@ def check_grouped_evidence(call, request):
     assert status["activity"][str(task["id"])]["note"] == remaining["evidence"]
 
     def blockers():
-        queue = call("ui_dashboard_snapshot", {"date": "2028-02-29", "pages": {"queue": {"kind": "blocked"}}})["queue"]
+        queue = call("ui_dashboard_snapshot", {"date": "2028-02-29", "pages": {"view": "queue", "queue": {"kind": "blocked"}}})["queue"]
         return [item for item in queue["items"] if item["id"] == task["id"]]
 
     (item,) = blockers()
