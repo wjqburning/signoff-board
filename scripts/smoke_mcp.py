@@ -51,8 +51,10 @@ def check_request_capabilities(binary, database):
 
         # Capabilities belong to one request, even on a previously interactive transport.
         plain = {"io.modelcontextprotocol/clientCapabilities": {}}
-        listed = request("tools/list", {"_meta": plain})
-        assert not any(tool["name"].startswith("ui_") for tool in listed["tools"])
+        listed = {t["name"]: t for t in request("tools/list", {"_meta": plain})["tools"]}
+        assert not any(name.startswith("ui_") for name in listed)
+        assert listed["open_board"]["icons"] == tools["open_board"]["icons"]
+        assert "icons" not in listed["show_card"]
         request("tools/call", {"name": "ui_board_source", "arguments": {}, "_meta": plain}, error_code=-32600)
 
 
@@ -72,8 +74,10 @@ def smoke(binary, directory, *, live_ui=False, management=False):
                 plain_tools = {t["name"]: t for t in plain("tools/list")["tools"]}
                 check_discovery(plain, plain_tools)
                 assert tools["show_card"]["icons"] == tools["open_board"]["icons"]
-                assert plain_tools == {k: {field: value for field, value in tool.items() if field != "icons"}
-                                       for k, tool in tools.items() if not k.startswith("ui_")}
+                expected = {k: tool for k, tool in tools.items() if not k.startswith("ui_")}
+                expected["show_card"] = {k: v for k, v in tools["show_card"].items() if k != "icons"}
+                assert plain_tools["open_board"]["icons"] == tools["open_board"]["icons"]
+                assert plain_tools == expected
                 for name in ("ui_board_source", "ui_review_task", "ui_backup", "ui_plan", "ui_manage_prompt"):
                     plain("tools/call", {"name": name, "arguments": {}}, error_code=-32600)
         ui_detail = tools["ui_get_task"]["inputSchema"]["properties"]["payload"]["contentSchema"]

@@ -47,7 +47,11 @@ pub(super) fn model_tools(router: &ToolRouter<Server>) -> impl Iterator<Item = &
 
 pub(super) fn plain_definition(tool: &Tool) -> Tool {
     let mut definition = tool.clone();
-    definition.icons = None;
+    // Codex discovers its sidebar through the plain catalog. Keep open_board's
+    // icon there and omit only the duplicate used by inline cards.
+    if tool.name == "show_card" {
+        definition.icons = None;
+    }
     definition
 }
 

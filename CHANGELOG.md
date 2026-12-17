@@ -4,7 +4,7 @@
 
 ## Unreleased
 
-- Track changes from the first task read, check comments during compact rechecks and pass the cursor at submission to catch later comments. Request concise claim and verification receipts. Flag unanswered feedback and omit tool icons for non-app clients.
+- Track changes from the first task read, check comments during compact rechecks and pass the cursor at submission to catch later comments. Request concise claim and verification receipts. Flag unanswered feedback. Keep the sidebar icon in the standard tool catalog and omit the duplicate card icon.
 - Show comments added since submission and expand long evidence in review cards. Upgrade to [schema 43](docs/data.md#migration-notes).
 
 - Sort and filter Markdown tables without editing the source. Compare task and defect edits, task snapshots and prompt versions [line by line](docs/guide.md#tables-and-source-comparisons).
