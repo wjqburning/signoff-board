@@ -8,11 +8,11 @@
 
 - [x] 83 **Keep saved cards usable across upgrades**　The current card and board addresses are fixed as V1. Routine UI updates stay on V1. Introduce V2 when the shell or startup protocol next changes. Cards that had already stopped working are out of scope. [Design and acceptance](docs/design.md#card-addresses-and-caching)
 
-MCP stdio tests verified V1 addresses, resource reads and permission checks. A simulated host in Chrome kept the cached shells and reopened the saved project, queue and review cards and the full board across two UI updates. Live upgrade checks in Codex and Antigravity remain pending for future upgrades.
+V1 passed two simulated UI upgrades. Live checks in Codex and Antigravity are listed under [Checks for future upgrades](#checks-for-future-upgrades).
 
 ## 74–82 · Simpler collaboration
 
-Reviewed items 74–82 and built the macOS arm64 desktop app and MCP server. All 142 Rust tests (including the separately run performance test), 28 frontend suites, type checks, formatting checks and Clippy passed. Tests with temporary databases covered desktop startup and refresh, MCP over stdio, cards in a simulated Chrome host and FreeHand reads. This round did not include live Codex or Antigravity sessions, Windows or Linux.
+Reviewed items 74–82 and built the macOS arm64 desktop app and MCP server. All 142 Rust tests (including the separately run performance test), 28 frontend suites, type checks, formatting checks and Clippy passed. Tests with temporary databases covered desktop startup and refresh, MCP over stdio, cards in a simulated Chrome host and FreeHand reads. See the [December 17 results](#2026-12-17--collaboration-and-conversation-cards) for subsequent live checks.
 
 ### P0 · Reduce routine reads and repeated instructions
 
@@ -244,7 +244,12 @@ Before upgrading, stop the old desktop and MCP processes, back up the database a
 
 Verify each feature in both the desktop app and Codex sidebar. Use a test database for a full claim, review and return cycle, then check its history and evidence.
 
-Before release, check the release candidate for Codex sidebar interactions, client handoffs, macOS notification banners and repository shortcuts beyond Finder. Repeat the review workflow with an expired claim, a stale submission and a concurrent edit on an isolated board.
+### Checks for future upgrades
+
+- [ ] **V1 card cache** — Keep the same conversation and cache in each of Codex and Antigravity. After each of the next two UI upgrades, reopen those conversations. Verify the UI and data on saved cards, new cards and the standalone board. Test refresh, opening details and returning.
+- [ ] **Cross-client handoff** — Connect both clients to one isolated board. Use live Codex and Antigravity sessions to claim, transfer and resume a task. Check that the recipient sees prior progress and the original claim expires.
+- [ ] **Codex sidebar refresh** — Bring the full board to the foreground, click the toolbar refresh button and check the data. If Retry reappears, record the exact error and steps to reproduce it.
+- [ ] **Repository shortcuts** — Confirm that running instances of Codex and Antigravity switch to the target directory. Check that Cursor opens it once Cursor is installed.
 
 ### 2026-12-12 · Combined checks for the previous 01–20
 
@@ -302,3 +307,13 @@ Run `cargo test --locked --lib mcp_performance -- --ignored --nocapture` to repe
 | `check_task_changes` · after submission | 520 → 520 | 5 → 2 | 921 → 913 |
 
 A separate stdio check covered all 112 tools. Instructions fell from 6,751 to 3,770 bytes, descriptions from 18,706 to 14,704 bytes, and the full `tools/list` response from 127,609 to 123,607 bytes.
+
+### 2026-12-17 · Collaboration and conversation cards
+
+Follow-up checks for items 74–83 ran on Apple Silicon macOS. Live clients kept the installed build for items 74–82. Comparison tests also used the debug binaries from `7fa85c7`. All business data writes used isolated boards. This round did not rerun the full three-platform CI suite.
+
+- **Targeted regression tests** — 94 distinct Rust tests, five frontend suites and the MCP stdio smoke test passed. Coverage included migration rollback, backup and restore, month-end recurrence, drag restrictions, pagination and handoffs. The installed app passed signature checks. Both desktop builds launched and refreshed automatically.
+- **Concurrency and handoff** — Two MCP processes raced on edits and claims for 12 rounds each. Exactly one request succeeded per round. After a simulated transfer, the recipient used valid credentials to read prior progress. The old claim could no longer write or submit. A new comment invalidated a stale submission. Resubmitting after a fresh read succeeded, retries produced only one verification record and the task remained pending human review. Database integrity and foreign key checks passed.
+- **V1 cache** — MCP stdio tests verified V1 addresses, resource reads and permission checks. A simulated Chrome host kept the cached shells and conversation results while switching from the installed MCP server to the debug build. Saved project, queue and review cards and the full board loaded after two successive UI updates.
+- **Clients** — Antigravity refreshed the dashboard and all three V1 cards, navigated to the queue and back, and returned from project and task #7 review details. The Codex sidebar opened the queue and returned to the dashboard. Retry appeared briefly and could not be reproduced consistently. The toolbar refresh button remains unverified.
+- **System integration** — After 61 simulated minutes without progress, macOS displayed the agent progress alert and the app recorded the notification. Finder, Terminal and VS Code opened the target directory. Codex and Antigravity accepted the requests, but the directory switch remains unconfirmed. Cursor was absent and the shortcut reported the missing app.
