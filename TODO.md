@@ -6,7 +6,7 @@
 
 ## 67–73 · Agent experience
 
-The macOS build, Rust and frontend tests, MCP end-to-end checks and FreeHand 0.1.5 replay passed. An isolated v42 backup was restored and upgraded to v43. All 28 tables retained their data. Check live cards and the full board after restarting the hosts.
+The macOS build, Rust and frontend tests, MCP end-to-end checks and FreeHand 0.1.5 replay passed. An isolated v42 backup was restored and upgraded to v43. All 28 tables retained their data. Both Codex and Antigravity opened the full board after restarting.
 
 - [x] 67 **P0 · Check changes before submission**　Include new comments, requirement edits and assignment changes in compact rechecks. Preserve paging and expiry errors. Check for later comments in the write transaction when a cursor is supplied.
 - [x] 68 **P0 · Review comments**　Show comments added after the current submission on the review card. Keep the decision with the reviewer.
@@ -14,7 +14,13 @@ The macOS build, Rust and frontend tests, MCP end-to-end checks and FreeHand 0.1
 - [x] 70 **P1 · Initial change cursor**　Start tracking changes from the first task read without another context request.
 - [x] 71 **P1 · Return feedback**　Identify unanswered items on submission. Leave sign-off to people.
 - [x] 72 **P2 · Evidence readability**　Encourage shared evidence and indicate when more content is below the visible area.
-- [x] 73 **P2 · Smaller tool catalog**　Omit presentation metadata for ordinary clients. Preserve app icons and permission boundaries.
+- [x] 73 **P2 · Smaller tool catalog**　Keep the sidebar icon on `open_board` and omit the duplicate on `show_card` in the standard catalog. App-only tools remain hidden from ordinary connections.
+
+### 2026-12-17 · macOS reinstall and client checks
+
+- Backed up the app and database before reinstalling. The signature check passed and both installed executables matched the local build. The live database stayed at v43 with unchanged project and task records.
+- Both clients connected to the updated MCP server. Codex loaded the review card for task #7 and the full board in the conversation. Both clients opened the dashboard from the sidebar on the first try without a manual refresh. The custom sidebar icon appeared gray in Codex and green in Antigravity.
+- Reproduced unsigned requests from a cached page on an isolated board. Versioning each resource by its contents avoided the stale cache on first load. Saved resource addresses still resolved and the server still rejected unsigned review requests.
 
 ## Review of items 37–66 · 2026-12-16
 
@@ -201,7 +207,7 @@ Before upgrading, stop the old desktop and MCP processes, back up the database a
 
 Verify each feature in both the desktop app and Codex sidebar. Use a test database for a full claim, review and return cycle, then check its history and evidence.
 
-Use the dated results below to distinguish completed checks from outstanding ones. Before release, verify the full Codex sidebar, client handoffs, macOS notification banners and repository shortcuts beyond Finder. Repeat the review workflow with an expired claim, a stale submission and a concurrent edit on an isolated board.
+Before release, check the release candidate for Codex sidebar interactions, client handoffs, macOS notification banners and repository shortcuts beyond Finder. Repeat the review workflow with an expired claim, a stale submission and a concurrent edit on an isolated board.
 
 ### 2026-12-12 · Combined checks for the previous 01–20
 
