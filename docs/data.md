@@ -17,7 +17,7 @@ absolute path for both processes to use a separate data file.
 
 ## Upgrade an existing board
 
-**v0.1.0 uses schema 17. v0.2.0 uses schema 31. The development version uses schema 44.** Either the desktop app or MCP server can migrate a board on open. To try a development build, set `SIGNOFF_BOARD_DB` for both processes to the same separate absolute path. Use a new path for an empty board. For a migration rehearsal, use a working copy of a backup and keep the original untouched.
+**v0.1.0 uses schema 17. v0.2.0 uses schema 31. v0.3.0 uses schema 44.** Either the desktop app or MCP server can migrate a board on open. To try a development build, set `SIGNOFF_BOARD_DB` for both processes to the same separate absolute path. Use a new path for an empty board. For a migration rehearsal, use a working copy of a backup and keep the original untouched.
 
 1. Pause agent writes. Submit or copy important drafts and close other views. Each client upgrades its own local drafts on first open. Older clients may be unable to read the new drafts.
 2. Export current data from **Settings → Backup and restore** in the old app. Verify the backup, quit the app and stop every MCP server using that file. Alternatively use SQLite's backup facility after stopping both processes. Keep the previous binaries and pre-upgrade snapshot.
@@ -172,7 +172,7 @@ For integrations crossing schema 18, read and write `context.session_url` and `c
 
 ### Verify an upgrade
 
-Run these read-only checks on the upgraded copy using a SQLite client. A development board should report `44`, then `ok`. For v0.2.0 the version is `31`. The last two queries should return no rows. The final query requires schema 21 or later.
+Run these read-only checks on the upgraded copy using a SQLite client. A v0.3.0 board should report `44`, then `ok`. For v0.2.0 the version is `31`. The last two queries should return no rows. The final query requires schema 21 or later.
 
 ```sql
 PRAGMA user_version;

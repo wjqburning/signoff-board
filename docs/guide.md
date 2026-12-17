@@ -4,9 +4,9 @@
 
 [Set up the app](../README.md#quick-start) · [Local data](data.md) · [Agent workflow](#agent-workflow)
 
-> This guide covers the development version and includes unreleased features. If you installed a release, see the guide for [v0.2.0](https://github.com/wjqburning/signoff-board/blob/v0.2.0/docs/guide.md) or [v0.1.0](https://github.com/wjqburning/signoff-board/blob/v0.1.0/docs/guide.md). Read the [upgrade steps](data.md#upgrade-an-existing-board) before switching versions.
+> This guide covers v0.3.0. For earlier releases, see the guide for [v0.2.0](https://github.com/wjqburning/signoff-board/blob/v0.2.0/docs/guide.md) or [v0.1.0](https://github.com/wjqburning/signoff-board/blob/v0.1.0/docs/guide.md). Read the [upgrade steps](data.md#upgrade-an-existing-board) before switching versions.
 >
-> In v0.2.0, use the top navigation to open Dashboard for Review queue, Agent status and Statistics & reports. In the development version, open these pages directly from the [sidebar](design.md).
+> In v0.2.0, use the top navigation to open Dashboard for Review queue, Agent status and Statistics & reports. In v0.3.0, open these pages directly from the [sidebar](design.md).
 
 ## Current responsibilities
 
@@ -34,11 +34,11 @@ Replace the example ID, goal and constraints with those of your task before send
 
 ## Dashboard and board views
 
-**Development version.** Use the button beside the page title to expand or collapse the sidebar. It starts expanded at 1120 px and above, and shows icons at 800–1119 px. The board remembers your choice locally. Below 800 px, focus the menu button and press **Enter** to open it. **Esc** closes the menu and returns focus to the button.
+**Sidebar.** Use the button beside the page title to expand or collapse the sidebar. It starts expanded at 1120 px and above, and shows icons at 800–1119 px. The board remembers your choice locally. Below 800 px, focus the menu button and press **Enter** to open it. **Esc** closes the menu and returns focus to the button.
 
 Favorite a project to add it to the sidebar. Removing the favorite or archiving the project hides its shortcut. Pinned custom views stay available. Find **Settings** at the bottom of the sidebar and search and quick creation in the top bar. Conversation cards keep their compact layout.
 
-The development version opens **Dashboard** by default. It shows Review queue, Running, Agent issues and Waiting for input. The queue total covers all projects and types. Select the total for the full queue or use the sidebar to keep the most recent filters. Select any of the five latest task events to open the task.
+The board opens **Dashboard** by default. It shows Review queue, Running, Agent issues and Waiting for input. The queue total covers all projects and types. Select the total for the full queue or use the sidebar to keep the most recent filters. Select any of the five latest task events to open the task.
 
 Open **Tasks** for Board, Today, This week, Calendar, Archive and custom views. Switching between cards and compact lists retains filters. When you open a task, project or defect from a compact list with at least 980 px of content width, select another record on the left or choose **Full page** to hide the list. **Show list** brings it back. Narrow windows show the full detail page.
 
@@ -123,7 +123,7 @@ The **Board** badge counts tasks awaiting human review. The **Defects** badge
 counts defects awaiting confirmation. Both counts cover all projects, even
 when you filter the current view.
 
-## Prompt library (development version)
+## Prompt library
 
 Open **Prompts** in the sidebar to manage templates. Select **Use prompt** in a project, task or defect to open global and project templates with the current record filled in. If you change the project, check the variables and generate a new preview. Press **Esc** to return to the record. For example, open **代码审查** (code review) from a task, check the project, task ID and base branch, then select **Generate preview**. Fill any missing values and preview again. Copy the result to any agent or choose **Open Codex draft** and send it yourself in Codex. Use copy for encoded links over 24 KiB. Rendering never claims a task, sends a message or runs commands.
 
@@ -164,7 +164,7 @@ Use double braces around names containing letters, digits, underscores, hyphens 
 }
 ```
 
-## Watchlist (development version)
+## Watchlist
 
 Open **Watchlist → Add to watchlist**, paste a GitHub issue, pull request or Codeup MR link, and enter a title. Choose your follow-up stage, relationship and priority. Add a note if helpful. These are personal records. Saving one does not contact the provider, subscribe to notifications or create a task.
 
@@ -309,7 +309,7 @@ Start at `page` 1 and continue while `has_more` is true. A page covers up to 30 
 ## Search and shortcuts
 
 Press **⌘N** to open the task form. From a project detail page the project
-is preselected. In **Watchlist** (development version), **⌘N** opens the form to add a link. **⌘F** selects the current search field or opens global search
+is preselected. In **Watchlist**, **⌘N** opens the form to add a link. **⌘F** selects the current search field or opens global search
 if the page has none. Both shortcuts also work with **Ctrl**.
 
 Press **⌘K** or **Ctrl+K**, or select the search icon, to search across tasks
@@ -721,18 +721,18 @@ One sentence is enough for a short update. For longer reports, lead with the out
 
 After the keyboard check, the agent updates the checklist and observations in the next progress report. The earlier report stays in history. Use the checklist for steps that change as work proceeds. If the user needs to choose an approach, the agent reports `waiting_input` with a specific question. Users need not check off each step.
 
-**Viewing steps (development version)**　Task details, task conversation cards and handoff summaries show “Steps 2/3” for this example. Select **Unfinished only** to see the keyboard check. Select it again to restore the full update. Each nested checkbox counts separately. The filtered view retains parent items and list headings.
+**Viewing steps**　Task details, task conversation cards and handoff summaries show “Steps 2/3” for this example. Select **Unfinished only** to see the keyboard check. Select it again to restore the full update. Each nested checkbox counts separately. The filtered view retains parent items and list headings.
 
 Only the latest progress update for the active claim counts. Include the complete checklist in each update while tracking steps. An update without a checklist clears the count. Earlier updates, comments, quotes and code examples are excluded. Checking every step leaves reviews and task status unchanged.
 
-**GitHub alerts (development version)**　Start a blockquote with `[!NOTE]`, `[!TIP]`, `[!IMPORTANT]`, `[!WARNING]` or `[!CAUTION]`. Alerts highlight text without triggering notifications or changing task status.
+**GitHub alerts**　Start a blockquote with `[!NOTE]`, `[!TIP]`, `[!IMPORTANT]`, `[!WARNING]` or `[!CAUTION]`. Alerts highlight text without triggering notifications or changing task status.
 
 ```markdown
 > [!WARNING]
 > Keyboard navigation is untested. Keep the test environment available.
 ```
 
-**Editing a checklist (development version)**　Choose **Preview** in a Markdown field such as a task description, comment or review note. Click a checkbox or tab to it and press Space. Only that marker changes in the draft. Child items keep their own state. Select **Edit** to inspect the source. Quotes, code examples and submitted records stay read-only in the preview. Saving still requires the original form’s permissions and revision checks. See how [checklists differ from import files](data.md#markdown-and-records).
+**Editing a checklist**　Choose **Preview** in a Markdown field such as a task description, comment or review note. Click a checkbox or tab to it and press Space. Only that marker changes in the draft. Child items keep their own state. Select **Edit** to inspect the source. Quotes, code examples and submitted records stay read-only in the preview. Saving still requires the original form’s permissions and revision checks. See how [checklists differ from import files](data.md#markdown-and-records).
 
 Send Markdown source over MCP. The board handles rendering. Keep titles, tags, file paths, commit IDs, branch names and dedicated URL fields literal.
 
@@ -740,13 +740,13 @@ The board displays raw HTML as text and keeps only the alt text for Markdown ima
 
 ### Long reports and evidence links
 
-In development builds, an outline appears for records with at least two top-level headings. Select an arrow to fold the section and its subsections. Pair `Rechecked[^test]` with a separate paragraph such as `[^test]: See the second test log.` Select the number to read the note and return to that citation. Navigation stays in the record and preserves the source.
+An outline appears for records with at least two top-level headings. Select an arrow to fold the section and its subsections. Pair `Rechecked[^test]` with a separate paragraph such as `[^test]: See the second test log.` Select the number to read the note and return to that citation. Navigation stays in the record and preserves the source.
 
 Use `[task](signoff://task/42)`, `[defect](signoff://defect/8)` or `[log](signoff://attachment/17)`. Select the label to look up the title or filename on this board. Unavailable records keep their labels. References never create relationships, download files or contact external services.
 
 ### Tables and source comparisons
 
-In development builds, select a Markdown column heading to cycle through ascending, descending and original order. **Filter table** searches across all columns. **Reset table** clears the filter and restores the original order. These controls affect only the table you are viewing.
+Select a Markdown column heading to cycle through ascending, descending and original order. **Filter table** searches across all columns. **Reset table** clears the filter and restores the original order. These controls affect only the table you are viewing.
 
 - In task or defect **Edit history**, expand **Compare Markdown source** under a changed description or acceptance criteria.
 - In an execution or verification snapshot, compare the recorded description or criteria with the current task when they differ. Earlier snapshots may only contain criteria.
@@ -756,7 +756,7 @@ The comparison marks added and removed lines with `+` and `−`. Select **Show u
 
 ### Mermaid example
 
-In development builds, the bundled renderer loads when a diagram comes into view. Use `flowchart`, `graph`, `sequenceDiagram` or `stateDiagram-v2`. Toggle the source to inspect it or copy manually if clipboard access is unavailable. Keep diagrams within 5,000 characters, 120 lines or semicolon-separated statements and 100 edges. Avoid HTML, external addresses, styles, configuration directives and click handlers. If rendering fails, the source stays visible with an explanation.
+The bundled renderer loads when a diagram comes into view. Use `flowchart`, `graph`, `sequenceDiagram` or `stateDiagram-v2`. Toggle the source to inspect it or copy manually if clipboard access is unavailable. Keep diagrams within 5,000 characters, 120 lines or semicolon-separated statements and 100 edges. Avoid HTML, external addresses, styles, configuration directives and click handlers. If rendering fails, the source stays visible with an explanation.
 
 To explain what happens after a return, ask the agent to include this [Mermaid flowchart](https://mermaid.js.org/syntax/flowchart.html) in a task description or comment.
 
@@ -793,13 +793,13 @@ The client asks the person to confirm the plan and changes together. Approval sa
 
 **Claim and execute.** Preparation does not launch an agent or claim a task. Wait for all prerequisites to finish before claiming. Push, merge, deployment and sign-off require separate authorization.
 
-**MCP audit trail (development version)**. Open a task and expand **MCP audit trail** below its timeline. Refresh for the latest records or load earlier operations. To investigate from chat, ask “Which agent changed task #18, and which writes failed?” Call the read-only `list_mcp_audit` with `{"task_id":18}`. Omit `task_id` to include all tasks, projects, defects and failures without a task. Pages contain up to 20 records, newest first. Pass `next_before_id` as `before_id` for older records.
+**MCP audit trail**. Open a task and expand **MCP audit trail** below its timeline. Refresh for the latest records or load earlier operations. To investigate from chat, ask “Which agent changed task #18, and which writes failed?” Call the read-only `list_mcp_audit` with `{"task_id":18}`. Omit `task_id` to include all tasks, projects, defects and failures without a task. Pages contain up to 20 records, newest first. Pass `next_before_id` as `before_id` for older records.
 
 - Each record shows the client, agent name when available, time, tool, target and outcome. Names are reported by the client or recorded by the workflow and do not authenticate a person. Changed field names identify what to inspect in the timeline. The audit does not copy task text, attachment content, raw arguments, error messages or claim and launch credentials.
 - Group records by `operation`. One call can create, update or delete several records and still have failed items. An unchanged retry does not repeat a successful write. A failed entry identifies the attempted write, not a committed change. Check the current task before retrying.
 - Only agent write tools are covered. Reads, background polling and manual actions in the desktop app or chat cards do not create agent entries. Deleting a task retains the audit metadata under its old ID. Restoring a backup restores its audit history too.
 
-**Discovering tools (development version)**　Clients that support MCP resources can read `signoff://board/tools` via `resources/read` for tool names and a URI template. If you know the name, read `signoff://board/tools/get_task` directly for its full `tools/list` definition. Both resources exclude app-only tools. All clients receive the sidebar icon on `open_board`. Only clients that declare MCP Apps support also receive it on `show_card`. Reading a definition grants no permissions and runs no actions. Invoke tools through `tools/call`. The host decides whether to preload the full list. Reuse definitions that are already loaded.
+**Discovering tools**　Clients that support MCP resources can read `signoff://board/tools` via `resources/read` for tool names and a URI template. If you know the name, read `signoff://board/tools/get_task` directly for its full `tools/list` definition. Both resources exclude app-only tools. All clients receive the sidebar icon on `open_board`. Only clients that declare MCP Apps support also receive it on `show_card`. Reading a definition grants no permissions and runs no actions. Invoke tools through `tools/call`. The host decides whether to preload the full list. Reuse definitions that are already loaded.
 
 **Choose one read for the current step**
 
@@ -810,7 +810,7 @@ The client asks the person to confirm the plan and changes together. Approval sa
 | Check changes | Pass `since=change_cursor` to `update_progress` to avoid a separate poll. Use `check_task_changes` for a read alone. |
 | Review before submitting | Call `get_task(compact=true, since=change_cursor)` once for requirements, feedback and changes. Only if `changes.has_more` is true, page through `check_task_changes` until `has_more` is false. Pass the final reviewed cursor to `record_verification`. |
 
-**Read only what you need (development version)**. Pass `"compact": true` to the following MCP tools. Omit the parameter to keep the full response.
+**Read only what you need**. Pass `"compact": true` to the following MCP tools. Omit the parameter to keep the full response.
 
 | Goal | Usage |
 | --- | --- |
@@ -820,16 +820,16 @@ The client asks the person to confirm the plan and changes together. Approval sa
 | Submit verification | `record_verification` returns this request’s `verification_id`, the current `latest_verification_id`, status, revision and `next_step`. The IDs may differ on a retry. Check `unanswered_items` for missing replies to numbered return feedback. Full responses also flag missing replies. The review card keeps showing replies that leave an item open. |
 | Recheck before verification | `get_task` returns the task, relations, Git links, active claim event ID, requirements change, feedback, latest evidence and environment state. Omit `compact` for comments, full delivery records and activity. Passing both `compact: true` and `before_event_id` returns only the older event page with `items` and `next_before_id`. |
 
-**Resume a known task after a restart or chat change (development version)**. Try “Resume task #18 and tell me where we stopped and what is blocking it.” Call the read-only `get_resume_context` with `{"task_id":18}`. The result includes current requirements, unfinished prerequisites, Git links, last progress, verification summary, return feedback, release reason and the three newest comment previews. Each preview is limited to 500 characters and marked `truncated` when shortened. Use `get_task` for full evidence and `list_task_comments` for the discussion.
+**Resume a known task after a restart or chat change**. Try “Resume task #18 and tell me where we stopped and what is blocking it.” Call the read-only `get_resume_context` with `{"task_id":18}`. The result includes current requirements, unfinished prerequisites, Git links, last progress, verification summary, return feedback, release reason and the three newest comment previews. Each preview is limited to 500 characters and marked `truncated` when shortened. Use `get_task` for full evidence and `list_task_comments` for the discussion.
 
 - A full read omits absent optional sections such as `latest_progress` and `latest_verification`. Replace the previous checkpoint on a full read. Only merge incremental responses.
 - Follow `next_step`. Supply the original `claim_id` only if you still hold it. Invalid or stale credentials are rejected. Omit this field to inspect the context.
 - If the claim is still active and its ID is lost, ask a person to transfer the task from task details. Reading the context never reveals claim or launch credentials, claims work, sends messages or signs off.
 - When `latest_progress.from_current_claim` is false, treat the note as historical. Unmet criterion numbers refer to the recorded round. Check the actual working tree, current requirements and feedback before continuing. Respect pending decisions and human review.
 
-**After restoring a backup (development version)**, discard both `resume_cursor` and `change_cursor`. Call `get_resume_context` without `since`, then check the task and its claim before continuing.
+**After restoring a backup**, discard both `resume_cursor` and `change_cursor`. Call `get_resume_context` without `since`, then check the task and its claim before continuing.
 
-**Refresh a retained context (development version)**. If you still have the previous context, call `get_resume_context` with `{"task_id":18,"since":"previous resume_cursor"}`, substituting the actual cursor string. Keep supplying the original `claim_id` to verify ownership. Always follow the current `next_step`, even when `changes` is empty.
+**Refresh a retained context**. If you still have the previous context, call `get_resume_context` with `{"task_id":18,"since":"previous resume_cursor"}`, substituting the actual cursor string. Keep supplying the original `claim_id` to verify ownership. Always follow the current `next_step`, even when `changes` is empty.
 
 - Merge `changes.task` by field. Keep omitted fields and clear values marked `null`. Replace other changed sections such as `blockers`, `git_links` and `latest_verification` as a whole. An empty array clears the list.
 - `changes.new_comments` contains up to ten new previews in ascending ID order. Deduplicate by ID and save the new `resume_cursor` after processing the page. While `has_more` is true, repeat with the new cursor. Progress and verification reflect the latest state. Consult task history for intervening events.
@@ -837,7 +837,7 @@ The client asks the person to confirm the plan and changes together. Approval sa
 
 Full `get_task` responses and task citations include shared evidence once. When `event_order` is present, resolve its IDs in order from `events.items`, `latest_verification`, `latest_return` and `latest_release`. The latest verification retains delivery reminders. Otherwise read `events.items` directly.
 
-**Check for changes during work (development version)**. Keep the `change_cursor` from the first full `get_task` read. It shares the task snapshot and remains usable after claiming. When resuming, a full `get_resume_context` also provides a cursor. Pass the latest cursor as `since` to `update_progress` and to the compact `get_task` recheck before verification. Read notices and the next cursor under `changes`. Use `check_task_changes` for independent checks. Omitting `since` skips comment checks. For `get_task`, use `since` only with `compact=true` and without `before_event_id`. The board does not wake idle sessions.
+**Check for changes during work**. Keep the `change_cursor` from the first full `get_task` read. It shares the task snapshot and remains usable after claiming. When resuming, a full `get_resume_context` also provides a cursor. Pass the latest cursor as `since` to `update_progress` and to the compact `get_task` recheck before verification. Read notices and the next cursor under `changes`. Use `check_task_changes` for independent checks. Omitting `since` skips comment checks. For `get_task`, use `since` only with `compact=true` and without `before_event_id`. The board does not wake idle sessions.
 
 After reading all pages, pass the final `change_cursor` as `since` to `record_verification`. If another comment arrived, the new submission fails and the task stays unchanged. Review the new comments and submit with the latest cursor. Use a fresh `request_id` if the report changed. Retrying a successful request unchanged does not add a round. Omitting `since` skips the comment check. Claim and requirement checks still apply.
 
@@ -884,7 +884,7 @@ When `edit_task` changes the title, description or criteria, the MCP client pres
 A declined, expired or unavailable prompt leaves the entire edit unapplied. If the revision or assignment changes while the prompt is open, reread the task and request fresh confirmation. Use a comment for questions. Progress updates and additional evidence need no new confirmation.
 
 The desktop uses Tauri commands to call the same Rust library as the MCP server.
-The development server restricts UI tools such as `ui_review_task` per connection. Ordinary clients can discover and call only model tools. If your client lacks confirmation forms, use the desktop app for actions that require confirmation.
+The MCP server restricts UI tools such as `ui_review_task` per connection. Ordinary clients can discover and call only model tools. If your client lacks confirmation forms, use the desktop app for actions that require confirmation.
 
 Interactive hosts must declare `extensions["io.modelcontextprotocol/ui"]` in the client capabilities. With MCP 2026-07-28, send those capabilities on each request in `_meta["io.modelcontextprotocol/clientCapabilities"]`. With the initialization handshake, send them in `initialize.params.capabilities`. Hosts must deliver the `_meta` from `ui_board_source` only to the app and provide a secure context with Web Crypto. The app signs each private request using an in-memory key. Hosts can omit custom request metadata. After reconnecting to the same board, refresh the card to renew the credential. Use the desktop app if these features are unavailable. Keep app tools and credentials away from the model. Give only trusted hosts and local processes direct access to the server or database.
 
@@ -1133,7 +1133,7 @@ Agents can match `decision_key` across summaries to avoid repeating a prompt for
 
 ### Manage the board through MCP
 
-These tools are available to agents in v0.2.0. Check the actual catalog after restarting the client. Try “Plan task #18 for tomorrow and keep its deadline.” Only link a session when prompted by a handoff with a `launch_id`. Use the real session URL or Codex thread ID as directed.
+The table lists common agent tools in v0.3.0. Check the actual catalog after restarting the client. Try “Plan task #18 for tomorrow and keep its deadline.” Only link a session when prompted by a handoff with a `launch_id`. Use the real session URL or Codex thread ID as directed.
 
 | Goal | Tools |
 | --- | --- |
@@ -1235,7 +1235,7 @@ For a local Codex chat, choose **Resume session** or **Continue fixing** for a r
 
 ### Write a Markdown handoff
 
-In development builds the active claimant can call `add_task_comment` with the usual `task_id`, `agent`, fresh UUID v4 `request_id` and `body`. Include a `handoff` object with the current `claim_id` and the reviewed `task.edit_revision` as `expected_revision`. Keep credentials out of the prose. For example, write the following in the body.
+The active claimant can call `add_task_comment` with the usual `task_id`, `agent`, fresh UUID v4 `request_id` and `body`. Include a `handoff` object with the current `claim_id` and the reviewed `task.edit_revision` as `expected_revision`. Keep credentials out of the prose. For example, write the following in the body.
 
 > **Confirmed**　Returning to the list preserved the project filter. See the recording on comment #18.
 >

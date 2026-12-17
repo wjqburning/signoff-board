@@ -2,7 +2,7 @@
 
 **English** · [简体中文](design.zh-CN.md) · [Home](../README.md) · [User guide](guide.md) · [Roadmap](../TODO.md)
 
-**Items 50–57 are implemented in the development version.** For the released app, see the [v0.2.0 guide](https://github.com/wjqburning/signoff-board/blob/v0.2.0/docs/guide.md).
+For instructions on using the sidebar and dashboard in v0.3.0, see the [user guide](guide.md).
 
 ## Product goals
 
@@ -33,7 +33,7 @@ Before adding a required field, form step or MCP parameter, identify the decisio
 
 ## Current implementation
 
-The development [sidebar](../frontend/src/board-sidebar.tsx) groups ten main destinations into four sections and lists pinned views and active favorite projects. In narrow windows it becomes a menu. Search and quick creation stay in the top bar.
+The [sidebar](../frontend/src/board-sidebar.tsx) groups ten main destinations into four sections and lists pinned views and active favorite projects. In narrow windows it becomes a menu. Search and quick creation stay in the top bar.
 
 [Dashboard](../frontend/src/dashboard.tsx) reads the unfiltered queue, agent counts and the five latest task events from [one database snapshot](../src/dashboard.rs). The queue keeps its own project and item type filters. Reports retain the date and project. [Project, task and defect details](../frontend/src/record-page.tsx) share the layout and prompt picker.
 
@@ -104,13 +104,13 @@ Keep the board local-first. Agent clients provide models and chat. Platform tool
 
 ## Simpler agent collaboration
 
-**Items 58–66** apply [Markdown first](#markdown-first) to agent collaboration. The development version includes shorter instructions and [compact reads](guide.md#agent-workflow). Draft checklists, progress counts and GitHub alerts are available. The board also supports [versioned Markdown handoffs](guide.md#write-a-markdown-handoff). Existing tool contracts and confirmation requirements remain in force.
+**Items 58–66** apply [Markdown first](#markdown-first) to agent collaboration. The board includes shorter instructions and [compact reads](guide.md#agent-workflow). Draft checklists, progress counts and GitHub alerts are available. The board also supports [versioned Markdown handoffs](guide.md#write-a-markdown-handoff). Existing tool contracts and confirmation requirements remain in force.
 
 ### Managing work in Markdown
 
 A progress update may be a single sentence. Use a checklist when individual steps help someone resume the work. An agent can post a new update with revised steps without editing the task description or weakening the agreed criteria.
 
-**Checklist example (development version)**　For the [sample update on task #42](guide.md#writing-readable-agent-updates), the board shows “Steps 2/3”. Select **Unfinished only** to see the outstanding keyboard check. After an agent submits an update over MCP, recompute the count from the latest progress for the current claim. Exclude previous updates, comments, quotations and code examples. Omit the count when there is no checklist. The UI derives the count and filtered view from the full progress event and active claim event ID at read time. No separate checklist state is stored.
+**Checklist example**　For the [sample update on task #42](guide.md#writing-readable-agent-updates), the board shows “Steps 2/3”. Select **Unfinished only** to see the outstanding keyboard check. After an agent submits an update over MCP, recompute the count from the latest progress for the current claim. Exclude previous updates, comments, quotations and code examples. Omit the count when there is no checklist. The UI derives the count and filtered view from the full progress event and active claim event ID at read time. No separate checklist state is stored.
 
 - **Editable content.** Toggle only the selected marker in the draft. Preserve indentation, links and surrounding text. Save through the existing editor with its permission, revision and confirmation checks. Show conflicts before overwriting changes.
 - **Submitted records.** Progress events, posted comments and review snapshots remain read-only. To revise a progress checklist, the current claimant submits a new update. A checked list never submits a review or marks a task complete.
