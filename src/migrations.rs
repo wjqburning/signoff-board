@@ -47,6 +47,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("migrations/041-prompts.sql"),
     include_str!("migrations/042-agent-handoffs.sql"),
     include_str!("migrations/043-review-comments.sql"),
+    include_str!("migrations/044-agent-efficiency-prompt.sql"),
 ];
 pub(super) const SCHEMA_VERSION: i64 = MIGRATIONS.len() as i64;
 
@@ -259,6 +260,31 @@ mod tests {
         tx.commit()?;
         db.pragma_update(None, "foreign_keys", true)?;
         Ok(db)
+    }
+
+    #[test]
+    fn efficiency_prompt_upgrade_respects_reserved_global_names() -> Result<()> {
+        let mut db = legacy_database(43)?;
+        db.execute_batch(
+            "INSERT INTO prompts(name,category,tags_json,body,author,archived)
+             VALUES('agent 使用效率分析','自定义','[]','My analysis','Human',1)",
+        )?;
+        apply(&mut db)?;
+        apply(&mut db)?;
+        let count: i64 = db.query_row(
+            "SELECT count(*) FROM prompts WHERE name='Agent 使用效率分析' COLLATE NOCASE",
+            [],
+            |row| row.get(0),
+        )?;
+        assert_eq!(count, 1);
+        assert!(
+            db.prepare(
+                "SELECT 1 FROM prompts WHERE name='agent 使用效率分析' AND body='My analysis'
+             AND author='Human' AND archived=1 AND version=1"
+            )?
+            .exists([])?
+        );
+        Ok(())
     }
 
     #[test]

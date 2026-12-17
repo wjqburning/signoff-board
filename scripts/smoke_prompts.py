@@ -8,7 +8,15 @@ def check_prompts(call, tools):
     for tool in ("list_prompts", "get_prompt", "render_prompt", "list_prompt_versions"):
         assert tools[tool]["_meta"]["ui"]["visibility"] == ["model", "app"]
     starters = call("list_prompts", {})["items"]
-    assert len(starters) == 19 and len({row["category"] for row in starters}) == 7
+    assert len(starters) == 20 and len({row["category"] for row in starters}) == 7
+    analysis, = (row for row in starters if row["name"] == "Agent 使用效率分析")
+    assert analysis["category"] == "报告" and analysis["project_id"] is None
+    prompt = {"prompt_id": analysis["id"], "revision": analysis["revision"]}
+    assert call("render_prompt", prompt)["missing"] == ["分析范围"]
+    scope = "任务 #18 的两轮验收"
+    report = call("render_prompt", {**prompt, "values": {"分析范围": scope}})
+    assert not report["missing"] and scope in report["text"]
+    assert "未知" in report["text"] and "Markdown" in report["text"]
     project = call("ui_create_project", {"name": "Prompt QA"})
     other = call("ui_create_project", {"name": "Other QA"})
     task = call("ui_create_task", {"project_id": project["id"], "title": "Review {{module}}",
