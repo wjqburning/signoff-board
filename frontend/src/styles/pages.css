@@ -270,7 +270,7 @@
 .delivery-record summary { cursor: pointer; }
 .delivery-record :is(ul, ol) { margin: 4px 0; padding-inline-start: 20px; }
 .delivery-record code { white-space: pre-wrap; overflow-wrap: anywhere; user-select: all; }
-.environment-list h4 { margin: 6px 0; }
+.environment-list > summary { margin: 6px 0; font-weight: 600; }
 .environment-row, .environment-row fieldset, .environment-fields {
   display: grid;
   min-inline-size: 0;

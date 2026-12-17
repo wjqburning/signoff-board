@@ -137,6 +137,9 @@ def check_planning(call, tools):
                                 {"draft": {**draft, "title": "Second"}, "depends_on": [1]}]}
         proposal = call("propose_subtasks", request)
         assert call("propose_subtasks", request) == proposal
+        assert call("propose_subtasks", {**request, "agent": " Smoke "}) == proposal
+        call("propose_subtasks", {**request, "agent": "Other"}, error=True)
+        call("propose_subtasks", {**request, "request_id": str(uuid.uuid4())}, error=True)
         proposed = detail()
         assert proposed["proposal"]["id"] == proposal["proposal_id"]
         assert "<strong>Prepare</strong>" in proposed["proposal_html"][0]["description"]
@@ -144,6 +147,7 @@ def check_planning(call, tools):
         assert call("get_task", task)["proposal"]["children"][0]["draft"]["description"] == "**Prepare**"
         assert not detail()["relations"]["children"]
         plan("decide", **proposal, accept=accept)
+        assert call("propose_subtasks", request) == proposal
         assert not detail().get("proposal")
     children = {c["title"]: c["id"] for c in detail()["relations"]["children"]}
     blocked = {"task_id": children["Second"]}

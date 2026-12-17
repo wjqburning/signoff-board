@@ -17,7 +17,8 @@ testBoard(`
   window.registerSignoffBoard = mount => {
     window.start = async card => {
       window.board?.dispose();
-      const batches = [proposal(7), proposal(8)];
+      const batches = [proposal(7), { ...proposal(8), stages: [[1,2,3,4]],
+        tasks: tasks.map(task => ({...task, depends_on: []})) }];
       window.board = mount({
         root:document.querySelector("#root"), draftScope:"batch",
         previousView:{scope:"dashboard", dashboardTab:"queue", dashboardPages:{queue:{page:1,kind:null,project_id:null}},language:"zh-CN"},
@@ -53,6 +54,7 @@ testBoard(`
   const reject = panel.locator(".actions button").last();
   await page.setViewportSize({width:360,height:820});
   await approve.waitFor();
+  await panel.getByText(/普通步骤用 Markdown 清单记录/).waitFor();
   assert.match(await panel.locator(".batch-stage").first().innerText(), /#2 API · #3 Client/);
   assert.equal(await panel.locator(".proposal-text strong").count(), 4);
   await panel.locator("summary").click();
@@ -62,6 +64,7 @@ testBoard(`
   await approve.click();
   await panel.getByText("已创建 4 个任务").waitFor();
   assert.equal(await approve.count(), 0);
+  assert.equal(await panel.getByText(/普通步骤用 Markdown 清单记录/).count(), 0);
   assert.deepEqual(await page.evaluate(()=>window.writes), [
     {kind:"decide_batch",proposal_id:7,request_id:"request-7",accept:true}
   ]);
@@ -77,6 +80,8 @@ testBoard(`
     await page.evaluate(()=>window.stale=false);
     await reject.click();
     await panel.getByText("#8 · Agent").waitFor();
+    assert.equal(await panel.locator(".batch-stage, .dependency-graph").count(), 0);
+    assert.equal(await panel.locator(".proposal-text strong").count(), 4);
     await approve.click();
     await panel.waitFor({state:"detached"});
     assert.equal(await page.locator(".queue-items button").count(), 0);

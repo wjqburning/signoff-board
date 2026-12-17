@@ -407,6 +407,8 @@ async function smoke() {
     await delivery.getByText("Not pushed", {exact:true}).waitFor();
     const note = delivery.locator(".delivery-report");
     await note.getByText("Rollback report · dev", {exact:true}).waitFor();
+    assert.equal(await note.locator(".markdown").count(), 0);
+    await note.locator("summary").click();
     await note.locator(".markdown strong").filter({hasText: "Rolled back locally"}).waitFor();
     assert.equal(await note.getByRole("button").count(), 0);
     assert.equal(await note.locator("code").last().textContent(), base);
@@ -423,7 +425,10 @@ async function smoke() {
     assert.equal(await tests.locator("td").first().textContent(), "UI");
     assert(await tests.evaluate(el => el.parentElement.scrollWidth <= el.parentElement.clientWidth+1));
     assert.equal(await delivery.getByRole("link", {name: "Open MR / PR"}).getAttribute("href"), review);
+    const environments = delivery.locator(".environment-list > summary");
     const target = delivery.locator(".environment-row");
+    assert.equal(await target.count(), 0);
+    await environments.click();
     assert.equal(await target.locator("strong").textContent(), "dev");
     for (const label of ["Pushed", "Not merged", "Deployed"]) await target.getByText(label, {exact:true}).waitFor();
     assert.equal(await target.getByRole("button").count(), 0);
@@ -440,6 +445,7 @@ async function smoke() {
     assert.equal(await button("Approve").count(), 0);
     await show({kind: "review", id: ready.id});
     await wait("Recheck commits, dependencies and target");
+    await environments.click();
     await target.getByText("Baseline unknown", {exact: true}).first().waitFor();
     await target.locator(".environment-history summary").click();
     await target.locator(".environment-history .markdown strong").filter({hasText:"Deployment confirmed"}).waitFor();
@@ -457,6 +463,7 @@ async function smoke() {
     const latestHead = git("-C", featurePath, "rev-parse", "HEAD");
     await button("Check commits and CI").click();
     await wait("New commits since submission");
+    await frame.locator(".latest-verification .environment-list > summary").click();
     await button("Check this delivery").click();
     const snapshot = frame.locator(".latest-verification .git-check");
     await snapshot.getByText("Result commit in history").waitFor();

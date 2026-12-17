@@ -3,7 +3,7 @@ import { GitDeliveryPanel } from "./git-delivery-check";
 import { TaskCommits } from "./task-commits";
 import { useState } from "react";
 import { EnvironmentChips } from "./controls";
-import { errorMessage, isLocalRepository, worktreeApps, type GitAction, type GitSummary, type GitWorktree, type TaskDetail, type Tool, type WorktreeApp } from "./contract";
+import { errorMessage, isLocalRepository, taskReviewLinks, worktreeApps, type GitAction, type GitSummary, type GitWorktree, type TaskDetail, type Tool, type WorktreeApp } from "./contract";
 import { useI18n } from "./i18n";
 
 function GitChangeSummary({ taskId, linkId, tool, pending, shortcuts }: {
@@ -102,9 +102,8 @@ export function TaskGitLinks({ detail, tool, pending, setPending, after, onOpenT
   const [error, setError] = useState("");
   const [removing, setRemoving] = useState<number>();
   const [loading, setLoading] = useState(false);
-  const sourcePR = task.source?.kind === "github_pull_request" || task.source?.kind === "codeup_merge_request" ? task.source.url : null;
-  const review = task.context.pr_url;
-  if (!links.length && !sourcePR && !review && (!project || task.archived_at)) return null;
+  const reviews = taskReviewLinks(task);
+  if (!links.length && !reviews.length && (!project || task.archived_at)) return null;
 
   function reset() {
     setTrees(undefined);
@@ -152,9 +151,8 @@ export function TaskGitLinks({ detail, tool, pending, setPending, after, onOpenT
       {project.default_branch && <span>{t("Release branch")} <code>{project.default_branch}</code></span>}
       <EnvironmentChips project={project} />
     </div>}
-    {(sourcePR || review) && <div className="actions">
-      {sourcePR && <a href={sourcePR} title={sourcePR}>{t(task.source?.kind === "codeup_merge_request" ? "Open Codeup MR" : "Open GitHub PR")}</a>}
-      {review && review !== sourcePR && <a href={review} title={review}>{t("Open MR / PR")}</a>}
+    {reviews.length > 0 && <div className="actions">
+      {reviews.map(({ url, label }) => <a key={url} href={url} title={url}>{t(label)}</a>)}
     </div>}
     {project && local && links.some(link => link.repository === repo) &&
       <WorktreePanel projectId={project.id} taskId={task.id} tool={tool} onOpenTask={onOpenTask} />}

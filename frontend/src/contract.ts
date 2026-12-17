@@ -1,6 +1,6 @@
 import type { LanguagePreference } from "./i18n";
 import type { ColorScheme, ThemePreference } from "./theme";
-import type { TaskContext, TaskSource, SearchView } from "./contracts/tasks";
+import type { Task, TaskContext, TaskSource, SearchView } from "./contracts/tasks";
 export type {
   RenderedHtml, TaskContext, Draft, Task, SearchView, SearchHit, CardChanges, TaskReference, GraphTask,
   TaskGraph, TaskRelations, TaskSummary, Page, ProposedTask, BatchProposal, PlanningAction,
@@ -89,6 +89,15 @@ export function environmentFields(rows: { name: string; branch: string }[]) {
 export const sourceLabels = {
   codex_chat: "Codex chat", github_issue: "GitHub Issue", github_pull_request: "GitHub pull request", codeup_merge_request: "Codeup MR",
 } as const satisfies Record<TaskSource["kind"], string>;
+
+export function taskReviewLinks({ source, context }: Pick<Task, "source" | "context">) {
+  const links: { url: string; label: "Open Codeup MR" | "Open GitHub PR" | "Open MR / PR" }[] = [];
+  if (source?.kind === "github_pull_request" || source?.kind === "codeup_merge_request") {
+    links.push({ url: source.url, label: source.kind === "codeup_merge_request" ? "Open Codeup MR" : "Open GitHub PR" });
+  }
+  if (context.pr_url && context.pr_url !== links[0]?.url) links.push({ url: context.pr_url, label: "Open MR / PR" });
+  return links;
+}
 
 export const contextFields = [
   ["branch", "Branch"],

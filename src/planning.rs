@@ -215,22 +215,66 @@ fn create_plan(
     Ok(ids)
 }
 
+enum ProposalTarget {
+    Parent(i64),
+    Project(Option<i64>),
+}
+
 impl Store {
     pub fn propose_subtasks(&self, input: ProposalInput) -> Result<i64> {
-        let agent = required(input.agent.trim(), "Agent name", 120)?;
-        let request = identifier(&input.request_id)?;
-        let plan = serde_json::to_string(&PlanKind::Subtasks.validate(input.children)?)?;
+        self.submit_proposal(
+            ProposalTarget::Parent(input.task_id),
+            &input.agent,
+            &input.request_id,
+            input.children,
+        )
+    }
+
+    pub fn propose_task_batch(&self, input: batches::TaskBatchInput) -> Result<i64> {
+        self.submit_proposal(
+            ProposalTarget::Project(input.project_id),
+            &input.agent,
+            &input.request_id,
+            input.tasks,
+        )
+    }
+
+    fn submit_proposal(
+        &self,
+        target: ProposalTarget,
+        agent: &str,
+        request_id: &str,
+        tasks: Vec<ProposedTask>,
+    ) -> Result<i64> {
+        let agent = required(agent.trim(), "Agent name", 120)?;
+        let request = identifier(request_id)?;
+        let (scope, tasks, lookup, insert) = match target {
+            ProposalTarget::Parent(id) => (
+                Some(id),
+                PlanKind::Subtasks.validate(tasks)?,
+                "SELECT id, parent_id=?1 AND agent=?2 AND plan_json=?3
+                 FROM subtask_proposals WHERE request_id=?4",
+                "INSERT INTO subtask_proposals(parent_id,agent,plan_json,request_id)
+                 VALUES(?,?,?,?) RETURNING id",
+            ),
+            ProposalTarget::Project(id) => (
+                id,
+                batches::schedule(tasks)?.0,
+                "SELECT id, project_id IS ?1 AND agent=?2 AND plan_json=?3
+                 FROM task_batch_proposals WHERE request_id=?4",
+                "INSERT INTO task_batch_proposals(project_id,agent,plan_json,request_id)
+                 VALUES(?,?,?,?) RETURNING id",
+            ),
+        };
+        let plan = serde_json::to_string(&tasks)?;
         let mut db = self.connect()?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let previous = tx
-            .query_row(
-                "SELECT id, parent_id=?1 AND agent=?2 AND plan_json=?3
-             FROM subtask_proposals WHERE request_id=?4",
-                params![input.task_id, agent, plan, request],
-                |r| Ok((r.get(0)?, r.get::<_, bool>(1)?)),
-            )
-            .optional()?;
-        if let Some((id, same)) = previous {
+        // Replay the normalized request even if its parent or project has since changed.
+        let args = params![scope, agent, plan, request];
+        if let Some((id, same)) = tx
+            .query_row(lookup, args, |r| Ok((r.get(0)?, r.get::<_, bool>(1)?)))
+            .optional()?
+        {
             return if same {
                 Ok(id)
             } else {
@@ -239,20 +283,27 @@ impl Store {
                 ))
             };
         }
-        let task = task_by_id(&tx, input.task_id)?;
-        if matches!(task.status, Status::Done | Status::Canceled)
-            || proposal(&tx, input.task_id)?.is_some()
-        {
-            return Err(Error::Conflict(
-                "Choose an unfinished task without a pending proposal.",
-            ));
+        match target {
+            ProposalTarget::Parent(id) => {
+                let unavailable: bool = tx
+                    .query_row(
+                        "SELECT status IN ('done','canceled') OR EXISTS (
+                            SELECT 1 FROM subtask_proposals WHERE parent_id=?1 AND decision IS NULL
+                         ) FROM tasks WHERE id=?1",
+                        [id],
+                        |row| row.get(0),
+                    )
+                    .optional()?
+                    .ok_or(Error::NotFound(id))?;
+                if unavailable {
+                    return Err(Error::Conflict(
+                        "Choose an unfinished task without a pending proposal.",
+                    ));
+                }
+            }
+            ProposalTarget::Project(id) => batches::check_pending(&tx, id, &plan)?,
         }
-        let id = tx.query_row(
-            "INSERT INTO subtask_proposals(parent_id, agent, request_id, plan_json)
-             VALUES(?,?,?,?) RETURNING id",
-            params![task.id, agent, request, plan],
-            |r| r.get(0),
-        )?;
+        let id = tx.query_row(insert, args, |r| r.get(0))?;
         tx.commit()?;
         Ok(id)
     }

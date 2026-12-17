@@ -113,6 +113,7 @@ export function TaskPlanning({ detail, today, pending, setPending, tool, after, 
   return <>
     {proposal && <section className="detail-section">
       <h3>{t("Subtask proposal")} · {proposal.agent}</h3>
+      <PlanningHint />
       <ol>{proposal.children.map((task, index) => <li key={index}>
         <ProposalItem item={task} html={detail.proposal_html[index]} />
       </li>)}</ol>
@@ -144,6 +145,11 @@ export function TaskPlanning({ detail, today, pending, setPending, tool, after, 
   </>;
 }
 
+function PlanningHint() {
+  const { t } = useI18n();
+  return <p className="muted">{t("Keep shared steps in a Markdown checklist. Create tasks only for separate claims, dependencies or reviews.")}</p>;
+}
+
 function ProposalItem({ item, html }: { item: ProposedTask; html: TaskDetail["proposal_html"][number] }) {
   const { t } = useI18n();
   return <>
@@ -167,13 +173,13 @@ export function BatchReview({ batch, onDecision, pending, onOpenTask }: BatchAct
   const decide = (accept: boolean) => onDecision({
     kind: "decide_batch", proposal_id: batch.id, request_id: batch.request_id, accept,
   });
-  const graph: TaskGraph = {
+  const graph: TaskGraph | null = !decision && stages.length > 1 ? {
     tasks: tasks.map(({ draft, depends_on }, i) => ({
       id: i + 1, title: draft.title, prerequisite_ids: depends_on, status: "ready",
       parent_id: null, blocked: depends_on.length > 0,
     })),
     critical: [], truncated: false,
-  };
+  } : null;
   return <section className="detail-section batch-review">
     <div className="card-meta">
       <strong>#{batch.id} · {agent}</strong>
@@ -181,17 +187,18 @@ export function BatchReview({ batch, onDecision, pending, onOpenTask }: BatchAct
     </div>
     {decision === "rejected" && <p role="status">{t("Batch rejected. No tasks were created.")}</p>}
     {task_ids && <p role="status">{t("Created {count} tasks", { count: task_ids.length })}</p>}
-    {!decision && <>
+    {!decision && <PlanningHint />}
+    {graph && <>
       <h3>{t("Execution order")}</h3>
       <p className="muted">{t("Tasks in the same stage can run in parallel. Numbers refer to this proposal.")}</p>
       {stages.map((positions, index) => <div className="batch-stage" key={index}>
         <strong>{t("Stage {number}", { number: index + 1 })}</strong>
         <span>{positions.map(p => "#" + p + " " + tasks[p - 1].draft.title).join(" · ")}</span>
       </div>)}
-      {stages.length > 1 && <details className="dependency-graph">
+      <details className="dependency-graph">
         <summary>{t("Task dependency graph")}</summary>
         <Diagram graph={graph} stages={stages} kind="dependencies" onOpenTask={id => list.current?.children.item(id - 1)?.scrollIntoView({ block: "center" })} />
-      </details>}
+      </details>
     </>}
     <ol ref={list}>{tasks.map((task, index) => <li key={index}>
       {task_ids && <button type="button" className="compact-button" disabled={pending}

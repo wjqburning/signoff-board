@@ -1,8 +1,8 @@
 import { GitDeliveryPanel } from "./git-delivery-check";
-import { useState } from "react";
+import { useState, type ReactNode } from "react";
 import { Choice, Markdown, Time } from "./controls";
 import { ciLabels } from "./contracts/delivery";
-import { projectEnvironments, errorMessage, type ReportRecord, type RoundAudit, type EnvironmentRecord, type EnvironmentObservation, type EnvironmentState, type Event, type GitDelivery, type TaskDetail, type Tool } from "./contract";
+import { projectEnvironments, taskReviewLinks, errorMessage, type ReportRecord, type RoundAudit, type EnvironmentRecord, type EnvironmentObservation, type EnvironmentState, type Event, type GitDelivery, type TaskDetail, type Tool } from "./contract";
 import { useI18n, type Message } from "./i18n";
 
 const pushLabels = {
@@ -81,6 +81,17 @@ const reportLabels = {
   rollback: "Rollback report", dependencies: "Dependency check",
 } as const satisfies Record<ReportRecord["report"]["kind"], Message>;
 
+// Keep an opened editor mounted when collapsed so its draft and revision survive.
+function DeliveryDetails({ className, summary, children }: {
+  className: string; summary: ReactNode; children: ReactNode;
+}) {
+  const [seen, setSeen] = useState(false);
+  return <details className={className} onToggle={event => { if (event.currentTarget.open) setSeen(true); }}>
+    <summary>{summary}</summary>
+    {seen && children}
+  </details>;
+}
+
 function DeliveryReports({ event, linkId }: { event: Event; linkId: number }) {
   const { t } = useI18n();
   const records = event.delivery_reports?.filter(entry => entry.report.link_id === linkId).reverse();
@@ -95,17 +106,16 @@ function DeliveryReports({ event, linkId }: { event: Event; linkId: number }) {
     </div>)}
     {records?.length ? <>
       <span className="muted">{t("Agent reports · deployment status tracked separately")}</span>
-      {records.map(({report, actor, created_at, target_branch, target_base_sha}, index) =>
-        <details className="delivery-report" key={report.request_id} open={index === 0}>
-          <summary>
-            <strong>{t(reportLabels[report.kind])} · {report.environment ?? t("Entire branch")}</strong>
-            <span className="muted"> · {actor} · <Time timestamp={created_at} /></span>
-          </summary>
+      {records.map(({report, actor, created_at, target_branch, target_base_sha}) =>
+        <DeliveryDetails className="delivery-report" key={report.request_id} summary={<>
+          <strong>{t(reportLabels[report.kind])} · {report.environment ?? t("Entire branch")}</strong>
+          <span className="muted"> · {actor} · <Time timestamp={created_at} /></span>
+        </>}>
           <Markdown html={report.markdown} />
           {report.rollback_sha && <div>{t("Revert commit")} <code>{report.rollback_sha}</code></div>}
           {report.environment && <div className="muted">{t("Target at reporting time")} · {target_branch && <code>{target_branch} </code>}
             {target_base_sha ? <code>{target_base_sha}</code> : t("Baseline unknown")}</div>}
-        </details>)}
+        </DeliveryDetails>)}
     </> : null}
   </section>;
 }
@@ -125,19 +135,21 @@ export function DeliveryRecords({ event, deliveries, editor, taskId, tool }: {
         {item.review_url && <a href={item.review_url} title={item.review_url}>{t("Open MR / PR")}</a>}
       </div>
       {item.suggested_target && <span>{t("Suggested target")} <code>{item.suggested_target}</code></span>}
-      <span>{t("Base SHA")} <code>{item.base_sha}</code></span>
-      <span>{t("Result SHA")} <code>{item.result_sha}</code></span>
-      {item.feature_commits.length ? <details>
-        <summary>{t("Feature commits")} · {item.feature_commits.length}</summary>
-        <ol>{item.feature_commits.map(sha => <li key={sha}><code>{sha}</code></li>)}</ol>
-      </details> : <span className="muted">{t("No feature commits reported")}</span>}
-      {([["Dependencies", notes?.[item.link_id].dependencies, "No dependencies reported"],
-        ["Outstanding issues", notes?.[item.link_id].outstanding_issues, "No outstanding issues reported"]] as const)
-        .map(([label, entries, empty]) => entries?.length
-          ? <div key={label}><strong>{t(label)}</strong>
-              <ul>{entries.map((note, index) => <li key={index}><Markdown html={note} /></li>)}</ul>
-            </div>
-          : <span key={label} className="muted">{t(empty)}</span>)}
+      <details>
+        <summary>{t("Result SHA")} <code title={item.result_sha}>{item.result_sha.slice(0, 10)}</code>
+          {" · "}{item.feature_commits.length ? t("Feature commits") + " · " + item.feature_commits.length
+            : t("No feature commits reported")}</summary>
+        <div>{t("Base SHA")} <code>{item.base_sha}</code></div>
+        <div>{t("Result SHA")} <code>{item.result_sha}</code></div>
+        {item.feature_commits.length > 0 &&
+          <ol>{item.feature_commits.map(sha => <li key={sha}><code>{sha}</code></li>)}</ol>}
+      </details>
+      {([["Dependencies", notes?.[item.link_id]?.dependencies],
+        ["Outstanding issues", notes?.[item.link_id]?.outstanding_issues]] as const)
+        .map(([label, entries]) => entries?.length ?
+          <div key={label}><strong>{t(label)}</strong>
+            <ul>{entries.map((note, index) => <li key={index}><Markdown html={note} /></li>)}</ul>
+          </div> : null)}
       <DeliveryReports event={event} linkId={item.link_id} />
       <RoundEvidence item={item} verificationId={verificationId} taskId={taskId} tool={tool} />
       <EnvironmentRows verificationId={verificationId} item={item} editor={editor}
@@ -157,16 +169,17 @@ function EnvironmentRows({ verificationId, item, records, editor, observations }
   const targets = new Map(linked && project ? projectEnvironments(project).map(row => [row.name, row.branch]) : []);
   const saved = new Map(records.map(record => [record.environment, record]));
   const names = new Set([...targets.keys(), ...saved.keys()]);
-  if (!names.size) return linked ? <span className="muted">{t("Configure target environments in the project to track delivery.")}</span> : null;
-  return <section className="environment-list">
-    <h4>{t("Delivery by environment")}</h4>
+  if (!names.size) return null;
+  return <DeliveryDetails className="environment-list" summary={
+    <>{t("Delivery by environment")} · {t("{count} of {total} recorded", { count: saved.size, total: names.size })}</>
+  }>
     {editor && project && targets.size > 0 && <GitDeliveryPanel key={JSON.stringify([project.updated_at, verificationId, records])}
       taskId={editor.detail.task.id} linkId={item.link_id} verificationId={verificationId} tool={editor.tool} pending={editor.pending} />}
     {Array.from(names, environment => <EnvironmentRow key={environment} environment={environment}
       observations={observations?.filter(entry => entry.update.environment === environment)}
       record={saved.get(environment)} verificationId={verificationId} item={item}
       defaultBranch={targets.get(environment) || null} editor={targets.has(environment) ? editor : undefined} />)}
-  </section>;
+  </DeliveryDetails>;
 }
 
 function StatusChoice<K extends string>({ label, labels, value, onChange }: {
@@ -210,6 +223,9 @@ function EnvironmentRow({ environment, record, verificationId, item, editor, obs
   const revision = record?.revision ?? 0;
   const stale = draft && draft.revision !== revision;
   const state = draft?.state;
+  const reviewLinks = editor && state && !state.review_url && state.source_branch === item.source_branch
+    ? item.review_url ? [item.review_url] : taskReviewLinks(editor.detail.task).map(link => link.url)
+    : [];
 
   function edit() {
     setError("");
@@ -272,6 +288,12 @@ function EnvironmentRow({ environment, record, verificationId, item, editor, obs
           onChange={event => change({ target_base_sha: event.target.value.trim() || null })} /></label>
         <label className="field">{t("MR / PR URL (optional)")}<input type="url" value={state.review_url ?? ""}
           onChange={event => change({ review_url: event.target.value || null })} /></label>
+        {reviewLinks.map(url => <div className="actions" key={url}>
+          <button type="button" className="compact-button" onClick={() => change({ review_url: url })}>
+            {t(item.review_url ? "Use this round’s MR / PR" : "Use task MR / PR")}
+          </button>
+          <a href={url}>{url}</a>
+        </div>)}
         <div className="environment-fields">
           <StatusChoice label="Push status" labels={pushLabels} value={state.push_status}
             onChange={push_status => change({ push_status })} />
@@ -287,8 +309,8 @@ function EnvironmentRow({ environment, record, verificationId, item, editor, obs
         {stale && <span role="alert">{t("Environment delivery changed. Refresh before saving.")}</span>}
         <div className="actions">
           <button type="button" onClick={() => { setDraft(undefined); setError(""); }}>{t("Cancel")}</button>
-          {stale ? <button type="button" onClick={edit}>{t("Reload record")}</button>
-            : <button type="submit" className="primary">{t("Save delivery")}</button>}
+          {stale ? <button key="reload" type="button" onClick={edit}>{t("Reload record")}</button>
+            : <button key="save" type="submit" className="primary">{t("Save delivery")}</button>}
         </div>
       </fieldset>
     </form>}

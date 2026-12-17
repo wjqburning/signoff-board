@@ -1,6 +1,8 @@
 use super::{PlanKind, ProposedTask, create_plan};
-use crate::{Error, Result, Store, identifier, required};
-use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
+use crate::{Error, Result, Store};
+#[cfg(any(feature = "desktop", feature = "mcp", test))]
+use crate::{identifier, required};
+use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
 
 #[derive(Deserialize)]
@@ -29,7 +31,7 @@ pub struct TaskBatch {
 }
 
 // Keep the agent's original positions stable across the preview, edges and receipt.
-fn schedule(items: Vec<ProposedTask>) -> Result<(Vec<ProposedTask>, Vec<Vec<usize>>)> {
+pub(super) fn schedule(items: Vec<ProposedTask>) -> Result<(Vec<ProposedTask>, Vec<Vec<usize>>)> {
     let tasks = PlanKind::Batch.validate(items)?;
     let mut done = vec![false; tasks.len()];
     let mut stages = Vec::new();
@@ -66,53 +68,23 @@ fn active_project(db: &Connection, project: Option<i64>) -> Result<()> {
     Ok(())
 }
 
-impl Store {
-    pub fn propose_task_batch(&self, input: TaskBatchInput) -> Result<i64> {
-        let request = identifier(&input.request_id)?;
-        let agent = required(input.agent.trim(), "Agent name", 120)?;
-        let (tasks, _) = schedule(input.tasks)?;
-        let plan = serde_json::to_string(&tasks)?;
-        let mut db = self.connect()?;
-        let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        if let Some((id, same)) = tx
-            .query_row(
-                "SELECT id, agent=?2 AND project_id IS ?3 AND plan_json=?4
-             FROM task_batch_proposals WHERE request_id=?1",
-                params![request, agent, input.project_id, plan],
-                |r| Ok((r.get(0)?, r.get::<_, bool>(1)?)),
-            )
-            .optional()?
-        {
-            return if same {
-                Ok(id)
-            } else {
-                Err(Error::Conflict(
-                    "Request ID already used for another proposal.",
-                ))
-            };
-        }
-        active_project(&tx, input.project_id)?;
-        if tx
-            .prepare(
-                "SELECT 1 FROM task_batch_proposals
+pub(super) fn check_pending(db: &Connection, project: Option<i64>, plan: &str) -> Result<()> {
+    active_project(db, project)?;
+    if db
+        .prepare(
+            "SELECT 1 FROM task_batch_proposals
              WHERE decision IS NULL AND project_id IS ?1 AND plan_json=?2",
-            )?
-            .exists(params![input.project_id, plan])?
-        {
-            return Err(Error::Conflict(
-                "An identical task batch is already pending.",
-            ));
-        }
-        let id = tx.query_row(
-            "INSERT INTO task_batch_proposals(request_id,agent,project_id,plan_json)
-             VALUES(?,?,?,?) RETURNING id",
-            params![request, agent, input.project_id, plan],
-            |r| r.get(0),
-        )?;
-        tx.commit()?;
-        Ok(id)
+        )?
+        .exists(params![project, plan])?
+    {
+        return Err(Error::Conflict(
+            "An identical task batch is already pending.",
+        ));
     }
+    Ok(())
+}
 
+impl Store {
     pub fn task_batch(&self, id: i64) -> Result<TaskBatch> {
         read(&self.connect()?, id)
     }
