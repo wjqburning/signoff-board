@@ -5,6 +5,8 @@ use super::{
     dashboard, delivery, eligible_retest, git_links, history, planning, read_project, source, tags,
     task_relations, verification,
 };
+#[cfg(feature = "mcp")]
+use crate::agents::changes::{ChangeCursor, TaskChanges};
 use rusqlite::{Connection, OptionalExtension, params};
 
 impl Store {
@@ -21,10 +23,36 @@ impl Store {
     ) -> Result<TaskDetail> {
         let mut connection = self.connect()?;
         let tx = connection.transaction()?;
-        let task = task_by_id(&tx, id)?;
-        let active_claim_event_id = active_claim_event_id(&tx, id)?;
+        Self::read_detail(&tx, id, before_event_id, activity_pages, verification_pages)
+    }
+
+    #[cfg(feature = "mcp")]
+    pub fn agent_detail(&self, id: i64) -> Result<impl serde::Serialize> {
+        #[derive(serde::Serialize)]
+        struct AgentDetail {
+            #[serde(flatten)]
+            detail: TaskDetail,
+            change_cursor: ChangeCursor,
+        }
+        let mut connection = self.connect()?;
+        let tx = connection.transaction()?;
+        Ok(AgentDetail {
+            detail: Self::read_detail(&tx, id, None, 1, 0)?,
+            change_cursor: ChangeCursor::read(self, &tx, id, None)?.0,
+        })
+    }
+
+    fn read_detail(
+        tx: &Connection,
+        id: i64,
+        before_event_id: Option<i64>,
+        activity_pages: u16,
+        verification_pages: u16,
+    ) -> Result<TaskDetail> {
+        let task = task_by_id(tx, id)?;
+        let active_claim_event_id = active_claim_event_id(tx, id)?;
         let events = event_page(
-            &tx,
+            tx,
             id,
             before_event_id,
             None,
@@ -32,30 +60,30 @@ impl Store {
         )?;
         // Older pages cannot establish what happened most recently.
         let first_page = before_event_id.is_none().then_some(&events);
-        let latest = LatestEvents::read(&tx, &task, first_page)?;
+        let latest = LatestEvents::read(tx, &task, first_page)?;
         let mut latest_verification = latest.verification;
         let latest_return = latest.returned;
         let earlier_progress = latest.progress.filter(|_| {
             first_page.is_some() && matches!(task.status, Status::InProgress | Status::Ready)
         });
-        let return_items = verification::return_items(&tx, id, latest_return.as_ref())?;
+        let return_items = verification::return_items(tx, id, latest_return.as_ref())?;
         let comparison = comparison::compare(
-            &tx,
+            tx,
             id,
             latest_verification.as_ref(),
             latest_return.as_ref().filter(|_| !return_items.is_empty()),
         )?;
         let can_close_defect = task.status == Status::InReview
-            && eligible_retest(&tx, id, latest_verification.as_ref())?.is_some();
+            && eligible_retest(tx, id, latest_verification.as_ref())?.is_some();
         if let Some(event) = &mut latest_verification {
-            event.delivery_reminders = delivery::reports::reminders(&tx, &task, event)?;
+            event.delivery_reminders = delivery::reports::reminders(tx, &task, event)?;
         }
         let earlier_verifications = latest_verification
             .as_ref()
             .filter(|_| verification_pages > 0)
             .map(|event| {
                 event_page(
-                    &tx,
+                    tx,
                     id,
                     Some(event.id),
                     Some("agent_verification"),
@@ -63,19 +91,25 @@ impl Store {
                 )
             })
             .transpose()?;
-        let comments = comments::page(&tx, id, None)?;
+        let comments = comments::page(tx, id, None)?;
+        let comments_since_verification = latest_verification
+            .as_ref()
+            .and_then(|event| event.verification_brief.as_ref()?.last_comment_id)
+            .map(|after| comments::count_since(tx, id, &comments, after))
+            .transpose()?;
         Ok(TaskDetail {
-            handoff_summary: comments::latest_handoff(&tx, &task, Some(&comments))?,
-            agent_activity: dashboard::activities(&tx, &[id])?.remove(&id),
-            git_links: git_links::list(&tx, id)?,
+            comments_since_verification,
+            handoff_summary: comments::latest_handoff(tx, &task, Some(&comments))?,
+            agent_activity: dashboard::activities(tx, &[id])?.remove(&id),
+            git_links: git_links::list(tx, id)?,
             comments,
-            recurrence: planning::recurrence::for_task(&tx, id)?,
-            proposal: planning::proposal(&tx, id)?,
-            attachments: attachments::list(&tx, Some(id), task.defect_id)?,
+            recurrence: planning::recurrence::for_task(tx, id)?,
+            proposal: planning::proposal(tx, id)?,
+            attachments: attachments::list(tx, Some(id), task.defect_id)?,
             active_claim_event_id,
-            requirements_change: history::latest_change(&tx, active_claim_event_id)?,
+            requirements_change: history::latest_change(tx, active_claim_event_id)?,
             task,
-            relations: task_relations(&tx, id)?,
+            relations: task_relations(tx, id)?,
             events,
             earlier_progress,
             latest_verification,
@@ -90,9 +124,15 @@ impl Store {
 
     /// Read the current verification context without serializing the entire activity feed.
     #[cfg(feature = "mcp")]
-    pub fn verification_context(&self, id: i64) -> Result<impl serde::Serialize> {
+    pub fn verification_context(
+        &self,
+        id: i64,
+        since: Option<ChangeCursor>,
+    ) -> Result<impl serde::Serialize> {
         #[derive(serde::Serialize)]
         struct Context {
+            #[serde(skip_serializing_if = "Option::is_none")]
+            changes: Option<TaskChanges>,
             task: Task,
             relations: crate::TaskRelations,
             git_links: Vec<crate::GitLink>,
@@ -141,6 +181,9 @@ impl Store {
             })
             .transpose()?;
         Ok(Context {
+            changes: since
+                .map(|cursor| cursor.changes(self, &tx, id))
+                .transpose()?,
             task,
             relations: task_relations(&tx, id)?,
             git_links: git_links::list(&tx, id)?,

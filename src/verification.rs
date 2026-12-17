@@ -295,18 +295,35 @@ impl Verification {
         Ok(())
     }
 
-    pub(super) fn validate_context(&self, db: &rusqlite::Connection, task_id: i64) -> Result<()> {
-        if !self.responses.is_empty() {
-            let feedback = crate::latest_event_of_kind(db, task_id, "returned")?;
-            let items = return_items(db, task_id, feedback.as_ref())?;
-            if self.responses.iter().any(|r| {
-                Some(r.return_id) != feedback.as_ref().map(|e| e.id) || r.item > items.len()
-            }) {
+    pub(super) fn unanswered_items(
+        &self,
+        db: &rusqlite::Connection,
+        task_id: i64,
+    ) -> Result<Vec<usize>> {
+        let feedback = crate::latest_event_of_kind(db, task_id, "returned")?;
+        let item_count = return_items(db, task_id, feedback.as_ref())?.len();
+        let return_id = feedback.map(|event| event.id);
+        let mut answered = vec![false; item_count];
+        for response in &self.responses {
+            if Some(response.return_id) != return_id || !(1..=item_count).contains(&response.item) {
                 return Err(Error::Conflict(
                     "Read get_task and respond to the current return_items.",
                 ));
             }
+            answered[response.item - 1] = true;
         }
+        Ok(answered
+            .into_iter()
+            .enumerate()
+            .filter_map(|(index, replied)| (!replied).then_some(index + 1))
+            .collect())
+    }
+
+    pub(super) fn validate_defect_retest(
+        &self,
+        db: &rusqlite::Connection,
+        task_id: i64,
+    ) -> Result<()> {
         if let Some(retest) = &self.defect_retest
             && !retest.is_current(db, task_id)?
         {

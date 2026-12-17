@@ -123,7 +123,7 @@ fn common_reads() -> Result<()> {
     measure("list_tasks", || {
         store.list_board_tasks(Status::Ready, None, &Default::default(), false)
     })?;
-    measure("get_task", || store.detail(id, None))?;
+    measure("get_task", || store.agent_detail(id))?;
     measure("resume full", || resume(None))?;
     measure("resume unchanged", || resume(Some(since.into())))?;
     measure("changes unchanged", || {
@@ -132,8 +132,10 @@ fn common_reads() -> Result<()> {
     store.verify(id, &claim, &uuid(), serde_json::from_value(serde_json::json!({
         "summary":"Export passed", "checks":[{"criterion":1,"passed":true,"evidence":"Matched the expected header"}]
     }))?)?;
-    measure("get_task review", || store.detail(id, None))?;
-    measure("get_task compact review", || store.verification_context(id))?;
+    measure("get_task review", || store.agent_detail(id))?;
+    measure("get_task compact review", || {
+        store.verification_context(id, None)
+    })?;
     measure("changes after verification", || {
         store.check_task_changes(id, cursor.clone())
     })?;
@@ -210,7 +212,7 @@ fn compact_reports_preserve_notices_and_multiline_review() -> Result<()> {
         updated.latest_verification_id,
         review.latest_verification_id
     );
-    let compact = to_value(store.verification_context(id)?)?;
+    let compact = to_value(store.verification_context(id, None)?)?;
     assert_eq!(
         compact["latest_verification"]["verification_criteria"],
         json!(criteria)

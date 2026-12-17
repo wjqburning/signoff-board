@@ -7,7 +7,11 @@ use rusqlite::{Connection, OptionalExtension, TransactionBehavior, params};
 
 enum AgentUpdate<'a> {
     Progress(&'a str, ProgressState),
-    Verification(&'a mut Verification, Option<i64>),
+    Verification {
+        report: &'a Verification,
+        requirements_change_id: Option<i64>,
+        since: Option<&'a ChangeCursor>,
+    },
 }
 
 impl Store {
@@ -22,6 +26,18 @@ impl Store {
         claim_id: &str,
         launch_id: Option<&str>,
     ) -> Result<Task> {
+        self.claim_with_receipt(id, agent, claim_id, launch_id, None)
+            .map(|(task, _)| task)
+    }
+
+    pub fn claim_with_receipt(
+        &self,
+        id: i64,
+        agent: &str,
+        claim_id: &str,
+        launch_id: Option<&str>,
+        expected_revision: Option<i64>,
+    ) -> Result<(Task, i64)> {
         let agent = required(agent.trim(), "Agent name", 120)?;
         let claim_id = identifier(claim_id)?;
         let mut connection = self.connect()?;
@@ -35,9 +51,14 @@ impl Store {
             request_id: Some(&claim_id),
             claim_id: Some(&claim_id),
         };
-        if replay(&tx, id, &entry)? {
+        if let Some((_, event_id)) = replayed_event(&tx, Some(id), &entry)? {
             require_claim(&tx, &current, &claim_id)?;
-            return Ok(current);
+            return Ok((current, event_id));
+        }
+        if expected_revision.is_some_and(|revision| revision != current.edit_revision) {
+            return Err(Error::Conflict(
+                "Task changed. Read get_task again before claiming.",
+            ));
         }
         if current.status != Status::Ready {
             return Err(Error::Conflict("This task is already claimed or closed."));
@@ -69,10 +90,10 @@ impl Store {
         )?;
         let snapshot = serde_json::to_string(&TaskDraft::from(&current))?;
         entry.data = Some(&snapshot);
-        insert_event(&tx, id, entry)?;
+        let event_id = insert_event(&tx, id, entry)?;
         let task = task_by_id(&tx, id)?;
         tx.commit()?;
-        Ok(task)
+        Ok((task, event_id))
     }
 
     pub fn progress(&self, id: i64, claim_id: &str, request_id: &str, note: &str) -> Result<Task> {
@@ -104,7 +125,7 @@ impl Store {
         let note = required(note, "Progress note", 8_000)?;
         let mut connection = self.connect()?;
         let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let task = Self::agent_write_in(
+        let (task, _) = self.agent_write_in(
             &tx,
             id,
             claim_id,
@@ -144,49 +165,77 @@ impl Store {
         id: i64,
         claim_id: &str,
         request_id: &str,
-        mut verification: Verification,
+        verification: Verification,
         requirements_change_id: Option<i64>,
     ) -> Result<Task> {
+        self.verify_with_receipt(
+            id,
+            claim_id,
+            request_id,
+            verification,
+            requirements_change_id,
+            None,
+        )
+        .map(|receipt| receipt.task)
+    }
+
+    pub fn verify_with_receipt(
+        &self,
+        id: i64,
+        claim_id: &str,
+        request_id: &str,
+        mut verification: Verification,
+        requirements_change_id: Option<i64>,
+        since: Option<ChangeCursor>,
+    ) -> Result<crate::VerificationReceipt> {
+        verification.normalize()?;
         let mut connection = self.connect()?;
         let tx = connection.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        let task = Self::agent_write_in(
+        let (task, verification_id) = self.agent_write_in(
             &tx,
             id,
             claim_id,
             request_id,
-            AgentUpdate::Verification(&mut verification, requirements_change_id),
+            AgentUpdate::Verification {
+                report: &verification,
+                requirements_change_id,
+                since: since.as_ref(),
+            },
         )?;
+        let unanswered_items = verification.unanswered_items(&tx, id)?;
         tx.commit()?;
-        Ok(task)
+        Ok(crate::VerificationReceipt {
+            task,
+            verification_id,
+            unanswered_items,
+        })
     }
 
     fn agent_write_in(
+        &self,
         tx: &rusqlite::Transaction<'_>,
         id: i64,
         claim_id: &str,
         request_id: &str,
-        mut update: AgentUpdate<'_>,
-    ) -> Result<Task> {
+        update: AgentUpdate<'_>,
+    ) -> Result<(Task, i64)> {
         let claim_id = identifier(claim_id)?;
         let request_id = identifier(request_id)?;
         let current = task_by_id(tx, id)?;
         let agent = require_claim(tx, &current, &claim_id)?;
-        if let AgentUpdate::Verification(verification, _) = &mut update {
-            verification.normalize()?;
-        }
-        let (kind, note, data) = match &update {
+        let (kind, note, data) = match update {
             // Ordinary progress has always had a NULL payload. Keep retries byte-stable.
             AgentUpdate::Progress(note, state) => (
                 "progress",
-                *note,
-                (*state != ProgressState::Running)
-                    .then(|| serde_json::to_string(state))
+                note,
+                (state != ProgressState::Running)
+                    .then(|| serde_json::to_string(&state))
                     .transpose()?,
             ),
-            AgentUpdate::Verification(verification, _) => (
+            AgentUpdate::Verification { report, .. } => (
                 "agent_verification",
-                verification.summary.as_str(),
-                Some(serde_json::to_string(verification)?),
+                report.summary.as_str(),
+                Some(serde_json::to_string(report)?),
             ),
         };
         let entry = Entry {
@@ -197,26 +246,35 @@ impl Store {
             request_id: Some(&request_id),
             claim_id: Some(&claim_id),
         };
-        if replay(tx, id, &entry)? {
-            return Ok(current);
+        if let Some((_, event_id)) = replayed_event(tx, Some(id), &entry)? {
+            return Ok((current, event_id));
         }
         if current.status != Status::InProgress {
             return Err(Error::Conflict("This task is not in progress."));
         }
-        if let AgentUpdate::Verification(result, change_id) = &update {
+        if let AgentUpdate::Verification {
+            report,
+            requirements_change_id,
+            since,
+        } = update
+        {
             let latest = history::latest_change(tx, active_claim_event_id(tx, id)?)?;
-            if latest.map(|change| change.id) != *change_id {
+            if latest.map(|change| change.id) != requirements_change_id {
                 return Err(Error::Conflict(
                     "Requirements changed. Read get_task again, recheck all criteria, and pass requirements_change.id as requirements_change_id.",
                 ));
             }
-            result.validate_criteria(current.criteria.len())?;
-            result.validate_context(tx, id)?;
-            delivery::check_links(tx, &current, &result.deliveries)?;
+            // A successful replay still refers to the original round, even after new comments.
+            if let Some(cursor) = since {
+                cursor.ensure_comments_current(self, tx, id)?;
+            }
+            report.validate_criteria(current.criteria.len())?;
+            report.validate_defect_retest(tx, id)?;
+            delivery::check_links(tx, &current, &report.deliveries)?;
         }
         let event_id = insert_event(tx, id, entry)?;
-        if let AgentUpdate::Verification(result, _) = update {
-            let status = if result.passed() {
+        if let AgentUpdate::Verification { report, .. } = update {
+            let status = if report.passed() {
                 Status::InReview
             } else {
                 Status::InProgress
@@ -231,7 +289,7 @@ impl Store {
                 [id],
             )?;
         }
-        task_by_id(tx, id)
+        Ok((task_by_id(tx, id)?, event_id))
     }
 }
 
@@ -296,18 +354,15 @@ pub(super) fn require_claim<'a>(
     }
 }
 
-fn replay(connection: &Connection, task_id: i64, entry: &Entry<'_>) -> Result<bool> {
-    Ok(replayed_task(connection, Some(task_id), entry)?.is_some())
-}
-
-pub(super) fn replayed_task(
+// An older failed round can be retried after another round on the same claim.
+pub(super) fn replayed_event(
     connection: &Connection,
     task_id: Option<i64>,
     entry: &Entry<'_>,
-) -> Result<Option<i64>> {
+) -> Result<Option<(i64, i64)>> {
     let prior = connection
         .query_row(
-            "SELECT task_id, (?2 IS NULL OR task_id = ?2) AND kind = ?3 AND actor = ?4 AND note = ?5
+            "SELECT task_id, id, (?2 IS NULL OR task_id = ?2) AND kind = ?3 AND actor = ?4 AND note = ?5
              -- Claim snapshots describe the server state at first execution, never the retry payload.
              AND (kind = 'claimed' OR data_json IS ?6) AND claim_id IS ?7
          FROM task_events WHERE request_id = ?1",
@@ -320,7 +375,7 @@ pub(super) fn replayed_task(
                 entry.data,
                 entry.claim_id
             ],
-            |row| Ok((row.get(0)?, row.get::<_, bool>(1)?)),
+            |row| Ok(((row.get(0)?, row.get(1)?), row.get::<_, bool>(2)?)),
         )
         .optional()?;
     match prior {

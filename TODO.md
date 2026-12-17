@@ -4,6 +4,18 @@
 
 **[Markdown first](docs/design.md#markdown-first)** applies to every item on this roadmap. People decide scope, risk and acceptance. Agents maintain working notes and evidence through MCP. The board checks state transitions and keeps the history. Manual workflows remain available. Detailed code review stays in an external IDE.
 
+## 67–73 · Agent experience
+
+The macOS build, Rust and frontend tests, MCP end-to-end checks and FreeHand 0.1.5 replay passed. An isolated v42 backup was restored and upgraded to v43. All 28 tables retained their data. Check live cards and the full board after restarting the hosts.
+
+- [x] 67 **P0 · Check changes before submission**　Include new comments, requirement edits and assignment changes in compact rechecks. Preserve paging and expiry errors. Check for later comments in the write transaction when a cursor is supplied.
+- [x] 68 **P0 · Review comments**　Show comments added after the current submission on the review card. Keep the decision with the reviewer.
+- [x] 69 **P1 · Compact receipts**　Offer concise claim and verification results with identifiers, state and next steps. Preserve full responses and retry checks.
+- [x] 70 **P1 · Initial change cursor**　Start tracking changes from the first task read without another context request.
+- [x] 71 **P1 · Return feedback**　Identify unanswered items on submission. Leave sign-off to people.
+- [x] 72 **P2 · Evidence readability**　Encourage shared evidence and indicate when more content is below the visible area.
+- [x] 73 **P2 · Smaller tool catalog**　Omit presentation metadata for ordinary clients. Preserve app icons and permission boundaries.
+
 ## Review of items 37–66 · 2026-12-16
 
 - [x] Reuse comments and rendered text for handoffs. Share Markdown checklist rules.
@@ -42,7 +54,7 @@ The [design proposal](docs/design.md#simpler-agent-collaboration) borrows FreeHa
 
 ### Markdown implementation plan
 
-Item 61 was implemented in seven steps in the development branch. Items 61.1–61.6 reuse `pulldown-cmark` without new dependencies. Item 61.7 adds Mermaid for diagram rendering. See [Markdown implementation choices](docs/design.md#markdown-implementation-choices) for acceptance checks.
+Item 61 was implemented in nine steps in the development branch. Items 61.1–61.6 reuse `pulldown-cmark` without new dependencies. Item 61.7 adds Mermaid for diagram rendering. See [Markdown implementation choices](docs/design.md#markdown-implementation-choices) for acceptance checks.
 
 1. **61.1 Done · Interactive checklists** — Support keyboard and pointer input in editable drafts. Change only the selected marker. Test permissions, revision conflicts and duplicate saves. Leave submitted progress, comments and review snapshots read-only.
 2. **61.2 Done · Nested lists and progress** — Count steps and filter unfinished items in the latest progress for the current claim. Exclude history, quotations and code examples.
@@ -51,8 +63,10 @@ Item 61 was implemented in seven steps in the development branch. Items 61.1–6
 5. **61.5 Done · Footnotes** — Follow evidence references and return within the same record.
 6. **61.6 Done · Record and attachment references** — Support tasks, defects and attachments. Check how inaccessible targets appear.
 7. **61.7 Done · Mermaid diagrams** — Render flowcharts, sequence diagrams and state diagrams offline in the desktop app and MCP conversation cards. Let readers view and copy the source. Explain syntax errors and preserve the original text. See the [flowchart example](docs/guide.md#mermaid-example).
+8. **61.8 Done · Interactive tables** — Sort columns, filter rows and reset each table independently while preserving the source.
+9. **61.9 Done · Markdown comparisons** — Compare task and defect edits, task snapshots and prompt versions line by line. See the [usage guide](docs/guide.md#tables-and-source-comparisons).
 
-Evaluate table sorting and filtering and Markdown version comparisons as needed in phase two. Defer a WYSIWYG editor.
+Keep source editing and preview. A WYSIWYG editor remains deferred.
 
 ## Implemented · 50–57 · Workspace and navigation
 

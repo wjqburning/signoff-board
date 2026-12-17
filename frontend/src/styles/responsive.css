@@ -302,7 +302,7 @@
 .conversation-card .lane-cards { max-height: 460px; overflow: auto; padding: 4px; }
 .conversation-card > .links > .actions { margin-block-start: 4px; }
 .conversation-card .project-open { width: 100%; }
-.conversation-card .verification { max-height: 300px; overflow: auto; }
+.conversation-card .review-evidence[data-expanded="false"] { max-height: 300px; overflow: auto; }
 .conversation-card .review-form textarea { min-height: 58px; }
 
 .batch-review { min-width: 0; overflow-wrap: anywhere; }

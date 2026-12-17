@@ -349,6 +349,11 @@ def check_task_changes(call):
     assert first_delta == call("get_resume_context", {**key, "since": progress["resume_cursor"]})
     first = call("check_task_changes", request)
     assert first == call("check_task_changes", request)
+    assert first == call("get_task", {**request, "compact": True})["changes"]
+    call("get_task", {**request, "compact": True, "before_event_id": 1}, error=True)
+    call("get_task", {**request, "compact": True, "since": bad}, error=True)
+    call("get_task", {**request, "compact": True, **other}, error=True)
+    call("get_task", request, error=True)
     assert first["has_more"] and first["status"] == "ready"
     assert first["notices"][-1]["event"] == "released"
     assert first["notices"][-1]["action"] == "recheck_assignment"
@@ -367,6 +372,79 @@ def check_task_changes(call):
     assert [n["preview"] for n in comments] == [f"Question {i}" for i in range(11)] + ["Follow-up"]
     assert call("check_task_changes", {**key, "since": second["change_cursor"]})["notices"] == []
 
+
+
+def check_review_receipts(call):
+    task = call("ui_create_task", {"title": "Review receipt", "description": "X" * 8000, "criteria": ["Check"],
+                                   "placement": {"status": "ready", "priority": "normal"}})
+    key = {"task_id": task["id"]}
+
+    def comment(body):
+        call("ui_add_task_comment", {**key, "body": body, "request_id": str(uuid.uuid4())})
+
+    def claim(detail):
+        owner = {**key, "claim_id": str(uuid.uuid4())}
+        args = {**owner, "agent": "Watcher", "compact": True, "expected_revision": detail["task"]["edit_revision"]}
+        call("claim_task", {**args, "expected_revision": args["expected_revision"] + 1}, error=True)
+        receipt = call("claim_task", args)
+        assert receipt == call("claim_task", args)
+        assert receipt["next_step"] == "continue_claim" and "description" not in receipt
+        assert receipt["claim_event_id"] == call("get_task", key)["active_claim_event_id"]
+        assert owner["claim_id"] not in json.dumps(receipt)
+        return owner
+
+    detail = call("get_task", key)
+    comment("Before claim")
+    owner = claim(detail)
+    progress = call("update_progress", {**owner, "compact": True, "request_id": str(uuid.uuid4()),
+                                        "since": detail["change_cursor"], "note": "Checked"})
+    assert progress["changes"]["notices"][0]["preview"] == "Before claim"
+    comment("Before review")
+    recheck = call("get_task", {**key, "compact": True, "since": progress["changes"]["change_cursor"]})
+    assert recheck["changes"]["notices"][0]["preview"] == "Before review"
+    assert not recheck["changes"]["has_more"] and "comments" not in recheck
+    report = {"summary": "Checked", "checks": [{"criteria": [1], "outcome": "passed", "evidence": "Confirmed"}]}
+    submit = {**owner, "request_id": str(uuid.uuid4()), "compact": True, "verification": report}
+    cursor = recheck["changes"]["change_cursor"]
+    call("record_verification", {**submit, "since": {**cursor, "board": "different"}}, error=True)
+    comment("Between recheck and submission")
+    call("record_verification", {**submit, "since": cursor}, error=True)
+    unchanged = call("get_task", key)
+    assert unchanged["task"]["status"] == "in_progress" and unchanged["latest_verification"] is None
+    changes = call("check_task_changes", {**key, "since": cursor})
+    assert [n["preview"] for n in changes["notices"]] == ["Between recheck and submission"]
+    submit["since"] = changes["change_cursor"]
+    receipt = call("record_verification", submit)
+    assert receipt["next_step"] == "await_human_review" and receipt["unanswered_items"] == []
+    assert receipt["verification_id"] == receipt["latest_verification_id"] and "description" not in receipt
+    assert call("ui_get_task", key)["comments_since_verification"] == 0
+    for i in range(12):
+        comment(f"After review {i}")
+    assert call("record_verification", submit) == receipt
+    current = call("ui_get_task", key)
+    assert current["comments_since_verification"] == 12
+    assert "last_comment_id" not in current["latest_verification"]["verification_brief"]
+    assert len(current["comments"]["items"]) == 10
+    assert call("claim_task", {**owner, "agent": "Watcher", "compact": True})["next_step"] == "await_human_review"
+    assert call("show_card", {"card": {"kind": "review", "id": task["id"]}})["summary"]["comments_since_verification"] == 12
+    call("ui_review_task", {**key, "verification_id": receipt["verification_id"], "decision": "return",
+                            "note": "Repeat after restart"})
+    second = claim(call("get_task", key))
+    failed = {**second, "request_id": str(uuid.uuid4()), "compact": True, "verification": {
+        "summary": "Retry", "checks": [{"criteria": [1], "outcome": "failed", "evidence": "Missing"}]}}
+    attempt = call("record_verification", failed)
+    assert attempt["next_step"] == "continue_claim" and attempt["unanswered_items"] == [1]
+    retry = {**second, "request_id": str(uuid.uuid4()), "compact": True, "verification": report}
+    result = call("record_verification", retry)
+    assert result["unanswered_items"] == [1] and result["status"] == "in_review"
+    assert call("record_verification", {**retry, "compact": False})["unanswered_items"] == [1]
+    older = call("record_verification", failed)
+    assert older["verification_id"] == attempt["verification_id"] != result["verification_id"]
+    assert older["latest_verification_id"] == result["verification_id"]
+    assert call("ui_get_task", key)["comments_since_verification"] == 0
+    call("ui_review_task", {**key, "verification_id": result["verification_id"], "decision": "approve", "note": "OK"})
+    assert call("record_verification", retry)["next_step"] == "closed"
+    assert call("claim_task", {**second, "agent": "Watcher", "compact": True})["next_step"] == "closed"
 
 
 def check_mcp_audit(call, tools, database):

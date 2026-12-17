@@ -1,7 +1,7 @@
 use super::{
     DefectStatus, EditTarget, Editor, Entry, Error, Project, Result, Status, Store, Task,
-    TaskDraft, TaskReference, defects, history, identifier, project_by_id, replayed_task, required,
-    task_by_id,
+    TaskDraft, TaskReference, defects, history, identifier, project_by_id, replayed_event,
+    required, task_by_id,
 };
 use rusqlite::{Connection, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
@@ -192,7 +192,7 @@ impl Store {
         let preview = {
             let mut db = self.connect()?;
             let tx = db.transaction()?;
-            if let Some(id) = replayed_task(&tx, None, &entry)? {
+            if let Some((id, _)) = replayed_event(&tx, None, &entry)? {
                 return task_by_id(&tx, id);
             }
             proposal.preview(&tx)?
@@ -201,7 +201,7 @@ impl Store {
 
         let mut db = self.connect()?;
         let tx = db.transaction_with_behavior(TransactionBehavior::Immediate)?;
-        if let Some(id) = replayed_task(&tx, None, &entry)? {
+        if let Some((id, _)) = replayed_event(&tx, None, &entry)? {
             return task_by_id(&tx, id);
         }
         // Dependency changes do not increment the target's edit_revision.

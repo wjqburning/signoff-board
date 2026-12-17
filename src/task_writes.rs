@@ -1,7 +1,7 @@
 use super::{
     AttachmentChanges, CardChanges, Editor, Entry, Error, InitialStatus, NOW, Result, Status,
     Store, Task, TaskContext, TaskDraft, TaskEditOptions, TaskPatch, TaskPlacement, TaskSource,
-    attachments, ensure_project_exists, history, identifier, insert_event, replayed_task,
+    attachments, ensure_project_exists, history, identifier, insert_event, replayed_event,
     requirements, source, tags, task_by_id, validate_calendar_date,
 };
 use rusqlite::{TransactionBehavior, params};
@@ -180,7 +180,7 @@ impl Store {
             session_url,
         } = context;
         if request_id.is_some()
-            && let Some(prior) = replayed_task(tx, None, &entry)?
+            && let Some((prior, _)) = replayed_event(tx, None, &entry)?
         {
             return Ok(prior);
         }

@@ -109,7 +109,7 @@ A progress update may be a single sentence. Use a checklist when individual step
 
 #### Phase one · Reuse parser events
 
-[Item 61](../TODO.md#markdown-implementation-plan) covers seven enhancements. The first six reuse the existing parser. The seventh passes code blocks marked `mermaid` to the diagram renderer. The board handles interaction and persistence.
+Phase one of [item 61](../TODO.md#markdown-implementation-plan) covers seven enhancements. The first six reuse the existing parser. The seventh passes code blocks marked `mermaid` to the diagram renderer. The board handles interaction and persistence.
 
 | Capability | Implementation and acceptance checks |
 | --- | --- |
@@ -127,10 +127,10 @@ Test the same content offline in the desktop app, the full MCP board and a narro
 
 **Offline rendering**　The desktop and app-only `ui_diagram_source` endpoints serve chunks of a bundled asset. The first visible diagram loads Mermaid 11.17.2 and checks its SHA-256 digest before reuse. Reject configuration, links and script directives. Check SVG elements and references before display. Offline Chrome tests cover the full MCP board, narrow cards and a simulated desktop bridge. Desktop CSP blocks inline styles used for temporary layout measurements. The final SVG uses a nonce-bearing stylesheet in a shadow root. Tests check the blocked operations, resulting stylesheet and geometry. The installed WebView and live Codex were not tested here.
 
-#### Phase two · Evaluate as needed
+#### Phase two · Interactive tables and source comparisons
 
-- [TanStack Table](https://tanstack.com/table/latest) for sorting and filtering large tables. Changing the view must preserve the source.
-- [similar](https://docs.rs/similar/latest/similar/) for comparing two Markdown sources while preserving history and review snapshots.
+- [Table controls](../frontend/src/markdown-table.ts) reuse rendered rows and preserve links, formatting and original order. Sort numeric columns by value and other columns with the active locale. Keep empty cells last. Each table owns its filter and sort state.
+- [Source comparison](../frontend/src/markdown-diff.tsx) uses the bundled `diff` library to compare original lines locally. Open comparisons on demand. Reuse existing edits and snapshots. Fetch only the requested prompt version. If the edit search exceeds its time or edit budget, display both sources in full. No database or MCP changes are required.
 
 Defer WYSIWYG editors such as [Milkdown](https://github.com/Milkdown/milkdown). The current priorities are reading, checking evidence and making small edits. If frequent manual editing becomes necessary, evaluate whether the editor can round-trip agent-written Markdown without losing formatting.
 

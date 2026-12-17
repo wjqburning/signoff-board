@@ -45,7 +45,17 @@ pub(super) fn model_tools(router: &ToolRouter<Server>) -> impl Iterator<Item = &
         .filter(|tool| visible_to_model(tool))
 }
 
-pub(super) fn read(router: &ToolRouter<Server>, uri: &str) -> Option<Result<String, ErrorData>> {
+pub(super) fn plain_definition(tool: &Tool) -> Tool {
+    let mut definition = tool.clone();
+    definition.icons = None;
+    definition
+}
+
+pub(super) fn read(
+    router: &ToolRouter<Server>,
+    uri: &str,
+    apps: bool,
+) -> Option<Result<String, ErrorData>> {
     let path = uri.strip_prefix(INDEX)?;
     let content = if path.is_empty() {
         let mut names: Vec<_> = model_tools(router).map(|tool| &tool.name).collect();
@@ -59,7 +69,11 @@ pub(super) fn read(router: &ToolRouter<Server>, uri: &str) -> Option<Result<Stri
                 None,
             )));
         };
-        serde_json::to_string(tool)
+        if apps {
+            serde_json::to_string(tool)
+        } else {
+            serde_json::to_string(&plain_definition(tool))
+        }
     };
     Some(content.map_err(|err| ErrorData::internal_error(err.to_string(), None)))
 }

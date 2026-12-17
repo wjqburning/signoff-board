@@ -14,7 +14,7 @@ from smoke_evidence import check_defect_retest, check_evidence, check_grouped_ev
 from smoke_prompts import check_prompts
 from smoke_projects import check_board_health, check_project_setup, check_watchlist, check_watch_sync, check_watch_links, check_watch_remote, check_watch_decisions, check_watch_contributions
 from smoke_management import check_management, check_planning, check_task_batches
-from smoke_agents import check_handoff_summary, check_progress_checklist, check_agent_status, check_agent_transfer, check_inbox, check_mcp_audit, check_task_changes
+from smoke_agents import check_handoff_summary, check_progress_checklist, check_agent_status, check_agent_transfer, check_inbox, check_mcp_audit, check_task_changes, check_review_receipts
 
 
 def check_discovery(request, tools):
@@ -70,9 +70,15 @@ def smoke(binary, directory, *, live_ui=False, management=False):
             with client(binary, database, apps=False, management=True) as (plain, _):
                 plain_tools = {t["name"]: t for t in plain("tools/list")["tools"]}
                 check_discovery(plain, plain_tools)
-                assert plain_tools == {k: v for k, v in tools.items() if not k.startswith("ui_")}
+                assert tools["show_card"]["icons"] == tools["open_board"]["icons"]
+                assert plain_tools == {k: {field: value for field, value in tool.items() if field != "icons"}
+                                       for k, tool in tools.items() if not k.startswith("ui_")}
                 for name in ("ui_board_source", "ui_review_task", "ui_backup", "ui_plan", "ui_manage_prompt"):
                     plain("tools/call", {"name": name, "arguments": {}}, error_code=-32600)
+        ui_detail = tools["ui_get_task"]["inputSchema"]["properties"]["payload"]["contentSchema"]
+        assert set(ui_detail["properties"]) == {"task_id", "before_event_id", "activity_pages", "verification_pages"}
+        for name in ("get_task", "update_progress", "record_verification"):
+            assert {"compact", "since"} <= tools[name]["inputSchema"]["properties"].keys()
         schema = tools["record_verification"]["inputSchema"]["$defs"]
         assert "checks" in schema["Verification"]["required"]
         assert all("evidence" in check["required"] for check in schema["CriterionResult"]["anyOf"])
@@ -466,6 +472,7 @@ def smoke(binary, directory, *, live_ui=False, management=False):
         call("ui_review_task", {"task_id": task_id, "verification_id": passed["latest_verification_id"],
                                 "decision": "approve_and_close", "note": ""}, error=True)
         assert passed["context"]["session_url"] == working_chat
+        assert "unanswered_items" not in passed
         history = call("ui_verification_history", {
             "task_id": task_id, "before_event_id": passed["latest_verification_id"],
         })
@@ -951,6 +958,7 @@ def smoke(binary, directory, *, live_ui=False, management=False):
         check_progress_checklist(call)
         check_handoff_summary(call)
         check_task_changes(call)
+        check_review_receipts(call)
         check_mcp_audit(call, tools, database)
         check_agent_transfer(call, database)
         check_inbox(call)

@@ -4,11 +4,16 @@
 
 ## Unreleased
 
+- Track changes from the first task read, check comments during compact rechecks and pass the cursor at submission to catch later comments. Request concise claim and verification receipts. Flag unanswered feedback and omit tool icons for non-app clients.
+- Show comments added since submission and expand long evidence in review cards. Upgrade to [schema 43](docs/data.md#migration-notes).
+
+- Sort and filter Markdown tables without editing the source. Compare task and defect edits, task snapshots and prompt versions [line by line](docs/guide.md#tables-and-source-comparisons).
+
 - Switch between cards and compact rows in the prompt library. Keep watch titles readable, scroll wide Markdown inside notes and size review filters to the card.
 - Refresh a conversation card after an MCP restart to reconnect to the same board. Block reuse of an open card when the database path changes.
 
 - Navigate and fold Markdown sections, follow footnotes and look up task, defect and attachment labels. Render three types of Mermaid diagrams offline.
-- Update built-in prompts around goals and decisions. Current claimants can append Markdown handoffs. Flag stale summaries after edits. Upgrade to [schema 42](docs/data.md#migration-notes).
+- Update built-in prompts around goals and decisions. Current claimants can append Markdown handoffs. Flag stale summaries after edits.
 - Restore the return path from a defect card through its linked task back to the original defect.
 
 - Filter unfinished steps from the latest update for the current claim in task details, task cards and handoff summaries. Markdown now displays all five GitHub alert types.

@@ -61,9 +61,9 @@ export function Activity({ detail, tool, view, onViewChanged, paging, onLoadPage
                 event.kind === "marked_ready" && event.note ? t("Approved execution plan") :
                 label ? t(label) : event.kind.replaceAll("_", " ")}</strong>
               <EventMeta event={event} />
-              {event.execution_snapshot && <RequirementsSnapshot event={event} />}
+              {event.execution_snapshot && <RequirementsSnapshot event={event} detail={detail} />}
               {event.verification
-                ? <details><summary>{t("Checks and evidence")}</summary><Verification event={event} taskId={detail.task.id} tool={tool} /></details>
+                ? <details><summary>{t("Checks and evidence")}</summary><Verification event={event} detail={detail} tool={tool} /></details>
                 : event.kind === "created" ? <p>{t(detail.task.source ? "Task created from a source link." : "Task created.")}</p>
                 : event.note && (event === recentProgress || event.kind === "canceled" || event.kind === "marked_ready" ? <Markdown html={event.note} /> :
                   <details><summary>{t("View note")}</summary><Markdown html={event.note} /></details>)}

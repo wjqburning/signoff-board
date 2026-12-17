@@ -2,6 +2,7 @@ import { useState, type ReactNode } from "react";
 import { defectStatusLabels, errorMessage, isPriority, priorityLabels, severityLabels, type Edit, type EditTarget, type McpAuditRecord, type Page, type Tool } from "./contract";
 import { QuoteButton } from "./task-comments";
 import { Time } from "./controls";
+import { MarkdownDiff } from "./markdown-diff";
 import { useI18n, type Message } from "./i18n";
 
 type Field = Edit["changes"][number]["field"];
@@ -115,6 +116,8 @@ export function EditRecord({ edit, collapsible = false }: { edit: Edit; collapsi
     <strong>{t(labels[field])}</strong>
     <div><span>{t("Before")}</span><del>{display(field, before)}</del></div>
     <div><span>{t("After")}</span><ins>{display(field, after)}</ins></div>
+    {(field === "description" || field === "criteria") &&
+      <MarkdownDiff label={t("Compare Markdown source")} before={before} after={after} />}
   </div>);
   return <article>
     <div className="detail-meta">{edit.actor === "Human" ? t("Human") : edit.actor} · <Time timestamp={edit.created_at} />

@@ -263,6 +263,12 @@ function Board({ host, viewRef, restored, onRestored }: {
   };
 
   function canPoll() {
+    if (host.card?.kind === "review") {
+      const card = snapshot.card;
+      if (activePageRef.current || card?.kind !== "task") return false;
+      const { task, latest_verification } = card.detail;
+      if (task.status !== "in_review" || latest_verification?.id !== host.card.verificationId) return false;
+    }
     return !quickOpen && host.root.isConnected && !document.hidden && !dragging.current &&
       !backupPending && !taskActionPending &&
       !boardBusy() && !projectBusy.current && !detailBusy() && activePageRef.current !== "task-editor" &&

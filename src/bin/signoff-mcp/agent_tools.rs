@@ -1,9 +1,10 @@
 use super::{
-    AuditQuery, DefectDraft, Deserialize, Detail, Error, JsonSchema, List, Progress, Serialize,
-    Server, TaskContext, TaskDraft, TaskId, TaskListPage, TaskPage, Verify, agents, json,
-    model_and_app, result,
+    AuditQuery, DefectDraft, Deserialize, Error, JsonSchema, List, Serialize, Server, TaskContext,
+    TaskDraft, TaskId, TaskListPage, TaskPage, agents, json, model_and_app, result,
 };
+use agents::changes::{ChangeCursor, CompactTask, ProgressReceipt};
 use rmcp::{handler::server::wrapper::Parameters, model::CallToolResult, tool, tool_router};
+use signoff_board::{Status, Task, Verification};
 
 #[derive(Deserialize, JsonSchema)]
 struct Reports {
@@ -48,7 +49,88 @@ struct AgentComment {
 }
 
 #[derive(Deserialize, JsonSchema)]
+struct GetTask {
+    /// With compact=true, check changes since this task's change_cursor.
+    since: Option<ChangeCursor>,
+    #[serde(default)]
+    compact: bool,
+    task_id: i64,
+    before_event_id: Option<i64>,
+}
+
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+struct Progress {
+    #[serde(default)]
+    compact: bool,
+    /// Include the last change_cursor to check for feedback while reporting progress.
+    since: Option<ChangeCursor>,
+    /// Omit for running. Use waiting_input for a decision, blocked for a dependency, failed for a stopped attempt.
+    #[serde(default)]
+    state: signoff_board::ProgressState,
+    task_id: i64,
+    claim_id: String,
+    /// Generate a new UUID v4 for each distinct update. Reuse it when retrying.
+    request_id: String,
+    note: String,
+}
+
+#[derive(Deserialize, JsonSchema)]
+struct Verify {
+    /// Last reviewed change_cursor. Reject a new submission if comments have arrived since then.
+    since: Option<ChangeCursor>,
+    #[serde(default)]
+    compact: bool,
+    task_id: i64,
+    claim_id: String,
+    /// Generate a new UUID v4 for each distinct verification. Reuse it when retrying.
+    request_id: String,
+    verification: Verification,
+    /// When get_task reports a requirements_change, recheck the latest requirements and include its id.
+    requirements_change_id: Option<i64>,
+}
+
+#[derive(Serialize)]
+struct CompactClaim {
+    #[serde(flatten)]
+    task: CompactTask,
+    claim_event_id: i64,
+    next_step: &'static str,
+}
+
+#[derive(Serialize)]
+struct CompactVerification {
+    #[serde(flatten)]
+    task: CompactTask,
+    verification_id: i64,
+    latest_verification_id: Option<i64>,
+    unanswered_items: Vec<usize>,
+    next_step: &'static str,
+}
+
+#[derive(Serialize)]
+struct FullVerification {
+    #[serde(flatten)]
+    task: Task,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    unanswered_items: Vec<usize>,
+}
+
+fn receipt_step(status: Status) -> &'static str {
+    match status {
+        Status::InProgress => "continue_claim",
+        Status::InReview => "await_human_review",
+        Status::Done | Status::Canceled => "closed",
+        Status::Ready | Status::Planned => "refresh_task",
+    }
+}
+
+#[derive(Deserialize, JsonSchema)]
 struct Claim {
+    #[serde(default)]
+    compact: bool,
+    /// Pass get_task.task.edit_revision to reject a stale claim.
+    expected_revision: Option<i64>,
     /// Use the launch_id from the current handoff prompt. Required for a reserved transfer.
     launch_id: Option<String>,
     task_id: i64,
@@ -61,8 +143,8 @@ struct Claim {
 #[serde(deny_unknown_fields)]
 struct CheckTaskChanges {
     task_id: i64,
-    /// Copy change_cursor from get_resume_context or the last change page for this task.
-    since: agents::changes::ChangeCursor,
+    /// Copy this task’s change_cursor from get_task, get_resume_context or the previous change page.
+    since: ChangeCursor,
 }
 
 #[derive(Deserialize, JsonSchema)]
@@ -171,16 +253,19 @@ impl Server {
     }
 
     #[tool(
-        description = "Read task details and events. For verification rechecks compact=true returns task, relations, Git links, current round, requirements_change and return_items with latest_return.id. Compact with before_event_id returns only the older events page. Omit compact for comments, history and full delivery evidence."
+        description = "Read task, comments and change_cursor. Before submitting, use compact=true with since=change_cursor for current requirements, evidence, return_items and changes. Read notices and page check_task_changes while changes.has_more. For older events use compact with before_event_id alone."
     )]
-    async fn get_task(&self, Parameters(input): Parameters<Detail>) -> CallToolResult {
-        if input.compact {
-            return match input.before_event_id {
-                Some(before) => result(self.store.earlier_events(input.task_id, before)),
-                None => result(self.store.verification_context(input.task_id)),
-            };
+    async fn get_task(&self, Parameters(input): Parameters<GetTask>) -> CallToolResult {
+        let id = input.task_id;
+        match (input.compact, input.before_event_id, input.since) {
+            (true, None, since) => result(self.store.verification_context(id, since)),
+            (true, Some(before), None) => result(self.store.earlier_events(id, before)),
+            (false, None, None) => result(self.store.agent_detail(id)),
+            (false, before, None) => result(self.store.detail(id, before)),
+            (_, _, Some(_)) => result::<()>(Err(Error::Invalid(
+                "Use since with compact=true and no before_event_id.".into(),
+            ))),
         }
-        result(self.store.detail(input.task_id, input.before_event_id))
     }
 
     #[tool(
@@ -210,15 +295,31 @@ impl Server {
     }
 
     #[tool(
-        description = "Claim one Ready task atomically. Pass launch_id from the handoff prompt for a reserved transfer. Keep your claim_id for progress, requirement changes and verification. Use a fresh claim ID after a return or release."
+        description = "Claim a Ready task with expected_revision. Reserved transfer requires launch_id. Keep claim_id until return or release. compact=true returns an assignment receipt."
     )]
     async fn claim_task(&self, Parameters(input): Parameters<Claim>) -> CallToolResult {
-        result(self.store.claim_with_launch(
+        let receipt = self.store.claim_with_receipt(
             input.task_id,
             &input.agent,
             &input.claim_id,
             input.launch_id.as_deref(),
-        ))
+            input.expected_revision,
+        );
+        if input.compact {
+            result(receipt.map(|(task, claim_event_id)| CompactClaim {
+                task: CompactTask::from(&task),
+                claim_event_id,
+                next_step: if task.status == Status::InProgress
+                    && input.expected_revision != Some(task.edit_revision)
+                {
+                    "refresh_task"
+                } else {
+                    receipt_step(task.status)
+                },
+            }))
+        } else {
+            result(receipt.map(|(task, _)| task))
+        }
     }
 
     #[tool(
@@ -244,23 +345,38 @@ impl Server {
             input.since,
         );
         if input.compact {
-            result(receipt.map(agents::changes::ProgressReceipt::compact))
+            result(receipt.map(ProgressReceipt::compact))
         } else {
             result(receipt)
         }
     }
 
     #[tool(
-        description = "Submit an immutable round with Markdown summary and gaps. Refresh get_task first and pass requirements_change.id if present. Give each check criteria (1-based numbers), outcome (passed, failed, blocked or not_run) and Markdown evidence. Cover each number once, grouping shared evidence. Only passing checks without conflicting CI reach human review. Use fresh request_id for corrections. Answer get_task.return_items with latest_return.id, 1-based item, Markdown and current evidence. Include defect_retest only after reproducing and passing, citing environment, steps, outcome and current get_defect revision. Only humans close defects."
+        description = "Recheck get_task changes. Pass the final change_cursor as since and requirements_change.id if present. Submit immutable Markdown summary, gaps and checks covering each 1-based criterion once. Group identical outcomes and evidence with criteria:[1,2]. Answer return_items via responses (latest_return.id, item, note, current evidence). compact=true reports unanswered_items and next_step. Only passing checks without CI conflicts reach human review. New request_id for corrections. defect_retest requires a passing reproduction, environment, steps, outcome and get_defect revision. Only humans close defects."
     )]
     async fn record_verification(&self, Parameters(input): Parameters<Verify>) -> CallToolResult {
-        result(self.store.verify_current(
+        let receipt = self.store.verify_with_receipt(
             input.task_id,
             &input.claim_id,
             &input.request_id,
             input.verification,
             input.requirements_change_id,
-        ))
+            input.since,
+        );
+        if input.compact {
+            result(receipt.map(|receipt| CompactVerification {
+                task: CompactTask::from(&receipt.task),
+                verification_id: receipt.verification_id,
+                latest_verification_id: receipt.task.latest_verification_id,
+                unanswered_items: receipt.unanswered_items,
+                next_step: receipt_step(receipt.task.status),
+            }))
+        } else {
+            result(receipt.map(|receipt| FullVerification {
+                task: receipt.task,
+                unanswered_items: receipt.unanswered_items,
+            }))
+        }
     }
 
     #[tool(
@@ -476,7 +592,7 @@ impl Server {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use signoff_board::{Status, Store};
+    use signoff_board::Store;
 
     #[tokio::test]
     async fn batch_reports_retry_independently_and_never_create_tasks() {

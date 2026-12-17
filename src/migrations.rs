@@ -46,6 +46,7 @@ const MIGRATIONS: &[&str] = &[
     include_str!("migrations/040-watch-decisions.sql"),
     include_str!("migrations/041-prompts.sql"),
     include_str!("migrations/042-agent-handoffs.sql"),
+    include_str!("migrations/043-review-comments.sql"),
 ];
 pub(super) const SCHEMA_VERSION: i64 = MIGRATIONS.len() as i64;
 
@@ -258,6 +259,49 @@ mod tests {
         tx.commit()?;
         db.pragma_update(None, "foreign_keys", true)?;
         Ok(db)
+    }
+
+    #[test]
+    fn review_upgrade_preserves_old_snapshots_and_orders_same_tick_comments() -> Result<()> {
+        let mut db = legacy_database(42)?;
+        db.execute_batch(
+            r#"
+            INSERT INTO tasks(title,description,criteria_json,status,created_at,updated_at)
+                VALUES ('First','Notes','["Check"]','ready','now','now'),
+                       ('Other','','["Check"]','ready','now','now');
+            INSERT INTO task_events(task_id,kind,actor,note,created_at)
+                VALUES (1,'agent_verification','Agent','old','now');
+            INSERT INTO task_comments(task_id,body,created_at,request_id,request_hash)
+                VALUES (1,'Before','now','a',randomblob(32)), (2,'Other','now','b',randomblob(32));
+        "#,
+        )?;
+        let original: String = db.query_row(
+            "SELECT verification_brief_json FROM task_events WHERE id=1",
+            [],
+            |row| row.get(0),
+        )?;
+        apply(&mut db)?;
+        apply(&mut db)?;
+        db.execute_batch(
+            "
+            INSERT INTO task_events(task_id,kind,actor,note,created_at)
+                VALUES (1,'agent_verification','Agent','new','now');
+            INSERT INTO task_comments(task_id,body,created_at,request_id,request_hash)
+                VALUES (1,'After','now','c',randomblob(32));
+        ",
+        )?;
+        let read = |id: i64| {
+            db.query_row(
+                "SELECT verification_brief_json FROM task_events WHERE id=?1",
+                [id],
+                |row| row.get::<_, String>(0),
+            )
+        };
+        assert_eq!(read(1)?, original);
+        let snapshot: crate::VerificationBrief = serde_json::from_str(&read(2)?)?;
+        assert_eq!(snapshot.last_comment_id, Some(1));
+        assert_eq!(snapshot.description, "Notes");
+        Ok(())
     }
 
     #[test]

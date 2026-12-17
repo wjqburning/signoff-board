@@ -6,6 +6,7 @@ import { DraftSlot, useDraftForm, useInitialDraft } from "./drafts";
 import { FilterPanel } from "./filter-panel";
 import { useI18n } from "./i18n";
 import { MarkdownField } from "./markdown-field";
+import { MarkdownChanges } from "./markdown-diff";
 import { AppPage, FormActions, PageButtons, EmptyState, PageError } from "./page";
 import { mergeTags, TaskTags } from "./task-tags";
 import { PromptUse } from "./prompt-use";
@@ -58,6 +59,38 @@ function PromptEditor({ item, project, editing, projects, tool, openLink, pendin
       <code key={v}>{"{{" + v + "}}"}</code>)}</div>
     <FormActions pending={pending} onCancel={close} submitDisabled={auto.blocked} submitLabel={t(editing ? "Save changes" : "Create prompt")} />
   </form>;
+}
+
+function PromptComparison({ selected, latest, tool }: { selected: Prompt; latest: number; tool: Tool }) {
+  const { t } = useI18n();
+  const [version, setVersion] = useState(String(selected.version === latest ? latest - 1 : latest));
+  const [other, setOther] = useState<Prompt>();
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState("");
+  const [before, after] = other && other.version < selected.version ? [other, selected] : [selected, other];
+  return <div className="prompt-comparison">
+    <form className="md-diff-tools" onSubmit={async event => {
+      event.preventDefault();
+      if (loading || Number(version) === selected.version) return;
+      setLoading(true);
+      setError("");
+      try {
+        setOther(await tool("get_prompt", { prompt_id: selected.id, version: Number(version) }));
+      } catch (cause) { setError(errorMessage(cause)); }
+      finally { setLoading(false); }
+    }}>
+      <label>{t("Compare v{version} with", { version: selected.version })}
+        <input type="number" min={1} max={latest} required disabled={loading} value={version}
+          onChange={event => { setVersion(event.target.value); setOther(undefined); setError(""); }} />
+      </label>
+      <button type="submit" className="compact-button" disabled={loading || !!other || Number(version) === selected.version}>
+        {t(loading ? "Loading…" : "Compare Markdown source")}
+      </button>
+    </form>
+    {error && <PageError message={error} />}
+    {after && <><strong>v{before.version} → v{after.version}</strong>
+      <MarkdownChanges before={before.body} after={after.body} /></>}
+  </div>;
 }
 
 export function PromptLibrary({ picker, tool, projects, openLink, context, view, setView, pending, setPending, version }: Props) {
@@ -195,6 +228,8 @@ export function PromptLibrary({ picker, tool, projects, openLink, context, view,
             </div>
             {history && selected?.version === row.version && <>
               <pre>{selected.body}</pre>
+              {history.item.version > 1 &&
+                <PromptComparison selected={selected} latest={history.item.version} tool={tool} />}
               {!history.item.archived && row.version !== history.item.version && <>
                 <span className="muted">{t("Restoring creates a new version and keeps the current scope.")}</span>
                 <button disabled={pending} onClick={()=>save({kind:"restore", ...key(history.item),version:row.version})}>{t("Restore this version")}</button>

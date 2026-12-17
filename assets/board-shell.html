@@ -320,7 +320,7 @@ async function refresh() {
       app.replaceChildren(candidate.root);
       current = candidate;
       candidate = null;
-      if (!cardVisibility && ["agent_status", "queue", "task_batch", "watch"].includes(card?.kind)) watchDecisionCard();
+      if (!cardVisibility && ["agent_status", "queue", "review", "task_batch", "watch"].includes(card?.kind)) watchDecisionCard();
       window.scrollTo(scrollX, scrollY);
       if (quickTaskRequested) {
         quickTaskRequested = false;

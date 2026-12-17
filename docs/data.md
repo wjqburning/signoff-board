@@ -17,7 +17,7 @@ absolute path for both processes to use a separate data file.
 
 ## Upgrade an existing board
 
-**v0.1.0 uses schema 17. v0.2.0 uses schema 31. The development version uses schema 42.** Either the desktop app or MCP server can migrate a board on open. To try a development build, set `SIGNOFF_BOARD_DB` for both processes to the same separate absolute path. Use a new path for an empty board. For a migration rehearsal, use a working copy of a backup and keep the original untouched.
+**v0.1.0 uses schema 17. v0.2.0 uses schema 31. The development version uses schema 43.** Either the desktop app or MCP server can migrate a board on open. To try a development build, set `SIGNOFF_BOARD_DB` for both processes to the same separate absolute path. Use a new path for an empty board. For a migration rehearsal, use a working copy of a backup and keep the original untouched.
 
 1. Pause agent writes. Submit or copy important drafts and close other views. Each client upgrades its own local drafts on first open. Older clients may be unable to read the new drafts.
 2. Export current data from **Settings → Backup and restore** in the old app. Verify the backup, quit the app and stop every MCP server using that file. Alternatively use SQLite's backup facility after stopping both processes. Keep the previous binaries and pre-upgrade snapshot.
@@ -165,12 +165,13 @@ client's drafts for that board.
 | 40 | Add an empty `watch_decisions` table for questions and handling times. Existing snapshots have a NULL `decision_id`. Verify unchanged snapshot counts and zero watch reminders. Backup restores include questions, handling times and snapshot links. |
 | 41 | Add `prompts` and `prompt_history`. Immediately after migration expect 19 global templates in 7 categories and no history. Seeds run once, leaving projects, tasks and defects untouched. Restore checks variables, tags and version continuity, preserves history and rotates edit tokens. Upgrade desktop and MCP together. Use the pre-upgrade backup to roll back. |
 | 42 | Add indexed `task_comments.handoff_revision`. Historical comments keep their text with a null revision. Only active, untouched global starters gain a new version. Preserve version history, favorites and custom prompts. A fresh board has 19 version-two prompts and 19 history rows. Back up first, then upgrade desktop and MCP together. The versioned transaction runs once and rolls back on failure. To downgrade, restore the pre-upgrade backup with matching binaries. |
+| 43 | Record the last comment ID in new verification snapshots. Only the snapshot trigger changes. Existing snapshots retain their contents and have no known comment boundary. Back up first and upgrade desktop and MCP together. The versioned transaction runs once and rolls back on error. Verify unchanged event counts and a new review with comments on both sides of submission. Restore the old backup and matching binaries to downgrade. |
 
 For integrations crossing schema 18, read and write `context.session_url` and `changes.session_url`. Read `session_linked` on task summaries. The Codex-specific callback still uses `link_codex_session`.
 
 ### Verify an upgrade
 
-Run these read-only checks on the upgraded copy using a SQLite client. A development board should report `42`, then `ok`. For v0.2.0 the version is `31`. The last two queries should return no rows. The final query requires schema 21 or later.
+Run these read-only checks on the upgraded copy using a SQLite client. A development board should report `43`, then `ok`. For v0.2.0 the version is `31`. The last two queries should return no rows. The final query requires schema 21 or later.
 
 ```sql
 PRAGMA user_version;

@@ -278,6 +278,7 @@ pub struct BoardTaskDetail {
     pub worktree_shortcuts: bool,
     pub git_links: Vec<crate::GitLink>,
     pub comments: Page<crate::TaskComment>,
+    pub comments_since_verification: Option<usize>,
     pub recurrence: Option<crate::Recurrence>,
     pub proposal: Option<crate::Proposal>,
     proposal_html: Vec<ProposalText>,
@@ -553,13 +554,16 @@ impl BoardRevision {
         &self.draft_scope
     }
 
-    pub fn read(&self) -> Result<Revision> {
-        // SQLite's data_version is comparable only on the same connection.
-        let connection = self
-            .connection
+    // SQLite's data_version is comparable only on the same connection.
+    fn connection(&self) -> Result<std::sync::MutexGuard<'_, Connection>> {
+        self.connection
             .lock()
-            .map_err(|_| Error::Conflict("Could not check for board updates."))?;
-        let due = connection
+            .map_err(|_| Error::Conflict("Could not check for board updates."))
+    }
+
+    pub fn read(&self) -> Result<Revision> {
+        let due = self
+            .connection()?
             .query_row(
                 "SELECT date('now','localtime') WHERE EXISTS
               (SELECT 1 FROM recurrences WHERE next_on <= date('now','localtime'))",
@@ -570,7 +574,14 @@ impl BoardRevision {
         if let Some(today) = due {
             self.store.generate_due(&today)?;
         }
-        let revision = connection.pragma_query_value(None, "data_version", |row| row.get(0))?;
+        self.read_only()
+    }
+
+    // A visible conversation card must not schedule recurring tasks.
+    pub fn read_only(&self) -> Result<Revision> {
+        let revision = self
+            .connection()?
+            .pragma_query_value(None, "data_version", |row| row.get(0))?;
         Ok(Revision {
             revision,
             draft_scope: self.draft_scope.clone(),
@@ -632,6 +643,7 @@ pub fn task_detail(
         agent_activity,
         git_links,
         comments,
+        comments_since_verification,
         recurrence,
         proposal,
         attachments,
@@ -706,6 +718,7 @@ pub fn task_detail(
         worktree_shortcuts: cfg!(target_os = "macos"),
         git_links,
         comments,
+        comments_since_verification,
         recurrence,
         proposal,
         attachments,
@@ -878,8 +891,11 @@ mod tests {
                 }),
             })
             .unwrap();
+        let card_revision = a.read_only().unwrap().revision;
+        assert_ne!(card_revision, old_a);
+        assert!(store.list(Status::Planned, None).unwrap().items.is_empty());
         std::thread::scope(|scope| {
-            scope.spawn(|| assert_ne!(a.read().unwrap().revision, old_a));
+            scope.spawn(|| assert_ne!(a.read().unwrap().revision, card_revision));
             scope.spawn(|| assert_ne!(b.read().unwrap().revision, old_b));
         });
         a.read().unwrap();

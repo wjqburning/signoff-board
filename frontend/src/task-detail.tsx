@@ -289,7 +289,7 @@ export function TaskDetailsPage({ plan, detail, transferEventId, today, tool, op
             <TaskRelationships task={task} relations={relations} tool={tool} onOpenTask={onOpenTask}
               onAddSubtask={onAddSubtask} editorHasDraft={editorHasDraft} onTaskChanged={onTaskChanged} report={report} />
             {latest?.verification &&
-              <EarlierVerifications taskId={task.id} tool={tool} history={detail.earlier_verifications} view={view} paging={paging}
+              <EarlierVerifications detail={detail} tool={tool} view={view} paging={paging}
                 onViewChanged={onViewChanged} onLoadPage={onLoadPage} />}
             {!archived && <TaskCommentForm ref={setComposer} taskId={task.id} tool={tool} openLink={openLink}
               after={() => {

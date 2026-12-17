@@ -2,6 +2,7 @@ import { createContext, useContext, useLayoutEffect, useRef } from "react";
 import type { RenderedHtml, Tool } from "./contract";
 import { useI18n } from "./i18n";
 import { showDiagram } from "./mermaid";
+import { enhanceTables } from "./markdown-table";
 
 export const MarkdownTools = createContext<Tool | null>(null);
 type Translate = ReturnType<typeof useI18n>["t"];
@@ -143,6 +144,7 @@ export function Markdown({ html, className = "", inline = false }: { html: Rende
     }
     if (html.includes("signoff://")) references(element, t, tool);
     if (inline) return;
+    if (html.includes("<table")) enhanceTables(element, locale, t);
     if (/<h[1-6]|footnote-/.test(html)) navigation(element, t);
     if (!html.includes("language-mermaid")) return;
     const abort = new AbortController();

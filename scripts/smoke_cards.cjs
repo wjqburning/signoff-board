@@ -94,7 +94,12 @@ async function smoke() {
     page.setDefaultTimeout(10000);
     page.on("pageerror", err => errors.push(String(err)));
     page.on("console", msg => {if (msg.type() === "error")errors.push(msg.text())});
-    await page.exposeFunction("invokeTool", params => {
+    const revisionSources = [];
+    await page.exposeFunction("invokeTool", (params, kind) => {
+      if (params.name === "ui_board_revision") {
+        assert.deepEqual(JSON.parse(params.arguments.payload), kind ? {read_only: true} : {});
+        revisionSources.push(kind);
+      }
       invoked.push(params.name);
       assert(!JSON.stringify(params).includes(appMeta["signoff-board/ui-session"]));
       return request("tools/call", params);
@@ -116,7 +121,8 @@ async function smoke() {
           try {
             // Reproduce a host that forwards results but strips custom request metadata.
             const {name, arguments: args} = data.params;
-            const result = await window.invokeTool({name, arguments: args});
+            const result = await window.invokeTool({name, arguments: args},
+              (frame.output ?? window.output)?.structuredContent?.card?.kind);
             if (window.dropMetadata) delete result._meta;
             send({id: data.id, result});
           } catch (error) {
@@ -349,7 +355,7 @@ async function smoke() {
           suggested_target: "release", feature_commits: [], push_status: "not_pushed", dependencies: [],
           outstanding_issues: ["**Manual smoke pending**"], review_url: review,
           ci: [{name: "CI test", status: "passed", commit: checkout.head, url: "https://ci.example.test/7"}]}],
-        summary: "**Verification report**", tests: ["| Suite | Result |\n| --- | --- |\n| API | **Passed** |"], checks: [{criteria: [1, 2], outcome: "passed", evidence: "All checks green"}], references: []}});
+        summary: "**Verification report**", tests: ["| Suite | Result |\n| --- | --- |\n| UI | Passed |\n| API | **Passed** |"], checks: [{criteria: [1, 2], outcome: "passed", evidence: "All checks green"}], references: []}});
       await call("set_delivery_environment", {claim_id: claim.claim_id, update: {
         ...readyKey, verification_id: sent.latest_verification_id, link_id: deliveryLink.id,
         environment: "dev", expected_revision: 0, state: {
@@ -375,6 +381,17 @@ async function smoke() {
     await verify(true);
     await show({kind: "review", id: ready.id});
     await wait("All checks green");
+    assert.equal(await frame.locator(".review-comments").count(), 0);
+    await frame.locator(".review-form textarea").fill("Pending draft");
+    await call("ui_add_task_comment", {...readyKey, request_id: randomUUID(), body: "**After submission**"});
+    await frame.locator(".review-comments summary").filter({hasText: "New comments since submission · 1"}).click();
+    await frame.locator(".review-comments strong").filter({hasText: "After submission"}).waitFor();
+    assert.equal(await frame.locator(".review-comments .task-comment").count(), 1);
+    assert.equal(await frame.locator(".review-form textarea").inputValue(), "Pending draft");
+    await frame.locator(".review-form textarea").fill("");
+    await button("Show all evidence").click();
+    assert(await frame.locator(".review-evidence").evaluate(el => el.scrollHeight <= el.clientHeight + 1));
+    await button("Collapse evidence").click();
     assert.equal(await frame.locator('.verification-check[data-outcome="passed"] .check-title-row').count(), 2);
     assert.equal(await frame.locator(".check-evidence").count(), 1);
     await wait("CI reported by the agent · remote status not verified");
@@ -392,6 +409,13 @@ async function smoke() {
     await delivery.locator(".markdown strong").filter({hasText:"Manual smoke pending"}).waitFor();
     const tests = frame.locator(".change-summary .markdown table");
     await tests.locator("td strong").filter({hasText:"Passed"}).waitFor();
+    await tests.getByRole("button", {name:"Sort by Suite"}).click();
+    assert.equal(await tests.locator("td").first().textContent(), "API");
+    const toolbar = frame.locator(".change-summary .md-table-tools");
+    await toolbar.getByRole("searchbox").fill("ui");
+    assert.equal(await tests.locator("tbody tr:visible").count(), 1);
+    await toolbar.getByRole("button", {name:"Reset table"}).click();
+    assert.equal(await tests.locator("td").first().textContent(), "UI");
     assert(await tests.evaluate(el => el.parentElement.scrollWidth <= el.parentElement.clientWidth+1));
     assert.equal(await delivery.getByRole("link", {name: "Open MR / PR"}).getAttribute("href"), review);
     const target = delivery.locator(".environment-row");
@@ -467,7 +491,8 @@ async function smoke() {
     await show({kind: "plan", date: "2028-03-06"});
     await wait("No tasks");
     assert.equal(await frame.getByText("Today's plan").count(), 0);
-    assert(!invoked.some(name => ["ui_board_revision", "ui_dashboard_snapshot", "ui_board_snapshot"].includes(name)));
+    assert(revisionSources.length > 0 && revisionSources.every(kind => kind === "review"));
+    assert(!invoked.some(name => ["ui_dashboard_snapshot", "ui_board_snapshot"].includes(name)));
     await page.evaluate(() => document.querySelector("iframe").contentWindow.postMessage({
       jsonrpc:"2.0", method: "ui/notifications/tool-result", params: {structuredContent: {card: {kind: "task", id: 1}}}
     }, "*"));

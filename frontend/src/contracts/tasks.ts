@@ -174,6 +174,7 @@ export interface TaskDetail {
   worktree_shortcuts: boolean;
   git_links: GitLink[];
   comments: Page<TaskComment>;
+  comments_since_verification: number | null;
   recurrence: Recurrence | null;
   project_notes_html: RenderedHtml;
   proposal_html: { description: RenderedHtml; criteria: RenderedHtml[] }[];

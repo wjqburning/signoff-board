@@ -7,7 +7,7 @@ use sha2::Digest;
 
 const LIMIT: usize = 10;
 const STALE: Error = Error::Conflict(
-    "Invalid task change cursor. Refresh get_resume_context and review the latest task.",
+    "Invalid task change cursor. Read get_task or get_resume_context without since and review the latest task.",
 );
 
 #[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -49,28 +49,37 @@ enum Change {
 }
 
 #[derive(Serialize)]
-pub struct ProgressReceipt {
+pub struct ProgressReceipt<T = Task> {
     #[serde(flatten)]
-    pub task: Task,
+    pub task: T,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub changes: Option<TaskChanges>,
 }
 
 #[cfg(feature = "mcp")]
-impl ProgressReceipt {
-    pub fn compact(self) -> impl Serialize {
-        #[derive(Serialize)]
-        struct Receipt {
-            id: i64,
-            status: Status,
-            edit_revision: i64,
-            #[serde(skip_serializing_if = "Option::is_none")]
-            changes: Option<TaskChanges>,
+#[derive(Serialize)]
+pub struct CompactTask {
+    id: i64,
+    status: Status,
+    edit_revision: i64,
+}
+
+#[cfg(feature = "mcp")]
+impl From<&Task> for CompactTask {
+    fn from(task: &Task) -> Self {
+        Self {
+            id: task.id,
+            status: task.status,
+            edit_revision: task.edit_revision,
         }
-        Receipt {
-            id: self.task.id,
-            status: self.task.status,
-            edit_revision: self.task.edit_revision,
+    }
+}
+
+#[cfg(feature = "mcp")]
+impl ProgressReceipt {
+    pub fn compact(self) -> ProgressReceipt<CompactTask> {
+        ProgressReceipt {
+            task: CompactTask::from(&self.task),
             changes: self.changes,
         }
     }
@@ -126,6 +135,21 @@ impl ChangeCursor {
             return Err(STALE);
         }
         Ok((position, status.parse()?))
+    }
+
+    pub(crate) fn ensure_comments_current(
+        &self,
+        store: &Store,
+        db: &Connection,
+        id: i64,
+    ) -> Result<()> {
+        let (current, _) = Self::read(store, db, id, Some(self))?;
+        if self.comment_id != current.comment_id {
+            return Err(Error::Conflict(
+                "New comments. Read get_task with compact=true and since, review all pages, then submit with the latest change_cursor.",
+            ));
+        }
+        Ok(())
     }
 
     pub(crate) fn changes(

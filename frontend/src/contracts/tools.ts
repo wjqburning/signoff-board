@@ -121,7 +121,7 @@ export interface Commands {
   ui_edit_defect: [{ attachments: AttachmentChanges; defect_id: number; expected_revision: number; draft: DefectDraft }, Defect];
   ui_defect_action: [{ defect_id: number; expected_revision: number; action: DefectAction }, Defect];
   ui_convert_defect: [{ defect_id: number; expected_revision: number }, Task];
-  ui_board_revision: [Record<string, never>, { revision: number; draft_scope: string }];
+  ui_board_revision: [{ read_only?: boolean }, { revision: number; draft_scope: string }];
   ui_record_label: [{ target: string }, { label: string | null }];
   ui_diagram_source: [{ offset: number }, { script: string; next_offset: number | null }];
   ui_preview_markdown: [{ source: string }, {

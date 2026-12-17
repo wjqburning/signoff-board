@@ -725,6 +725,16 @@ In development builds, an outline appears for records with at least two top-leve
 
 Use `[task](signoff://task/42)`, `[defect](signoff://defect/8)` or `[log](signoff://attachment/17)`. Select the label to look up the title or filename on this board. Unavailable records keep their labels. References never create relationships, download files or contact external services.
 
+### Tables and source comparisons
+
+In development builds, select a Markdown column heading to cycle through ascending, descending and original order. **Filter table** searches across all columns. **Reset table** clears the filter and restores the original order. These controls affect only the table you are viewing.
+
+- In task or defect **Edit history**, expand **Compare Markdown source** under a changed description or acceptance criteria.
+- In an execution or verification snapshot, compare the recorded description or criteria with the current task when they differ. Earlier snapshots may only contain criteria.
+- In the prompt library, open **Version history → View version**, enter a second version number and select **Compare Markdown source**. The older version appears first. Comparing versions never restores a prompt.
+
+The comparison marks added and removed lines with `+` and `−`. Select **Show unchanged lines** for context. Source text, including HTML, remains literal.
+
 ### Mermaid example
 
 In development builds, the bundled renderer loads when a diagram comes into view. Use `flowchart`, `graph`, `sequenceDiagram` or `stateDiagram-v2`. Toggle the source to inspect it or copy manually if clipboard access is unavailable. Keep diagrams within 5,000 characters, 120 lines or semicolon-separated statements and 100 edges. Avoid HTML, external addresses, styles, configuration directives and click handlers. If rendering fails, the source stays visible with an explanation.
@@ -770,14 +780,16 @@ The client asks the person to confirm the plan and changes together. Approval sa
 - Group records by `operation`. One call can create, update or delete several records and still have failed items. An unchanged retry does not repeat a successful write. A failed entry identifies the attempted write, not a committed change. Check the current task before retrying.
 - Only agent write tools are covered. Reads, background polling and manual actions in the desktop app or chat cards do not create agent entries. Deleting a task retains the audit metadata under its old ID. Restoring a backup restores its audit history too.
 
-**Discovering tools (development version)**　Clients that support MCP resources can read `signoff://board/tools` via `resources/read` for tool names and a URI template. If you know the name, read `signoff://board/tools/get_task` directly for its full `tools/list` definition. Both resources exclude app-only tools. Reading a definition grants no permissions and runs no actions. Invoke tools through `tools/call`. The host decides whether to preload the full list. Reuse definitions that are already loaded.
+**Discovering tools (development version)**　Clients that support MCP resources can read `signoff://board/tools` via `resources/read` for tool names and a URI template. If you know the name, read `signoff://board/tools/get_task` directly for its full `tools/list` definition. Both resources exclude app-only tools. Ordinary clients omit embedded icons. MCP Apps hosts retain them. Reading a definition grants no permissions and runs no actions. Invoke tools through `tools/call`. The host decides whether to preload the full list. Reuse definitions that are already loaded.
 
 **Read only what you need (development version)**. Pass `"compact": true` to the following MCP tools. Omit the parameter to keep the full response.
 
 | Goal | Usage |
 | --- | --- |
 | Select a project | `list_projects` returns each ID, name and archive flag. Read the selected project's conventions with `get_project`. |
+| Claim work | Pass the latest `edit_revision` as `expected_revision` to `claim_task`. After linking a session, use the revision returned by the link operation. New claims reject stale revisions. Compact results include `claim_event_id` and `next_step`. Reread the task on `refresh_task`. |
 | Report progress | `update_progress` returns `id`, `status` and `edit_revision`. Passing `since` still returns `changes` and the next cursor. |
+| Submit verification | `record_verification` returns this request’s `verification_id`, the current `latest_verification_id`, status, revision and `next_step`. The IDs may differ on a retry. Check `unanswered_items` for missing replies to numbered return feedback. Full responses also flag missing replies. The review card keeps showing replies that leave an item open. |
 | Recheck before verification | `get_task` returns the task, relations, Git links, active claim event ID, requirements change, feedback, latest evidence and environment state. Omit `compact` for comments, full delivery records and activity. Passing both `compact: true` and `before_event_id` returns only the older event page with `items` and `next_before_id`. |
 
 **Resume a known task after a restart or chat change (development version)**. Try “Resume task #18 and tell me where we stopped and what is blocking it.” Call the read-only `get_resume_context` with `{"task_id":18}`. The result includes current requirements, unfinished prerequisites, Git links, last progress, verification summary, return feedback, release reason and the three newest comment previews. Each preview is limited to 500 characters and marked `truncated` when shortened. Use `get_task` for full evidence and `list_task_comments` for the discussion.
@@ -795,7 +807,9 @@ The client asks the person to confirm the plan and changes together. Approval sa
 - `changes.new_comments` contains up to ten new previews in ascending ID order. Deduplicate by ID and save the new `resume_cursor` after processing the page. While `has_more` is true, repeat with the new cursor. Progress and verification reflect the latest state. Consult task history for intervening events.
 - The MCP process keeps the last 128 checkpoints and field digests in memory. Omit `since` for a full read after a restart, an expired cursor, a board or task mismatch, or loss of the previous context. Cursors do not grant ownership. Keep the separate `change_cursor` below for notices.
 
-**Check for changes during work (development version)**. After claiming task #18, keep the `change_cursor` from `get_resume_context`. Between steps and before verification, call the read-only `check_task_changes` with `task_id` set to `18` and the entire cursor object as `since`. When reporting progress, you can instead add `since` to `update_progress` and read the same result under `changes`. The board does not wake idle sessions.
+**Check for changes during work (development version)**. Keep the `change_cursor` from the first full `get_task` read. It shares the task snapshot and remains usable after claiming. When resuming, a full `get_resume_context` also provides a cursor. Pass the latest cursor as `since` to `update_progress` and to the compact `get_task` recheck before verification. Read notices and the next cursor under `changes`. Use `check_task_changes` for independent checks. Omitting `since` skips comment checks. For `get_task`, use `since` only with `compact=true` and without `before_event_id`. The board does not wake idle sessions.
+
+After reading all pages, pass the final `change_cursor` as `since` to `record_verification`. If another comment arrived, the new submission fails and the task stays unchanged. Review the new comments and submit with the latest cursor. Use a fresh `request_id` if the report changed. Retrying a successful request unchanged does not add a round. Omitting `since` skips the comment check. Claim and requirement checks still apply.
 
 - Read each entry in `notices`. Check the full discussion and reply when needed. If the title, description or acceptance criteria changed, read `get_task` and recheck every criterion. Review return feedback, stop after approval and confirm ownership after assignment changes. Comment and note previews do not grant permission to act.
 - Keep the new `change_cursor` after each page. While `has_more` is true, continue with `check_task_changes` even if a page has no notices. Read-only checks need no claim credentials. If the cursor is stale or belongs to another task or board, refresh `get_resume_context` and review the latest task.
@@ -805,7 +819,7 @@ To resume work, call the read-only `list_follow_ups` with e.g. `{"project_id":1,
 1. Call `list_tasks` with `{"status":"ready"}` to exclude blocked tasks and reserved transfers by default. Set `include_blocked: true` to inspect both. Use `get_task` to read the task, return feedback, and release reason.
 2. Call `claim_task` with `task_id`, `agent` and a fresh UUID v4 as `claim_id`. Pass the `launch_id` from the launch instructions when supplied. If `requires_launch_id` is true, only the latest transfer token works. Keep the claim ID for progress and verification. Generate a new one to claim again after a return or release. One Agent wins a concurrent claim.
 3. Use `update_progress` with a new request UUID for each update. Reuse that UUID only to retry the same write.
-4. Use `record_verification` to submit a Markdown conclusion, evidence and gaps. Shared evidence can cover several criteria. Only evidenced passes with all reported CI jobs passing on the submitted result go to **Human Review**.
+4. Recheck `get_task` with `compact=true` and the latest `since`. Read all change pages before calling `record_verification` to submit a Markdown conclusion, evidence and gaps. Shared evidence can cover several criteria. Only evidenced passes with all reported CI jobs passing on the submitted result go to **Human Review**.
 5. A human approves or returns the specific verification shown on the board. Returning reopens the task for a new claim and retains the feedback and prior evidence.
 
 In `update_progress`, write the next step or question in the Markdown `note`. Set `state` to `running` (default), `waiting_input` for a human decision, `blocked` for a dependency or `failed` for a stopped attempt. Use a fresh request ID on each change and report `running` when work resumes. A report leaves the claim in place and grants no approval or authorization. Read the latest state from `get_task.agent_activity`.
@@ -843,6 +857,8 @@ The desktop uses Tauri commands to call the same Rust library as the MCP server.
 The development server restricts UI tools such as `ui_review_task` per connection. Ordinary clients can discover and call only model tools. If your client lacks confirmation forms, use the desktop app for actions that require confirmation.
 
 Interactive hosts must declare `extensions["io.modelcontextprotocol/ui"]` in the client capabilities. With MCP 2026-07-28, send those capabilities on each request in `_meta["io.modelcontextprotocol/clientCapabilities"]`. With the initialization handshake, send them in `initialize.params.capabilities`. Hosts must deliver the `_meta` from `ui_board_source` only to the app and provide a secure context with Web Crypto. The app signs each private request using an in-memory key. Hosts can omit custom request metadata. After reconnecting to the same board, refresh the card to renew the credential. Use the desktop app if these features are unavailable. Keep app tools and credentials away from the model. Give only trusted hosts and local processes direct access to the server or database.
+
+**Review cards**　Polling a conversation card does not generate recurring tasks. Choose **Show all evidence** to expand a long report. Open **New comments since submission** to read the latest page. Earlier comments remain on the task timeline. Older snapshots show recent comments without inferring when they arrived relative to submission. Discussion cannot change the criteria or sign off a task.
 
 ### Verification example
 
@@ -1069,7 +1085,7 @@ Try “Show task #18 as a Signoff card” or “Show today's plan”. The agent 
 
 If the MCP service restarts, select **Refresh** on the card to reconnect to the same board. If the client connects to a different database path, open a new card for that board. After an upgrade, reopen the conversation to reload the card. If the client drops app result metadata, use the desktop app. Refreshing does not resubmit your decision.
 
-When you approve or return a task, decide on a batch or mark a watch reminder as handled in chat, visible **Review queue**, **Agent status**, **Task batch** and **Watch summary** cards for the same board check for changes immediately if the client allows cards to communicate. They also check when you scroll back to them or return to the conversation. While visible, these cards check every four seconds even if the client isolates messages. Refresh other cards manually.
+When you approve or return a task, decide on a batch or mark a watch reminder as handled in chat, visible **Review queue**, **Agent status**, **Task batch** and **Watch summary** cards for the same board check for changes immediately if the client allows cards to communicate. They also check when you scroll back to them or return to the conversation. While visible, these cards check every four seconds even if the client isolates messages. While a review card is visible and still awaiting a decision on its original round, it also checks for updates every four seconds. Opening details pauses that check. Refresh other cards manually.
 
 Each review card refers to one submission. Open task details to inspect any newer submission. A person approves or returns the work. Defect conversion can also use the MCP confirmation form below.
 

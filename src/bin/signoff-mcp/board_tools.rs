@@ -21,6 +21,13 @@ struct BackupRequest {
 }
 
 #[derive(Deserialize, JsonSchema)]
+struct RevisionQuery {
+    /// Conversation cards check for changes without generating recurring tasks.
+    #[serde(default)]
+    read_only: bool,
+}
+
+#[derive(Deserialize, JsonSchema)]
 struct Dashboard {
     /// The calendar date in the viewer's local timezone, as YYYY-MM-DD.
     date: String,
@@ -127,8 +134,15 @@ impl Server {
     }
 
     #[tool(description = "Check whether the board database changed since the last refresh.", meta = ui_only())]
-    async fn ui_board_revision(&self) -> CallToolResult {
-        result(self.revision.read())
+    async fn ui_board_revision(
+        &self,
+        Parameters(query): Parameters<RevisionQuery>,
+    ) -> CallToolResult {
+        result(if query.read_only {
+            self.revision.read_only()
+        } else {
+            self.revision.read()
+        })
     }
 
     #[tool(description = "Read the requested pages of the board or archive as one snapshot.", meta = ui_only())]

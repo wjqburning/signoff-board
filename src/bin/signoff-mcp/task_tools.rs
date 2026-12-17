@@ -1,6 +1,6 @@
 use super::{
-    BatchRequest, Deleted, DependencyAction, Deserialize, Detail, DuePage, JsonSchema, Server,
-    TaskPage, TaskVersion, agents, board_ui, cards, codex, json, result, ui_only,
+    BatchRequest, Deleted, DependencyAction, Deserialize, DuePage, JsonSchema, Server, TaskPage,
+    TaskVersion, agents, board_ui, cards, codex, json, result, ui_only,
 };
 use rmcp::{handler::server::wrapper::Parameters, model::CallToolResult, tool, tool_router};
 
@@ -53,8 +53,8 @@ struct StartAgentTask {
 
 #[derive(Deserialize, JsonSchema)]
 struct BoardDetail {
-    #[serde(flatten)]
-    detail: Detail,
+    task_id: i64,
+    before_event_id: Option<i64>,
     activity_pages: Option<u16>,
     verification_pages: Option<u16>,
 }
@@ -192,8 +192,8 @@ impl Server {
     async fn ui_get_task(&self, Parameters(input): Parameters<BoardDetail>) -> CallToolResult {
         result(board_ui::task_detail(
             &self.store,
-            input.detail.task_id,
-            input.detail.before_event_id,
+            input.task_id,
+            input.before_event_id,
             input.activity_pages,
             input.verification_pages,
         ))

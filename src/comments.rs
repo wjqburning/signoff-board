@@ -275,6 +275,23 @@ fn archived(db: &Connection, task: i64) -> Result<bool> {
     .ok_or(Error::NotFound(task))
 }
 
+pub(crate) fn count_since(
+    db: &Connection,
+    task_id: i64,
+    recent: &Page<TaskComment>,
+    after: i64,
+) -> Result<usize> {
+    // Only count in SQLite when the newest page does not reach the snapshot.
+    if recent.next_before_id.is_some_and(|oldest| oldest > after) {
+        return Ok(db.query_row(
+            "SELECT count(*) FROM task_comments WHERE task_id = ?1 AND id > ?2",
+            params![task_id, after],
+            |row| row.get(0),
+        )?);
+    }
+    Ok(recent.items.partition_point(|comment| comment.id > after))
+}
+
 pub(crate) fn page(db: &Connection, task: i64, before: Option<i64>) -> Result<Page<TaskComment>> {
     const LIMIT: usize = 10;
     let mut statement = db.prepare(

@@ -11,7 +11,7 @@ mod reviews;
 mod task_details;
 mod task_lifecycle;
 mod task_writes;
-use claims::{active_claim_event_id, insert_event, replayed_task, require_claim};
+use claims::{active_claim_event_id, insert_event, replayed_event, require_claim};
 use dependencies::{ensure_unblocked, read_task_reference, task_relations};
 use projects::{
     PROJECT_FIELDS, PROJECT_TASK_COUNT, ensure_project_exists, project_by_id, project_overviews,
@@ -505,8 +505,16 @@ pub enum DependencyAction {
     Remove,
 }
 
+pub struct VerificationReceipt {
+    pub task: Task,
+    pub verification_id: i64,
+    pub unanswered_items: Vec<usize>,
+}
+
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct VerificationBrief {
+    #[serde(skip_serializing)]
+    pub(crate) last_comment_id: Option<i64>,
     pub title: String,
     pub description: String,
 }
@@ -644,6 +652,8 @@ pub struct TaskDetail {
     pub agent_activity: Option<AgentActivity>,
     pub git_links: Vec<GitLink>,
     pub comments: Page<TaskComment>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub comments_since_verification: Option<usize>,
     pub recurrence: Option<Recurrence>,
     pub proposal: Option<Proposal>,
     pub attachments: Vec<Attachment>,

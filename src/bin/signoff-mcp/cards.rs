@@ -73,6 +73,9 @@ impl Card {
                         .latest_verification
                         .ok_or(Error::Conflict("This task has no verification yet."))?;
                     summary["verification_id"] = json!(event.id);
+                    if let Some(count) = detail.comments_since_verification {
+                        summary["comments_since_verification"] = json!(count);
+                    }
                     if !event.environment_observations.is_empty() {
                         summary["environment_observations"] = json!(event.environment_observations);
                     }

@@ -40,7 +40,7 @@ use signoff_board::backups::{BackupAction, Backups};
 use signoff_board::{
     AttachmentChanges, BoardScope, DashboardPages, DefectAction, DefectDraft, DefectQuery,
     DependencyAction, DuePeriod, Error, ProjectDraft, ProjectFilters, Status, Store, TaskContext,
-    TaskDraft, TaskFilters, TaskVersion, Verification, board_ui,
+    TaskDraft, TaskFilters, TaskVersion, board_ui,
 };
 use std::collections::HashMap;
 use std::sync::{Arc, OnceLock};
@@ -137,14 +137,6 @@ struct TaskId {
 }
 
 #[derive(Deserialize, JsonSchema)]
-struct Detail {
-    #[serde(default)]
-    compact: bool,
-    task_id: i64,
-    before_event_id: Option<i64>,
-}
-
-#[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 struct AuditQuery {
     /// Omit to inspect writes across the board, including projects and defects.
@@ -156,34 +148,6 @@ struct AuditQuery {
 struct TaskPage {
     task_id: i64,
     before_id: Option<i64>,
-}
-
-#[derive(Deserialize, JsonSchema)]
-#[serde(deny_unknown_fields)]
-struct Progress {
-    #[serde(default)]
-    compact: bool,
-    /// Include the last change_cursor to check for feedback while reporting progress.
-    since: Option<agents::changes::ChangeCursor>,
-    /// Omit for running. Use waiting_input for a decision, blocked for a dependency, failed for a stopped attempt.
-    #[serde(default)]
-    state: signoff_board::ProgressState,
-    task_id: i64,
-    claim_id: String,
-    /// Generate a new UUID v4 for each distinct update. Reuse it when retrying.
-    request_id: String,
-    note: String,
-}
-
-#[derive(Deserialize, JsonSchema)]
-struct Verify {
-    task_id: i64,
-    claim_id: String,
-    /// Generate a new UUID v4 for each distinct verification. Reuse it when retrying.
-    request_id: String,
-    verification: Verification,
-    /// When get_task reports a requirements_change, recheck the latest requirements and include its id.
-    requirements_change_id: Option<i64>,
 }
 
 #[derive(Serialize)]
@@ -303,7 +267,9 @@ impl ServerHandler for Server {
         let tools = if supports_apps(&context) {
             self.app_tools()
         } else {
-            let mut tools: Vec<_> = discovery::model_tools(&self.tool_router).cloned().collect();
+            let mut tools: Vec<_> = discovery::model_tools(&self.tool_router)
+                .map(discovery::plain_definition)
+                .collect();
             tools.sort_unstable_by(|a, b| a.name.cmp(&b.name));
             tools
         };
@@ -350,7 +316,8 @@ impl ServerHandler for Server {
                 "Optional tool index via resources/read at signoff://board/tools. ",
                 "Read get_task and relevant comments before claiming. Use the supplied launch_id for handoffs. Stop if required but missing. ",
                 "Use a fresh UUID v4 per claim or request. Resume with get_resume_context and the original claim_id. ",
-                "Prefer compact=true for list_projects and update_progress. Check task changes before verification. ",
+                "Prefer compact=true for list_projects, claim_task, update_progress and record_verification. ",
+                "Keep get_task.change_cursor. Before verification call get_task with compact=true and since=change_cursor. Review all pages via check_task_changes. Submit with since set to the final change_cursor. ",
                 "Write concise Markdown with observed outcomes, gaps and evidence. Preserve manual entries and check revisions. ",
                 "Never weaken requirements or bypass confirmation. Only humans release claims or sign off. ",
                 "Cite get_work_report sources. Show requested views and interactive results via show_card once per decision_key, except background or batch work."
@@ -388,11 +355,13 @@ impl ServerHandler for Server {
     async fn read_resource(
         &self,
         request: ReadResourceRequestParams,
-        _: RequestContext<RoleServer>,
+        context: RequestContext<RoleServer>,
     ) -> Result<ReadResourceResponse, ErrorData> {
         self.record_activity();
         if request.uri != BOARD_URI && request.uri != CARD_URI {
-            let record = if let Some(resource) = discovery::read(&self.tool_router, &request.uri) {
+            let record = if let Some(resource) =
+                discovery::read(&self.tool_router, &request.uri, supports_apps(&context))
+            {
                 resource?
             } else {
                 self.store

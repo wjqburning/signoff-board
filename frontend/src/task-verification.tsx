@@ -1,15 +1,16 @@
-import type { RenderedHtml } from "./contract";
-import { CriterionText, Outcome, outcomeLabels, verificationChanged, verificationChecks } from "./verification-checks";
+import { CriterionText, Outcome, criteriaChanged, outcomeLabels, verificationChanged, verificationChecks } from "./verification-checks";
 import { EvidenceDelta, FeedbackComparison } from "./round-comparison";
 import { DraftSlot, useDraftForm, useInitialDraft } from "./drafts";
-import { useId, useState, type FormEvent } from "react";
+import { useId, useLayoutEffect, useRef, useState, type FormEvent } from "react";
+import { TaskCommentItem } from "./task-comments";
 import { Choice, Markdown } from "./controls";
 import { MarkdownField } from "./markdown-field";
+import { MarkdownDiff } from "./markdown-diff";
 import { DeliveryRecords, type DeliveryEditor } from "./delivery-records";
 import { useI18n } from "./i18n";
 import { CheckIcon, ChevronDownIcon, ReturnIcon } from "./icons";
 import {
-  errorMessage, type DetailView, type Event, type OpenLink, type Page, type ReviewDraft,
+  errorMessage, type DetailView, type Event, type OpenLink, type RenderedHtml, type ReviewDraft,
   type TaskDetail, type Tool,
 } from "./contract";
 import type { DetailPage, DetailProps } from "./task-detail-types";
@@ -44,12 +45,16 @@ function Evidence({ references, sources, added }: { references: RenderedHtml[]; 
   );
 }
 
-export function RequirementsSnapshot({ event }: { event: Event }) {
+function criteriaSource(criteria: string[]) {
+  return criteria.map((text, index) => `${index + 1}. ${text.replaceAll("\n", "\n    ")}`).join("\n");
+}
+
+export function RequirementsSnapshot({ event, detail }: { event: Event; detail: TaskDetail }) {
   const { t } = useI18n();
   const start = event.execution_snapshot;
   const brief = start ?? event.verification_brief;
   const description = start ? event.execution_description_html : event.verification_description_html;
-  const criteria = start?.criteria ?? event.verification_criteria ?? [];
+  const criteria = start?.criteria ?? event.verification_criteria;
   const rendered = start ? event.execution_criteria_html : event.verification_criteria_html;
   return <details className="verification-snapshot">
     <summary>{t(start ? "Execution snapshot" : "Verification snapshot")}</summary>
@@ -57,15 +62,19 @@ export function RequirementsSnapshot({ event }: { event: Event }) {
       <strong>{brief.title}</strong>
       {description && <Markdown html={description} />}
     </> : <p className="muted">{t("Only the criteria were recorded for this earlier verification.")}</p>}
-    {criteria.length > 0 && <ol>{criteria.map((text, index) => <li key={index}>
+    {criteria && criteria.length > 0 && <ol>{criteria.map((text, index) => <li key={index}>
       <CriterionText text={text} html={rendered?.[index]} />
     </li>)}</ol>}
+    {brief && brief.description !== detail.raw_description &&
+      <MarkdownDiff label={t("Compare with current description")} before={brief.description} after={detail.raw_description} />}
+    {criteria && criteriaChanged(criteria, detail.task.criteria) &&
+      <MarkdownDiff label={t("Compare with current criteria")} before={criteriaSource(criteria)} after={criteriaSource(detail.task.criteria)} />}
   </details>;
 }
 
-export function Verification({ event, criterion, deliveryEditor, taskId, tool, comparison }: {
+export function Verification({ event, criterion, deliveryEditor, detail, tool, comparison }: {
   comparison?: TaskDetail["comparison"];
-  taskId: number; tool: Tool;
+  detail: TaskDetail; tool: Tool;
   event: Event; criterion?: string; deliveryEditor?: DeliveryEditor;
 }) {
   const { t } = useI18n();
@@ -93,9 +102,9 @@ export function Verification({ event, criterion, deliveryEditor, taskId, tool, c
             {label === "Test results" ? <Markdown html={entries[index]} /> : <code>{line}</code>}
           </li>)}</ul>
         </section> : null)}
-      {event.verification.deliveries?.length ? <DeliveryRecords key={event.id} taskId={taskId} tool={tool} event={event}
+      {event.verification.deliveries?.length ? <DeliveryRecords key={event.id} taskId={detail.task.id} tool={tool} event={event}
         editor={deliveryEditor} deliveries={event.verification.deliveries} /> : null}
-      <RequirementsSnapshot event={event} />
+      <RequirementsSnapshot event={event} detail={detail} />
       <ol className="verification-checks">
         {checks.map((check) => (
           <li className="verification-check" data-outcome={check.outcome} key={check.criteria[0]} value={check.criteria[0]}>
@@ -132,9 +141,8 @@ export function Verification({ event, criterion, deliveryEditor, taskId, tool, c
   );
 }
 
-export function EarlierVerifications({ history, view, paging, onViewChanged, onLoadPage, taskId, tool }: {
-  taskId: number; tool: Tool;
-  history?: Page<Event>;
+export function EarlierVerifications({ detail, view, paging, onViewChanged, onLoadPage, tool }: {
+  detail: TaskDetail; tool: Tool;
   view: DetailView;
   paging: DetailPage | null;
   onViewChanged: DetailProps["onViewChanged"];
@@ -143,6 +151,7 @@ export function EarlierVerifications({ history, view, paging, onViewChanged, onL
   const { t } = useI18n();
   const panelId = useId();
   const { historyOpen: open, criterion } = view;
+  const history = detail.earlier_verifications;
   const events = history?.items ?? [];
   const options = new Map<string, string>();
   const parser = new DOMParser();
@@ -171,7 +180,7 @@ export function EarlierVerifications({ history, view, paging, onViewChanged, onL
         {shown.map((event) => (
           <article className="event" key={event.id}>
             <EventMeta event={event} />
-            <Verification event={event} taskId={taskId} tool={tool} criterion={criterion} />
+            <Verification event={event} detail={detail} tool={tool} criterion={criterion} />
           </article>
         ))}
         {(!history || history.next_before_id !== null) && (
@@ -241,12 +250,56 @@ function Review({ id, verification, tool, openLink, report, after, draft, saveDr
   );
 }
 
+function ReviewComments({ detail, tool }: { detail: TaskDetail; tool: Tool }) {
+  const { t } = useI18n();
+  const [open, setOpen] = useState(false);
+  const { comments, comments_since_verification: count } = detail;
+  if (count === 0 || !comments.items.length) return null;
+  const visible = Math.min(count ?? comments.items.length, comments.items.length);
+  const hasOlder = comments.next_before_id != null && (count == null || count > visible);
+  return <details className="review-comments" onToggle={event => setOpen(event.currentTarget.open)}>
+    <summary>{count == null ? t("Recent comments · submission boundary unknown") :
+      t("New comments since submission · {count}", { count })}</summary>
+    {open && comments.items.slice(0, visible).map(comment =>
+      <TaskCommentItem key={comment.id} comment={comment} tool={tool} />)}
+    {hasOlder && <p className="muted">{t("See the task timeline for older comments.")}</p>}
+  </details>;
+}
+
+function ReviewEvidence(props: Parameters<typeof Verification>[0]) {
+  const { t } = useI18n();
+  const container = useRef<HTMLDivElement>(null);
+  const [overflow, setOverflow] = useState(false);
+  const [expanded, setExpanded] = useState(false);
+  const id = useId();
+  useLayoutEffect(() => {
+    const panel = container.current;
+    const content = panel?.firstElementChild;
+    if (!panel || !content || !panel.closest(".conversation-card")) return;
+    const measure = () => setOverflow(panel.scrollHeight > panel.clientHeight + 1);
+    const observer = new ResizeObserver(measure);
+    observer.observe(panel);
+    observer.observe(content);
+    measure();
+    return () => observer.disconnect();
+  }, []);
+  return <>
+    <div id={id} ref={container} className="review-evidence" data-expanded={expanded}>
+      <Verification {...props} />
+    </div>
+    {(overflow || expanded) && <button className="compact-button" type="button"
+      aria-controls={id} aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
+      {t(expanded ? "Collapse evidence" : "Show all evidence")}
+    </button>}
+  </>;
+}
+
 export function LatestVerification({ detail, tool, openLink, report, onTaskChanged, reviewDraft, saveReviewDraft, deliveryEditor }:
   Pick<DetailProps, "tool" | "openLink" | "report" | "onTaskChanged" | "reviewDraft" | "saveReviewDraft"> & { detail: TaskDetail; deliveryEditor?: DeliveryEditor }) {
   const { t } = useI18n();
   const { task, latest_verification: latest } = detail;
   if (!latest?.verification || !latest.verification_outcome) return null;
-  return <section className="detail-section latest-verification" data-outcome={latest.verification_outcome}>
+  return <section key={latest.id} className="detail-section latest-verification" data-outcome={latest.verification_outcome}>
     <div className="section-heading">
       <h3>{t("Latest verification")}</h3>
       <Outcome outcome={latest.verification_outcome} />
@@ -255,9 +308,10 @@ export function LatestVerification({ detail, tool, openLink, report, onTaskChang
     {verificationChanged(detail) &&
       <p className="muted">{t("The task has changed. This result applies to the snapshot below.")}</p>}
     <FeedbackComparison detail={detail} event={latest} />
-    <Verification event={latest} comparison={detail.comparison} taskId={task.id} tool={tool} deliveryEditor={deliveryEditor} />
+    <ReviewComments detail={detail} tool={tool} />
+    <ReviewEvidence event={latest} comparison={detail.comparison} detail={detail} tool={tool} deliveryEditor={deliveryEditor} />
     {task.status === "in_review" &&
-      <DraftSlot key={latest.id} id={"review:" + task.id + ":" + latest.id}>
+      <DraftSlot id={"review:" + task.id + ":" + latest.id}>
         {task.defect_id && <p className="muted">{t(detail.can_close_defect
           ? "Approve alone leaves the defect awaiting verification. Close it only after checking the retest evidence."
           : "No current retest for this defect. Approval leaves it awaiting verification.")}</p>}

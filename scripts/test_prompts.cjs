@@ -17,7 +17,8 @@ testBoard(`
         return {items: match ? [structuredClone(prompt)] : [], has_more:false};
       }
       if (name === "ui_preview_markdown") return {html:"<strong>Review</strong>", checklist:[]};
-      if (name === "get_prompt") return {...prompt, variables:["task.id","module","task.branch"], version:args.version ?? prompt.version};
+      if (name === "get_prompt") return {...prompt, variables:["task.id","module","task.branch"],
+        body:args.version===1 ? window.originalBody : prompt.body, version:args.version ?? prompt.version};
       if (name === "list_prompt_versions") return {items:[prompt, {...prompt, version:1}],has_more:false};
       if (name === "ui_manage_prompt") {
         const a = args.action;
@@ -27,6 +28,7 @@ testBoard(`
         else if (a.kind === "favorite") prompt.favorite = a.favorite;
         else if (a.kind === "archive") prompt.archived = a.archived;
         else prompt = {...prompt,...a.draft, version:prompt.version+1};
+        if (a.kind === "create") window.originalBody = prompt.body;
         prompt.revision = "r"+window.actions.length;
         return structuredClone(prompt);
       }
@@ -86,9 +88,18 @@ testBoard(`
   await click("Cancel");
   await click("Edit");
   await input("name").fill("First review");
+  await input("body").fill("Updated {{module}}");
   await click("Save changes");
   await click("Version history");
   await page.getByText("View version",{exact:true}).last().click();
+  const number = page.getByRole("spinbutton", {name:"Compare v1 with"});
+  assert.equal(await number.inputValue(), "2");
+  await number.fill("1");
+  assert(await page.getByRole("button",{name:"Compare Markdown source"}).isDisabled());
+  await number.fill("2");
+  await click("Compare Markdown source");
+  assert.equal(await page.locator("pre.md-added").textContent(),"+ Updated {{module}}");
+  assert.match(await page.locator("pre.md-removed").textContent(),/Review #/);
   await click("Restore this version");
   await click("Archive");
   await page.getByText("No matching prompts.").waitFor();

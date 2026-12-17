@@ -109,7 +109,7 @@ Agent 客户端             → MCP 服务   → 同一套 Rust 业务逻辑
 
 #### 第一阶段 · 复用解析结果
 
-[第 61 项](../TODO.zh-CN.md#markdown-实施计划)分七步实施。前六步复用已有解析能力，第七步把标记为 `mermaid` 的代码块交给图表渲染器。交互和保存逻辑由看板实现。
+[第 61 项](../TODO.zh-CN.md#markdown-实施计划)的第一阶段分七步实施。前六步复用已有解析能力，第七步把标记为 `mermaid` 的代码块交给图表渲染器。交互和保存逻辑由看板实现。
 
 | 能力 | 实现与验收要点 |
 | --- | --- |
@@ -127,10 +127,10 @@ Agent 客户端             → MCP 服务   → 同一套 Rust 业务逻辑
 
 **离线渲染边界**　桌面端与 MCP 的 `ui_diagram_source` 只返回内置资源分块。首张可见图表按需加载 Mermaid 11.17.2，校验 SHA-256 后复用。禁用自定义配置、链接与脚本，嵌入前检查 SVG 元素和资源引用。Chrome 离线测试覆盖完整看板、窄会话卡片与模拟桌面桥接。桌面策略会拦截 Mermaid 临时测量时的内联样式，最终图形在独立的 Shadow DOM 内使用带 nonce 的样式。测试核对拦截范围、最终样式和图形尺寸。未在安装版 WebView 或真实 Codex 中复测。
 
-#### 第二阶段 · 按需评估
+#### 第二阶段 · 交互表格与原文对比
 
-- [TanStack Table](https://tanstack.com/table/latest) 用于大型表格的排序和筛选。视图操作不改写原文。
-- [similar](https://docs.rs/similar/latest/similar/) 用于比较两版 Markdown 原文，保留既有历史与验收快照。
+- [表格工具](../frontend/src/markdown-table.ts)复用渲染出的行，保留链接、格式和原始顺序。数字列按数值排序，其他列按当前语言自然排序，空值排在末尾。每张表独立保存当前视图的筛选和排序状态。
+- [原文对比](../frontend/src/markdown-diff.tsx)用随包提供的 `diff` 库在本地逐行比较原文。展开时才计算差异，复用已有修改记录和快照，提示词只按需读取指定版本。差异计算超出时间或编辑步数限制时，完整显示两版原文。无需修改数据库或 MCP 接口。
 
 暂缓引入 [Milkdown](https://github.com/Milkdown/milkdown) 等所见即所得编辑器。当前重点是阅读、核对和少量修改。只有确认高频手工编辑需求后，再评估编辑器能否无损保留 Agent 写入的 Markdown。
 

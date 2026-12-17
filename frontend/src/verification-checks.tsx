@@ -22,10 +22,12 @@ export function CriterionText({ text, html }: { text: string; html?: RenderedHtm
   return html ? <Markdown html={html} inline={!text.includes("\n") && !text.includes("\r")} /> : text;
 }
 
+export function criteriaChanged(previous: string[], current: string[]) {
+  return previous.length !== current.length || previous.some((text, index) => text !== current[index]);
+}
+
 export function separateCriteria({ task, latest_verification: latest }: TaskDetail) {
-  const previous = latest?.verification_criteria;
-  return !latest?.verification || !previous || previous.length !== task.criteria.length ||
-    previous.some((text, index) => text !== task.criteria[index]);
+  return !latest?.verification || !latest.verification_criteria || criteriaChanged(latest.verification_criteria, task.criteria);
 }
 
 export function verificationChanged(detail: TaskDetail) {

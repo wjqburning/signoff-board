@@ -13,7 +13,7 @@ export function useBoardPoll(
     if (polling.current || !canPoll()) return;
     polling.current = true;
     try {
-      const { revision } = await host.tool("ui_board_revision", {});
+      const { revision } = await host.tool("ui_board_revision", host.card ? { read_only: true } : {});
       if ((revision !== lastRevision.current || displayedDate.current !== localCalendarDate()) && canPoll()) {
         if (await refreshCurrent()) lastRevision.current = revision;
       }
