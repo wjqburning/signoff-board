@@ -173,7 +173,10 @@ def smoke(binary, directory, *, live_ui=False, management=False):
         resources = {r["uri"] for r in request("resources/list")["resources"]}
         uri = board["ui"]["resourceUri"]
         card_uri = tools["show_card"]["_meta"]["ui"]["resourceUri"]
-        assert uri in resources and card_uri in resources
+        # These are the exact addresses saved by V1 hosts, independent of the running build.
+        assert uri == "ui://signoff-board/board.html?v=ZCYCUD3wmMKTBXDDsv061CumTKzsccEf8TapipvXAMY"
+        assert card_uri == "ui://signoff-board/card.html?v=gelG72Qy4UwAAxbxSCKu7YXBt4ucwUFRlvyu9qVZzEo"
+        assert {url for url in resources if url.startswith("ui://")} == {uri, card_uri}
         assert tools["show_card"]["_meta"] == {"ui": {"resourceUri": card_uri}}
         inline = request("resources/read", {"uri": card_uri})["contents"][0]
         assert inline["mimeType"] == "text/html;profile=mcp-app"
@@ -187,16 +190,13 @@ def smoke(binary, directory, *, live_ui=False, management=False):
         assert "<html data-inline" not in resource["text"]
         assert resource["mimeType"] == "text/html;profile=mcp-app"
         assert "ui_board_source" in resource["text"] and "tools/call" in resource["text"]
-        for name, page in (("board", resource), ("card", inline)):
-            base = f"ui://signoff-board/{name}.html"
+        for page in (resource, inline):
+            # A host may keep running the original V1 shell. Review protocol changes for V2.
+            base, version = page["uri"].split("?v=")
             digest = hashlib.sha256(page["text"].encode()).digest()
-            version = base64.urlsafe_b64encode(digest).decode().rstrip("=")
-            assert page["uri"] == f"{base}?v={version}"
-            assert base not in resources
-            for saved_uri in (base, base + "?v=" + "A" * 43):
-                saved, = request("resources/read", {"uri": saved_uri})["contents"]
-                assert saved == {**page, "uri": saved_uri}
-            request("resources/read", {"uri": base + "?v=bad"}, error_code=-32002)
+            assert base64.urlsafe_b64encode(digest).decode().rstrip("=") == version
+            for unknown in (base, base + "?v=" + "A" * 43, base + "?v=bad"):
+                request("resources/read", {"uri": unknown}, error_code=-32002)
 
         if management:
             check_management(call, tools, encoded, database)

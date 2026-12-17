@@ -20,10 +20,7 @@ mod task_tools;
 #[path = "signoff-mcp/ui_auth.rs"]
 mod ui_auth;
 
-use base64::{
-    Engine,
-    engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD},
-};
+use base64::{Engine, engine::general_purpose::STANDARD};
 use rmcp::{
     ErrorData, RoleServer, ServerHandler, ServiceExt,
     handler::server::router::tool::ToolRouter,
@@ -39,7 +36,6 @@ use rmcp::{
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Map, json};
-use sha2::{Digest, Sha256};
 use signoff_board::backups::{BackupAction, Backups};
 use signoff_board::{
     AttachmentChanges, BoardScope, DashboardPages, DefectAction, DefectDraft, DefectQuery,
@@ -54,44 +50,23 @@ const BOARD_TITLE: &str = "验收看板";
 const BOARD_MIME: &str = "text/html;profile=mcp-app";
 const BOARD_SHELL: &str = include_str!("../../assets/board-shell.html");
 
-// Hosts can start a cached shell before resources/read finishes. Version the
-// actual bootstrap code so a protocol change also changes the host's cache key.
+// Hosts persist the full URI in conversations and may run a cached shell.
+// The original digests are permanent V1 identifiers. UI updates use ui_board_source.
 struct AppPage {
-    base: &'static str,
-    uri: String,
+    uri: &'static str,
     html: String,
 }
 
-impl AppPage {
-    fn new(base: &'static str, html: String) -> Self {
-        let version = URL_SAFE_NO_PAD.encode(Sha256::digest(html.as_bytes()));
-        let uri = format!("{base}?v={version}");
-        Self { base, uri, html }
-    }
-
-    fn matches(&self, uri: &str) -> bool {
-        // Saved conversations can refer to an earlier revision or the original bare URI.
-        match uri.split_once("?v=") {
-            None => uri == self.base,
-            Some((base, version)) => {
-                base == self.base && URL_SAFE_NO_PAD.decode_slice(version, &mut [0; 32]) == Ok(32)
-            }
-        }
-    }
-}
-
-static BOARD_PAGE: LazyLock<AppPage> = LazyLock::new(|| {
+static BOARD_PAGE_V1: LazyLock<AppPage> = LazyLock::new(|| AppPage {
+    uri: "ui://signoff-board/board.html?v=ZCYCUD3wmMKTBXDDsv061CumTKzsccEf8TapipvXAMY",
     // Tauri fills its placeholder at page load. The MCP host supplies its own CSP.
-    AppPage::new(
-        "ui://signoff-board/board.html",
-        BOARD_SHELL.replace(" nonce=\"__TAURI_SCRIPT_NONCE__\"", ""),
-    )
+    html: BOARD_SHELL.replace(" nonce=\"__TAURI_SCRIPT_NONCE__\"", ""),
 });
-static CARD_PAGE: LazyLock<AppPage> = LazyLock::new(|| {
-    AppPage::new(
-        "ui://signoff-board/card.html",
-        BOARD_PAGE.html.replacen("<html ", "<html data-inline ", 1),
-    )
+static CARD_PAGE_V1: LazyLock<AppPage> = LazyLock::new(|| AppPage {
+    uri: "ui://signoff-board/card.html?v=gelG72Qy4UwAAxbxSCKu7YXBt4ucwUFRlvyu9qVZzEo",
+    html: BOARD_PAGE_V1
+        .html
+        .replacen("<html ", "<html data-inline ", 1),
 });
 
 #[derive(Clone)]
@@ -204,7 +179,7 @@ struct BatchRequest {
 
 fn widget_tool() -> MetaObject {
     MetaObject(Map::from_iter([
-        ("ui".into(), json!({ "resourceUri": BOARD_PAGE.uri })),
+        ("ui".into(), json!({ "resourceUri": BOARD_PAGE_V1.uri })),
         (
             "openai/ui".into(),
             json!({ "entrypoints": [{"type": "global"}, {"type": "thread"}] }),
@@ -369,10 +344,10 @@ impl ServerHandler for Server {
         _: Option<PaginatedRequestParams>,
         _: RequestContext<RoleServer>,
     ) -> Result<ListResourcesResult, ErrorData> {
-        let resource = Resource::new(BOARD_PAGE.uri.as_str(), "signoff-board")
+        let resource = Resource::new(BOARD_PAGE_V1.uri, "signoff-board")
             .with_title(BOARD_TITLE)
             .with_mime_type(BOARD_MIME);
-        let card = Resource::new(CARD_PAGE.uri.as_str(), "signoff-card")
+        let card = Resource::new(CARD_PAGE_V1.uri, "signoff-card")
             .with_title(CARD_TITLE)
             .with_mime_type(BOARD_MIME);
         Ok(ListResourcesResult::with_all_items(vec![
@@ -398,9 +373,9 @@ impl ServerHandler for Server {
         context: RequestContext<RoleServer>,
     ) -> Result<ReadResourceResponse, ErrorData> {
         self.record_activity();
-        let Some(page) = [&*BOARD_PAGE, &*CARD_PAGE]
+        let Some(page) = [&*BOARD_PAGE_V1, &*CARD_PAGE_V1]
             .into_iter()
-            .find(|page| page.matches(&request.uri))
+            .find(|page| page.uri == request.uri)
         else {
             let record = if let Some(resource) =
                 discovery::read(&self.tool_router, &request.uri, supports_apps(&context))

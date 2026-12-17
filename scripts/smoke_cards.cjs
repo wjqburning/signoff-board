@@ -11,9 +11,7 @@ const { createHmac, randomUUID } = require("node:crypto");
 
 async function smoke() {
   const dir = mkdtempSync(join(tmpdir(), "signoff-cards-"));
-  const env = { ...process.env, SIGNOFF_BOARD_DB: join(dir, "scratch.db") };
-  if (process.argv[3]) env.SIGNOFF_BOARD_UI_SOURCE = process.argv[3];
-  else delete env.SIGNOFF_BOARD_UI_SOURCE;
+  const database = join(dir, "scratch.db");
   const calls = new Map();
   let seq = 0;
   let browser, server, appMeta;
@@ -22,10 +20,11 @@ async function smoke() {
     server.stdin.end();
     if (server.exitCode === null && !server.signalCode) await new Promise(resolve => server.once("exit", resolve));
   }
-  async function connect(database) {
+  async function connect(db, uiSource = process.argv[3]) {
     await disconnect();
     server = spawn(process.argv[2] || "target/debug/signoff-mcp", [], {
-      env: {...env, SIGNOFF_BOARD_DB: database}, stdio: ["pipe", "pipe", "inherit"],
+      env: {...process.env, SIGNOFF_BOARD_DB: db, SIGNOFF_BOARD_UI_SOURCE: uiSource},
+      stdio: ["pipe", "pipe", "inherit"],
     });
     createInterface({ input: server.stdout }).on("line", line => {
       const response = JSON.parse(line);
@@ -65,13 +64,14 @@ async function smoke() {
     return reply.structuredContent;
   }
   try {
-    await connect(env.SIGNOFF_BOARD_DB);
+    await connect(database);
     const {tools} = await request("tools/list", {});
     async function readShell(name) {
       const uri = tools.find(tool => tool.name === name)._meta.ui.resourceUri;
       return (await request("resources/read", {uri})).contents[0].text;
     }
-    let html = await readShell("show_card");
+    const cardShell = await readShell("show_card");
+    const boardShell = await readShell("open_board");
     const repo = join(dir, "test repo");
     const git = (...args) => execFileSync("git", ["-c", "user.name=Smoke", "-c", "user.email=test@example.invalid",
       "-c", "commit.gpgsign=false", "-c", "core.hooksPath=" + join(dir, "empty-hooks"), ...args], {encoding:"utf8"}).trim();
@@ -146,24 +146,27 @@ async function smoke() {
           .replace("__TAURI_SCRIPT_NONCE__", "dGVzdA==").replace('<style id="shell-style"', '<style nonce="dGVzdA==" id="shell-style"');
         return route.fulfill({contentType: "text/html", body: shell, headers: {"Content-Security-Policy": policy}});
       }
-      return route.fulfill({ contentType: "text/html", body: url.pathname === "/widget" ? html : host });
+      const body = url.pathname === "/widget" ? cardShell : url.pathname === "/board" ? boardShell : host;
+      return route.fulfill({contentType: "text/html", body});
     });
     await page.goto("http://localhost/");
     const frame = page.frameLocator("iframe");
     const button = name => frame.getByRole("button", {name, exact: true});
     const wait = text => frame.getByText(text, {exact: false}).first().waitFor();
+    const openWidget = (output, src = "/widget") => page.evaluate(({output, src}) => {
+      window.output = output;
+      document.body.replaceChildren(Object.assign(document.createElement("iframe"), {src}));
+    }, {output, src});
     const show = async card => {
       const output = await request("tools/call", {name: "show_card", arguments: {card}});
       assert(!output.isError);
-      await page.evaluate(result => {
-        window.output = result;
-        document.body.replaceChildren(Object.assign(document.createElement("iframe"), {src: "/widget"}));
-      }, output);
+      await openWidget(output);
       await frame.locator(".conversation-card").waitFor().catch(async e => {
         console.error(errors, await frame.locator("body").innerText());
         throw e;
       });
       assert(await frame.locator("body").evaluate(el => el.scrollWidth<=el.clientWidth+1), card.kind+" overflow");
+      return output;
     };
     await show({kind: "new_task", sentence: "@Example Review menu #navigation"});
     await button("Preview").click();
@@ -187,7 +190,7 @@ async function smoke() {
       return invoked.slice(offset);
     };
     const previousMeta = appMeta;
-    await connect(env.SIGNOFF_BOARD_DB);
+    await connect(database);
     assert.notDeepEqual(appMeta, previousMeta);
     assert.deepEqual(await refreshTask(), ["ui_board_source", "ui_get_task"]);
     assert.equal(await frame.getByRole("alert").count(), 0);
@@ -198,7 +201,7 @@ async function smoke() {
     await connect(join(dir, "other.db"));
     assert.deepEqual(await refreshTask(), ["ui_board_source"]);
     await wait("different board");
-    await connect(env.SIGNOFF_BOARD_DB);
+    await connect(database);
     assert.deepEqual(await refreshTask(), ["ui_board_source", "ui_get_task"]);
     assert.equal(await frame.getByRole("alert").count(), 0);
     console.log("Card reconnection, missing metadata and board isolation passed.");
@@ -305,7 +308,7 @@ async function smoke() {
     assert.equal(await button("Reopen task").count(), 0);
     assert.equal(await button("Edit task").count(), 0);
 
-    await show({kind: "project", id: project.id});
+    const savedProject = await show({kind: "project", id: project.id});
     await button("Project details").click();
     await wait("Review demo");
     await button("Back to card").click();
@@ -443,7 +446,7 @@ async function smoke() {
     await button("Refresh").click();
     await wait("A newer verification exists");
     assert.equal(await button("Approve").count(), 0);
-    await show({kind: "review", id: ready.id});
+    const savedReview = await show({kind: "review", id: ready.id});
     await wait("Recheck commits, dependencies and target");
     await environments.click();
     await target.getByText("Baseline unknown", {exact: true}).first().waitFor();
@@ -509,8 +512,7 @@ async function smoke() {
       jsonrpc:"2.0", method: "ui/notifications/tool-result", params: {structuredContent: {card: {kind: "task", id: 1}}}
     }, "*"));
     await wait("No tasks");
-    await page.evaluate(() => {window.output = {structuredContent: {card: {kind: "review", id: 1}}};
-      document.body.replaceChildren(Object.assign(document.createElement("iframe"), {src: "/widget"}));});
+    await openWidget({structuredContent: {card: {kind: "review", id: 1}}});
     await wait("No card data received");
     assert.equal(await frame.locator(".conversation-card").count(), 0);
     assert.deepEqual(errors, []);
@@ -655,7 +657,7 @@ async function smoke() {
       title: "Upstream response", summary: "**Maintainer** requested a sample.", decision: "Share a reproduction?",
     }]});
     const watchId = watched.results[0].watch_id;
-    await show({kind: "queue"});
+    const savedQueue = await show({kind: "queue"});
     await frame.locator("#queue-watch-" + watchId).click();
     await frame.locator(".watch-summary .markdown strong").filter({hasText: "Maintainer"}).waitFor();
     await show({kind: "watch", id: watchId});
@@ -726,12 +728,41 @@ async function smoke() {
     await wait("exceeds the rendering limit");
     assert.equal((await call("get_task", {task_id: reading.id})).task.description, description);
     assert.deepEqual(errors, []);
-    html = await readShell("open_board");
+    // Reopen saved results with the same cached V1 shells across two UI updates.
     const output = await request("tools/call", {name: "open_board", arguments: {}});
-    await page.evaluate(result => {
-      window.output = result;
-      document.body.replaceChildren(Object.assign(document.createElement("iframe"), {src: "/widget"}));
-    }, output);
+    const originalUi = (await call("ui_board_source", {})).html;
+    const updatedUi = join(dir, "updated.html");
+    const waitForRevision = revision => page.waitForFunction(value => {
+      const body = document.querySelector("iframe").contentDocument.body;
+      return getComputedStyle(body).getPropertyValue("--test-revision") === value;
+    }, revision);
+    await openWidget(savedProject);
+    await button("Project details").waitFor();
+    for (const revision of ["first", "second"]) {
+      writeFileSync(updatedUi, originalUi.replace("<style>", "<style>:root{--test-revision:" + revision + "}"));
+      await connect(database, updatedUi);
+      await button("Refresh").click();
+      await waitForRevision(revision);
+      await openWidget(savedReview);
+      await wait("Done");
+      await waitForRevision(revision);
+      await openWidget(savedQueue);
+      await frame.locator(".review-queue").waitFor();
+      assert.equal(await frame.locator("#queue-watch-" + watchId).count(), 0);
+      await waitForRevision(revision);
+      await openWidget(output, "/board");
+      await wait("Reader");
+      await waitForRevision(revision);
+      await openWidget(savedProject);
+      await button("Project details").click();
+      await wait("Review across messages");
+      await button("Back to card").click();
+      await button("Project details").waitFor();
+      await waitForRevision(revision);
+    }
+    await connect(database);
+    console.log("Cached V1 shells and saved cards passed two UI updates.");
+    await openWidget(output, "/board");
     const checkBoardDiagrams = async surface => {
       const entry = surface.locator('[data-task-id="' + reading.id + '"]').first();
       await entry.getByText("Reader", {exact: true}).click();

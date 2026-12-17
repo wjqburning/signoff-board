@@ -83,6 +83,19 @@ Suppose an agent needs to fix a login defect.
 
 On a narrow full board, collapse navigation into a menu and show details on a separate page. Restore filters, pagination, scroll position and keyboard focus on return. Conversation cards stay focused on a record or queue, with refresh, evidence, decision and back controls. Full navigation stays in the board.
 
+### Card addresses and caching
+
+Antigravity checks the full URI saved in a conversation before requesting the resource. Three broken cards referenced the unversioned `ui://signoff-board/card.html`, which no longer matches the advertised URI. The client rejects it before the server can handle the read. Item 83 covers currently working entry points only. Leave conversation history untouched and skip aliases for broken cards. Use `show_card` to display the record again if needed.
+
+**V1 starts with the current working entry points**
+
+- The card and board keep their full URIs. Their original `?v=` values are fixed V1 identifiers. Changing them to `?v=1` would invalidate saved addresses. Tests pin the addresses and shell contents and verify that the URIs declared by `show_card` and `open_board` match `resources/list` and work with `resources/read`.
+- Routine UI updates stay on V1. The cached shell fetches the latest UI through `ui_board_source` on open and refresh, reloads it when it changes and reads current data.
+- Introduce V2 when the shell or startup protocol next changes. Use distinct addresses for the new entry points, keep V1 resources listed and readable, and verify that cached V1 shells can still complete the handshake.
+- Obtain session credentials from private metadata on the current connection. Keep them out of resource URIs and persistent caches. Retain request signatures, replay protection, draft isolation across boards and human approval checks.
+
+**Acceptance**　Save working project, queue and review cards in Codex and Antigravity. Keep caches intact across two consecutive upgrades that change the UI. After each upgrade, reopen the same conversation. Verify the latest UI and data on saved cards, new cards and the standalone board. Check refresh, details and back navigation. In isolated tests, verify rejection of signatures from previous connections, replayed requests and agent attempts to approve on a person's behalf.
+
 ## Implementation boundaries
 
 The [navigation changes](../TODO.md) reuse business rules, MCP tools, the database schema and shared components. Pages handle presentation and navigation. The business layer continues to enforce human confirmation, valid claims and stale write protection. Navigation changes alone require no business data migration.

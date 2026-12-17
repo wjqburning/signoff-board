@@ -1,5 +1,5 @@
 use super::{
-    BOARD_TITLE, BackupAction, Board, CARD_PAGE, ContentBlock, DashboardPages, Deserialize,
+    BOARD_TITLE, BackupAction, Board, CARD_PAGE_V1, ContentBlock, DashboardPages, Deserialize,
     DuePeriod, HashMap, JsonSchema, Map, MetaObject, Server, TaskFilters, TaskListPage, Week,
     board_icon, board_ui, cards, json, result, ui_only, widget_tool,
 };
@@ -77,7 +77,7 @@ impl Server {
     #[tool(
         title = "验收卡片",
         description = "Show one interactive card in chat. Use task/review, defect/verify_defect, project, task_batch or watch (watch item ID for the latest Markdown summary and pending question). Supply the corresponding id. Use plan with local YYYY-MM-DD, new_task with optional sentence, or ready, queue, agent_status. Read-only.",
-        meta = MetaObject(Map::from_iter([("ui".into(), json!({ "resourceUri": CARD_PAGE.uri }))])),
+        meta = MetaObject(Map::from_iter([("ui".into(), json!({ "resourceUri": CARD_PAGE_V1.uri }))])),
         icons = vec![board_icon()]
     )]
     async fn show_card(&self, Parameters(input): Parameters<cards::ShowCard>) -> CallToolResult {
